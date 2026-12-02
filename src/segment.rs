@@ -3,6 +3,8 @@
 //! 落とすことがあるため、アプリ側で無音を頼りに区切って、区間ごとに認識させる。
 //! 区切りの数値(無音 600 ミリ秒、上限 20 秒など)は仮の値で、P0 の測定で調整する。
 
+use std::collections::VecDeque;
+
 /// 区切りの判定に使う数値。すべてミリ秒か音量(RMS)
 #[derive(Debug, Clone)]
 pub struct SegmentParams {
@@ -16,6 +18,8 @@ pub struct SegmentParams {
     pub max_interval_ms: u32,
     /// 上限で切るときに、直近この範囲から最も静かな枠を探す
     pub cut_search_ms: u32,
+    /// 区間を開くとき、発話判定の手前から区間に含める前置き(プリロール)
+    pub preroll_ms: u32,
     /// 区間を閉じるとき、最後の発話の後に残す音
     pub tail_ms: u32,
     /// 学習した背景雑音のこの倍より大きい枠を発話とみなす
@@ -36,6 +40,7 @@ impl Default for SegmentParams {
             silence_close_ms: 600,
             max_interval_ms: 20_000,
             cut_search_ms: 5_000,
+            preroll_ms: 240,
             tail_ms: 200,
             speech_ratio: 3.0,
             min_speech_rms: 0.006,
@@ -65,6 +70,8 @@ pub struct Segmenter {
     speech_run: u32,
     /// 区間を開く前の発話枠をためておく先読み
     lookahead: Vec<Vec<f32>>,
+    /// 区間を開く手前の音を保持する前置き(プリロール)
+    preroll: VecDeque<Vec<f32>>,
     /// 開いている区間の直近の枠の音量。上限で切る位置を探すのに使う
     open_frame_rms: Vec<f32>,
 }
@@ -86,12 +93,28 @@ impl Segmenter {
             silence_run: 0,
             speech_run: 0,
             lookahead: Vec::new(),
+            preroll: VecDeque::new(),
             open_frame_rms: Vec::new(),
         }
     }
 
     fn frame_samples(&self) -> usize {
         (self.sample_rate as usize * self.params.frame_ms as usize) / 1000
+    }
+
+    fn preroll_frames(&self) -> usize {
+        (self.params.preroll_ms / self.params.frame_ms.max(1)) as usize
+    }
+
+    fn push_preroll(&mut self, frame: Vec<f32>) {
+        let limit = self.preroll_frames();
+        if limit == 0 {
+            return;
+        }
+        while self.preroll.len() >= limit {
+            self.preroll.pop_front();
+        }
+        self.preroll.push_back(frame);
     }
 
     fn threshold(&self) -> f32 {
@@ -116,6 +139,9 @@ impl Segmenter {
     /// Enter のあとに呼ぶ。開いている区間を最後まで返す
     pub fn finish(&mut self) -> Option<Vec<f32>> {
         if self.open.is_empty() && self.speech_run >= self.params.min_speech_frames {
+            for frame in self.preroll.drain(..) {
+                self.open.extend(frame);
+            }
             for frame in std::mem::take(&mut self.lookahead) {
                 self.open.extend(frame);
             }
@@ -125,6 +151,7 @@ impl Segmenter {
             self.open.extend(remainder);
         }
         self.lookahead.clear();
+        self.preroll.clear();
         self.speech_run = 0;
         if self.open.is_empty() {
             return None;
@@ -176,8 +203,11 @@ impl Segmenter {
                     self.speech_run += 1;
                     self.lookahead.push(frame);
                 } else {
+                    for buffered in std::mem::take(&mut self.lookahead) {
+                        self.push_preroll(buffered);
+                    }
+                    self.push_preroll(frame);
                     self.speech_run = 0;
-                    self.lookahead.clear();
                 }
                 return None;
             }
@@ -188,8 +218,11 @@ impl Segmenter {
 
     fn detect_start(&mut self, frame: Vec<f32>, speaking: bool) -> Option<Vec<f32>> {
         if !speaking {
+            for buffered in std::mem::take(&mut self.lookahead) {
+                self.push_preroll(buffered);
+            }
+            self.push_preroll(frame);
             self.speech_run = 0;
-            self.lookahead.clear();
             return None;
         }
         self.lookahead.push(frame);
@@ -197,12 +230,21 @@ impl Segmenter {
         if self.speech_run < self.params.min_speech_frames {
             return None;
         }
-        // 先読みにためた発話の枠から区間を開く
-        for buffered in std::mem::take(&mut self.lookahead) {
+        // 前置き(プリロール)と先読みにためた発話の枠から区間を開く
+        let window_frames = (self.params.cut_search_ms / self.params.frame_ms.max(1)) as usize;
+        for buffered in self.preroll.drain(..) {
             self.open_frame_rms.push(crate::audio::rms(&buffered));
-            self.speech_end += buffered.len();
             self.open.extend(buffered);
         }
+        for buffered in std::mem::take(&mut self.lookahead) {
+            self.open_frame_rms.push(crate::audio::rms(&buffered));
+            self.open.extend(buffered);
+        }
+        if window_frames > 0 && self.open_frame_rms.len() > window_frames {
+            let excess = self.open_frame_rms.len() - window_frames;
+            self.open_frame_rms.drain(..excess);
+        }
+        self.speech_end = self.open.len();
         self.speech_run = 0;
         self.silence_run = 0;
         None
@@ -239,6 +281,7 @@ impl Segmenter {
         let end = (self.speech_end + tail).min(self.open.len());
         let interval = self.open.drain(..end).collect();
         self.open.clear();
+        self.preroll.clear();
         self.speech_end = 0;
         self.silence_run = 0;
         self.speech_run = 0;
@@ -356,12 +399,12 @@ mod tests {
         audio.extend(silence(0.8));
         let closed = s.push(&audio);
         assert_eq!(closed.len(), 2, "無音で 2 つに分かれる");
-        // どちらも発話と尻尾を残す
+        // どちらも発話と前置き・尻尾を残す
         for interval in &closed {
             let seconds = interval.len() as f64 / RATE as f64;
             assert!(
-                (0.8..=1.35).contains(&seconds),
-                "区間の長さは発話+尻尾のはず: {seconds}"
+                (0.8..=1.6).contains(&seconds),
+                "区間の長さは前置き+発話+尻尾のはず: {seconds}"
             );
         }
         assert!(s.finish().is_none(), "すべての区間はすでに閉じている");
@@ -383,6 +426,65 @@ mod tests {
         let samples = tone(0.15, 0.1);
         assert!(s.push(&samples).is_empty());
         assert_eq!(s.finish().unwrap(), samples);
+    }
+
+    #[test]
+    fn preroll_preserves_quiet_onset_before_speech_opens() {
+        let mut s = Segmenter::new(RATE);
+        let mut audio = silence(0.5);
+        // しきい値(0.006)未満の弱い語頭(0.12秒)
+        let quiet_onset = vec![0.004; (RATE as f64 * 0.12) as usize];
+        audio.extend(&quiet_onset);
+        audio.extend(tone(0.5, 0.1));
+        audio.extend(silence(0.8));
+        let closed = s.push(&audio);
+        assert_eq!(closed.len(), 1);
+        let interval = &closed[0];
+        let onset_count = interval
+            .iter()
+            .filter(|sample| (**sample - 0.004).abs() < 1e-6)
+            .count();
+        assert_eq!(
+            onset_count,
+            quiet_onset.len(),
+            "しきい値未満の弱い語頭がプリロールで残ること"
+        );
+    }
+
+    #[test]
+    fn preroll_is_bounded_by_preroll_ms() {
+        let mut s = Segmenter::new(RATE);
+        let mut audio = silence(2.0);
+        audio.extend(tone(0.5, 0.1));
+        audio.extend(silence(0.8));
+        let closed = s.push(&audio);
+        assert_eq!(closed.len(), 1);
+        let seconds = closed[0].len() as f64 / RATE as f64;
+        // プリロール(0.24s) + 発話(0.5s) + 尻尾(0.2s) 付近に収まる
+        assert!(
+            (0.85..=1.05).contains(&seconds),
+            "長い無音全体は含めずプリロール上限に収まるはず: {seconds}"
+        );
+    }
+
+    #[test]
+    fn zero_preroll_disables_leading_audio() {
+        let params = SegmentParams {
+            preroll_ms: 0,
+            ..SegmentParams::default()
+        };
+        let mut s = Segmenter::with_params(RATE, params);
+        let mut audio = silence(0.5);
+        audio.extend(vec![0.004; (RATE as f64 * 0.12) as usize]);
+        audio.extend(tone(0.5, 0.1));
+        audio.extend(silence(0.8));
+        let closed = s.push(&audio);
+        assert_eq!(closed.len(), 1);
+        let onset_count = closed[0]
+            .iter()
+            .filter(|sample| (**sample - 0.004).abs() < 1e-6)
+            .count();
+        assert_eq!(onset_count, 0, "preroll_ms=0 のときは語頭の前置きを含めない");
     }
 
     #[test]
