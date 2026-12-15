@@ -1343,6 +1343,7 @@ mod tests {
             seqs: HashMap::new(),
             ready: true,
             protocol: 3,
+            supports_keywords: true,
         };
         assert!(worker.send_chunk("r", &vec![1; 256 * 1024]).unwrap());
         std::thread::sleep(Duration::from_millis(100));
@@ -1439,6 +1440,7 @@ mod tests {
             seqs: HashMap::new(),
             ready: true,
             protocol: 4,
+            supports_keywords: true,
         };
         assert!(worker.send_chunk("s0", &[1, 2]).unwrap());
         assert!(worker.send_chunk("s0", &[3, 4]).unwrap());
@@ -1518,6 +1520,7 @@ mod tests {
             seqs: HashMap::new(),
             ready: true,
             protocol: 4,
+            supports_keywords: true,
         };
         let sent_lines = || -> Vec<String> {
             buffer
@@ -1581,6 +1584,7 @@ mod tests {
             seqs: HashMap::new(),
             ready: false,
             protocol: 0,
+            supports_keywords: true,
         };
         assert!(worker.child.try_wait().unwrap().is_none());
         worker.request_stop();
