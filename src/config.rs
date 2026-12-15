@@ -75,6 +75,13 @@ edit_mode = true
 # 続けて話すときの準備時間がなくなるが、その間はモデルぶんのメモリを使う
 keep_worker_minutes = 0
 
+# 発話区切りの感度。声が小さめのマイクで語頭や語尾が削れるときに調整する
+[segment]
+preroll_ms = 240
+silence_close_ms = 600
+speech_ratio = 3.0
+min_speech_rms = 0.006
+
 [format]
 base_url = "https://opencode.ai/inference/go/openai/v1"
 api_key = ""
@@ -188,6 +195,46 @@ impl Default for FormatConfig {
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct SegmentConfig {
+    /// 区間を開くとき、発話判定の手前から区間に含める前置き(ミリ秒)
+    #[serde(default = "default_preroll_ms")]
+    pub preroll_ms: u32,
+    /// 無音がこのミリ秒だけ続くと区間を閉じる
+    #[serde(default = "default_silence_close_ms")]
+    pub silence_close_ms: u32,
+    /// 学習した背景雑音のこの倍より大きい枠を発話とみなす
+    #[serde(default = "default_speech_ratio")]
+    pub speech_ratio: f32,
+    /// 背景雑音が静かすぎるときの発話判定の下限音量(RMS)
+    #[serde(default = "default_min_speech_rms")]
+    pub min_speech_rms: f32,
+}
+
+fn default_preroll_ms() -> u32 {
+    crate::segment::SegmentParams::default().preroll_ms
+}
+fn default_silence_close_ms() -> u32 {
+    crate::segment::SegmentParams::default().silence_close_ms
+}
+fn default_speech_ratio() -> f32 {
+    crate::segment::SegmentParams::default().speech_ratio
+}
+fn default_min_speech_rms() -> f32 {
+    crate::segment::SegmentParams::default().min_speech_rms
+}
+
+impl Default for SegmentConfig {
+    fn default() -> Self {
+        Self {
+            preroll_ms: default_preroll_ms(),
+            silence_close_ms: default_silence_close_ms(),
+            speech_ratio: default_speech_ratio(),
+            min_speech_rms: default_min_speech_rms(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Config {
     #[serde(default)]
     pub speech_exe: String,
@@ -246,6 +293,8 @@ pub struct Config {
     #[serde(default)]
     pub keep_worker_minutes: u32,
     #[serde(default)]
+    pub segment: SegmentConfig,
+    #[serde(default)]
     pub format: FormatConfig,
 }
 
@@ -281,6 +330,17 @@ fn default_caption_position() -> String {
 }
 
 impl Config {
+    /// 発話区切りに使うパラメータを返す
+    pub fn segment_params(&self) -> crate::segment::SegmentParams {
+        crate::segment::SegmentParams {
+            preroll_ms: self.segment.preroll_ms,
+            silence_close_ms: self.segment.silence_close_ms,
+            speech_ratio: self.segment.speech_ratio,
+            min_speech_rms: self.segment.min_speech_rms,
+            ..crate::segment::SegmentParams::default()
+        }
+    }
+
     /// 選んだ接続先で整形できる資格情報があるか。なければ整形せずに生テキストを貼る
     pub fn has_api_key(&self) -> bool {
         match self.format.provider.as_str() {
@@ -505,6 +565,20 @@ pub fn parse(text: &str) -> Result<Config, String> {
     }
     if !matches!(cfg.keep_worker_minutes, 0 | 1 | 3 | 5 | 10) {
         return Err("認識エンジンを残す時間は0、1、3、5、10分から選択してください".into());
+    }
+    if cfg.segment.preroll_ms > 1000 {
+        return Err("発話の前置き時間は0〜1000ミリ秒の範囲で指定してください".into());
+    }
+    if !(200..=3000).contains(&cfg.segment.silence_close_ms) {
+        return Err("無音で区切る時間は200〜3000ミリ秒の範囲で指定してください".into());
+    }
+    if !cfg.segment.speech_ratio.is_finite() || !(1.0..=10.0).contains(&cfg.segment.speech_ratio) {
+        return Err("背景雑音の倍率は1.0〜10.0の範囲で指定してください".into());
+    }
+    if !cfg.segment.min_speech_rms.is_finite()
+        || !(0.0005..=0.05).contains(&cfg.segment.min_speech_rms)
+    {
+        return Err("最小発話音量は0.0005〜0.05の範囲で指定してください".into());
     }
     crate::lexicon::validate(&cfg.terms)?;
     Ok(cfg)
@@ -1107,5 +1181,30 @@ mod tests {
         let mut cfg = parse(EXAMPLE_TOML).unwrap();
         cfg.format.api_key = "sk-test".to_string();
         assert!(cfg.has_api_key());
+    }
+
+    #[test]
+    fn segment_config_defaults_and_custom_values_are_validated() {
+        let default_cfg = parse("").unwrap();
+        let params = default_cfg.segment_params();
+        assert_eq!(params.preroll_ms, 240);
+        assert_eq!(params.silence_close_ms, 600);
+        assert!((params.speech_ratio - 3.0).abs() < 1e-6);
+        assert!((params.min_speech_rms - 0.006).abs() < 1e-6);
+
+        let custom = parse(
+            "[segment]\npreroll_ms = 300\nsilence_close_ms = 900\nspeech_ratio = 2.0\nmin_speech_rms = 0.002\n",
+        )
+        .unwrap();
+        let params = custom.segment_params();
+        assert_eq!(params.preroll_ms, 300);
+        assert_eq!(params.silence_close_ms, 900);
+        assert!((params.speech_ratio - 2.0).abs() < 1e-6);
+        assert!((params.min_speech_rms - 0.002).abs() < 1e-6);
+
+        assert!(parse("[segment]\npreroll_ms = 1500\n").is_err());
+        assert!(parse("[segment]\nsilence_close_ms = 100\n").is_err());
+        assert!(parse("[segment]\nspeech_ratio = 0.5\n").is_err());
+        assert!(parse("[segment]\nmin_speech_rms = 0.0\n").is_err());
     }
 }
