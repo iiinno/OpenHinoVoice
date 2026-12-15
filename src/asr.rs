@@ -903,11 +903,7 @@ impl<'a> FileIntervals<'a> {
         Self::with_params(pcm, sample_rate, crate::segment::SegmentParams::default())
     }
 
-    fn with_params(
-        pcm: &'a [u8],
-        sample_rate: u32,
-        params: crate::segment::SegmentParams,
-    ) -> Self {
+    fn with_params(pcm: &'a [u8], sample_rate: u32, params: crate::segment::SegmentParams) -> Self {
         let frame_samples = (sample_rate as usize / 5).max(1);
         Self {
             pcm: pcm.chunks(frame_samples * 2),

@@ -2348,9 +2348,7 @@ impl Settings {
                         segment_params,
                     )
                     .recv()
-                    .unwrap_or_else(|_| {
-                        Err("ファイル認識の結果を受信できませんでした".into())
-                    })?;
+                    .unwrap_or_else(|_| Err("ファイル認識の結果を受信できませんでした".into()))?;
                     let normalized = crate::lexicon::replace_explicit(&raw, &terms);
                     let saved = history::save_recognized_if_enabled(&raw, recovery_history)
                         .and_then(|id| {
