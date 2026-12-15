@@ -25,11 +25,15 @@ const HINOMARU_RED: Color32 = Color32::from_rgb(188, 0, 45);
 const OK_GREEN: Color32 = Color32::from_rgb(40, 140, 70);
 const SAMPLE: &str = "えーと、明日の会議は午後3時からに変更になりました。資料は、あのー、共有フォルダにおいてあります。";
 const MIC_TEST_DURATION: Duration = Duration::from_secs(10);
-const ASR_MODELS: [(&str, &str); 4] = [
-    ("haas-ja-v1.0:q4_k", "Q4_K(0.35GB、既定)"),
-    ("haas-ja-v1.0:q5_k", "Q5_K(0.43GB)"),
-    ("haas-ja-v1.0:q6_k", "Q6_K(0.51GB)"),
-    ("haas-ja-v1.0", "Q8_0(0.66GB、最も正確)"),
+const ASR_MODELS: [(&str, &str); 8] = [
+    ("haas-ja-v1.0:q4_k", "Haas v1.0 Q4_K (0.35GB、既定)"),
+    ("haas-ja-v1.0:q5_k", "Haas v1.0 Q5_K (0.43GB)"),
+    ("haas-ja-v1.0:q6_k", "Haas v1.0 Q6_K (0.51GB)"),
+    ("haas-ja-v1.0", "Haas v1.0 Q8_0 (0.66GB、正確)"),
+    ("haas-ja-v1.0-dialogue:q4_k", "Haas 対話向け Q4_K (0.35GB)"),
+    ("haas-ja-v1.0-dialogue", "Haas 対話向け Q8_0 (0.66GB)"),
+    ("kanaria-v1.0", "Kanaria v1.0 (0.28GB、軽量・高速)"),
+    ("reazonspeech-v2", "ReazonSpeech v2"),
 ];
 
 pub fn run() {
