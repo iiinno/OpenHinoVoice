@@ -803,10 +803,29 @@ pub fn transcribe_file_async(
     words: String,
     offline: bool,
 ) -> Receiver<Result<String, String>> {
+    transcribe_file_async_with_params(
+        path,
+        speech_exe,
+        model,
+        words,
+        offline,
+        crate::segment::SegmentParams::default(),
+    )
+}
+
+pub fn transcribe_file_async_with_params(
+    path: PathBuf,
+    speech_exe: String,
+    model: String,
+    words: String,
+    offline: bool,
+    segment_params: crate::segment::SegmentParams,
+) -> Receiver<Result<String, String>> {
     let (sender, receiver) = channel();
     std::thread::spawn(move || {
-        let result = check_offline_model(&speech_exe, &model, offline)
-            .and_then(|()| transcribe_file(&path, &speech_exe, &model, &words));
+        let result = check_offline_model(&speech_exe, &model, offline).and_then(|()| {
+            transcribe_file_with_params(&path, &speech_exe, &model, &words, segment_params)
+        });
         let _ = sender.send(result);
     });
     receiver
@@ -821,6 +840,22 @@ pub fn transcribe_file(
     model: &str,
     words: &str,
 ) -> Result<String, String> {
+    transcribe_file_with_params(
+        path,
+        speech_exe,
+        model,
+        words,
+        crate::segment::SegmentParams::default(),
+    )
+}
+
+pub fn transcribe_file_with_params(
+    path: &Path,
+    speech_exe: &str,
+    model: &str,
+    words: &str,
+    segment_params: crate::segment::SegmentParams,
+) -> Result<String, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("音声ファイルを開けません: {e}"))?;
     if file.metadata().map_err(|e| e.to_string())?.len() > MAX_FILE_BYTES {
         return Err("音声ファイルは128 MiB以下にしてください".into());
@@ -833,7 +868,8 @@ pub fn transcribe_file(
     let wav = parse_wav(&bytes)?;
     drop(bytes);
 
-    let mut intervals = FileIntervals::new(&wav.pcm_le, wav.sample_rate).peekable();
+    let mut intervals =
+        FileIntervals::with_params(&wav.pcm_le, wav.sample_rate, segment_params).peekable();
     if intervals.peek().is_none() {
         return Err("話している部分が見つかりませんでした".into());
     }
@@ -862,11 +898,20 @@ struct FileIntervals<'a> {
 }
 
 impl<'a> FileIntervals<'a> {
+    #[cfg(test)]
     fn new(pcm: &'a [u8], sample_rate: u32) -> Self {
+        Self::with_params(pcm, sample_rate, crate::segment::SegmentParams::default())
+    }
+
+    fn with_params(
+        pcm: &'a [u8],
+        sample_rate: u32,
+        params: crate::segment::SegmentParams,
+    ) -> Self {
         let frame_samples = (sample_rate as usize / 5).max(1);
         Self {
             pcm: pcm.chunks(frame_samples * 2),
-            segmenter: crate::segment::Segmenter::new(sample_rate),
+            segmenter: crate::segment::Segmenter::with_params(sample_rate, params),
             samples: Vec::with_capacity(frame_samples),
             ready: VecDeque::new(),
             finished: false,

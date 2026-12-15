@@ -484,7 +484,10 @@ mod tests {
             .iter()
             .filter(|sample| (**sample - 0.004).abs() < 1e-6)
             .count();
-        assert_eq!(onset_count, 0, "preroll_ms=0 のときは語頭の前置きを含めない");
+        assert_eq!(
+            onset_count, 0,
+            "preroll_ms=0 のときは語頭の前置きを含めない"
+        );
     }
 
     #[test]

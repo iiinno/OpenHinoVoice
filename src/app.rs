@@ -705,7 +705,8 @@ impl App {
         if let Some(worker) = self.session.worker.take() {
             self.retire_worker(worker);
         }
-        self.session.segmenter = segment::Segmenter::new(self.session.sample_rate);
+        self.session.segmenter =
+            segment::Segmenter::with_params(self.session.sample_rate, self.cfg.segment_params());
         self.session.intervals.clear();
         self.session.sending = None;
         self.session.partial = None;
@@ -810,7 +811,10 @@ impl App {
                         reused_worker,
                     );
                     self.session.sample_rate = replay.sample_rate;
-                    self.session.segmenter = segment::Segmenter::new(replay.sample_rate);
+                    self.session.segmenter = segment::Segmenter::with_params(
+                        replay.sample_rate,
+                        self.session.cfg.segment_params(),
+                    );
                 } else {
                     sound::stop();
                     match self.start_recorder() {
@@ -819,7 +823,10 @@ impl App {
                                 self.session.microphone_notice = Some(notice.to_string());
                             }
                             self.session.sample_rate = recorder.sample_rate;
-                            self.session.segmenter = segment::Segmenter::new(recorder.sample_rate);
+                            self.session.segmenter = segment::Segmenter::with_params(
+                                recorder.sample_rate,
+                                self.session.cfg.segment_params(),
+                            );
                             self.session.recorder = Some(recorder);
                             let exclusion =
                                 sound::start_recording(FeedbackSettings::from_config(&self.cfg));

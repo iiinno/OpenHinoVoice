@@ -584,6 +584,26 @@ impl Settings {
                 V::from((self.timeout_secs * 1000.0).round() as i64),
             ),
             (Some("format"), "prompt", V::from(f.prompt.as_str())),
+            (
+                Some("segment"),
+                "preroll_ms",
+                V::from(self.cfg.segment.preroll_ms as i64),
+            ),
+            (
+                Some("segment"),
+                "silence_close_ms",
+                V::from(self.cfg.segment.silence_close_ms as i64),
+            ),
+            (
+                Some("segment"),
+                "speech_ratio",
+                V::from(((self.cfg.segment.speech_ratio as f64) * 10.0).round() / 10.0),
+            ),
+            (
+                Some("segment"),
+                "min_speech_rms",
+                V::from(((self.cfg.segment.min_speech_rms as f64) * 10_000.0).round() / 10_000.0),
+            ),
         ];
         edits.extend(FeedbackSnapshot::capture(&self.cfg).edits());
         let extra_body = config::parse_extra_body(&self.extra_body_text)?;
@@ -2174,9 +2194,56 @@ impl Settings {
         ui.add_space(14.0);
         self.microphone_controls(ui);
         ui.add_space(14.0);
+        self.segment_controls(ui);
+        ui.add_space(14.0);
         self.dictionary(ui);
         ui.add_space(14.0);
         self.file_transcription(ui);
+    }
+
+    fn segment_controls(&mut self, ui: &mut egui::Ui) {
+        section(ui, "発話区切りの感度");
+        hint(
+            ui,
+            "声が小さめのマイクで語頭や語尾が削れるときに調整します。既定値で問題なければ変更不要です。",
+        );
+        grid(ui, "segment_controls", |ui| {
+            ui.label("語頭の前置き (ms)");
+            ui.add(
+                egui::Slider::new(&mut self.cfg.segment.preroll_ms, 0..=1000)
+                    .step_by(20.0)
+                    .suffix(" ms"),
+            );
+            ui.end_row();
+
+            ui.label("無音で区切る時間 (ms)");
+            ui.add(
+                egui::Slider::new(&mut self.cfg.segment.silence_close_ms, 200..=3000)
+                    .step_by(50.0)
+                    .suffix(" ms"),
+            );
+            ui.end_row();
+
+            ui.label("最小発話音量 (RMS)");
+            ui.add(
+                egui::Slider::new(&mut self.cfg.segment.min_speech_rms, 0.0005..=0.05)
+                    .step_by(0.0005)
+                    .fixed_decimals(4),
+            );
+            ui.end_row();
+
+            ui.label("背景雑音の倍率");
+            ui.add(
+                egui::Slider::new(&mut self.cfg.segment.speech_ratio, 1.0..=10.0)
+                    .step_by(0.1)
+                    .fixed_decimals(1)
+                    .suffix(" 倍"),
+            );
+            ui.end_row();
+        });
+        if ui.small_button("感度を既定に戻す").clicked() {
+            self.cfg.segment = config::SegmentConfig::default();
+        }
     }
 
     fn dictionary(&mut self, ui: &mut egui::Ui) {
@@ -2269,13 +2336,21 @@ impl Settings {
                 let offline = self.cfg.format.offline;
                 let terms = self.cfg.terms.clone();
                 let recovery_history = self.cfg.recovery_history;
+                let segment_params = self.cfg.segment_params();
                 self.file_result = None;
                 self.file_job = Some(spawn(ui.ctx(), move || {
-                    let raw = asr::transcribe_file_async(path, exe, model, words, offline)
-                        .recv()
-                        .unwrap_or_else(|_| {
-                            Err("ファイル認識の結果を受信できませんでした".into())
-                        })?;
+                    let raw = asr::transcribe_file_async_with_params(
+                        path,
+                        exe,
+                        model,
+                        words,
+                        offline,
+                        segment_params,
+                    )
+                    .recv()
+                    .unwrap_or_else(|_| {
+                        Err("ファイル認識の結果を受信できませんでした".into())
+                    })?;
                     let normalized = crate::lexicon::replace_explicit(&raw, &terms);
                     let saved = history::save_recognized_if_enabled(&raw, recovery_history)
                         .and_then(|id| {
