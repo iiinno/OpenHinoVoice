@@ -85,13 +85,31 @@ pub fn cancel_message(id: &str) -> String {
     serde_json::json!({ "type": "cancel", "id": id }).to_string()
 }
 
-// 0.9.4 installed on Windows uses protocol 3; current speech.cpp uses 4.
-fn parse_ready(line: &str) -> Result<Option<u64>, AsrError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReadyInfo {
+    protocol: u64,
+    supports_keywords: bool,
+}
+
+// 0.9.4 installed on Windows uses protocol 3; speech.cpp 0.10.0–0.18.1 uses 4.
+fn parse_ready_info(line: &str) -> Result<Option<ReadyInfo>, AsrError> {
     let value: serde_json::Value =
         serde_json::from_str(line).map_err(|e| AsrError::Protocol(e.to_string()))?;
     match value["type"].as_str() {
         Some("ready") => match value["protocol"].as_u64() {
-            Some(protocol @ (3 | 4)) => Ok(Some(protocol)),
+            Some(protocol @ (3 | 4)) => {
+                // speech.cpp 0.18+ の model.options が取得できた場合は、
+                // keywords/words に対応しないモデル（Kanaria, ReazonSpeech 等）へ
+                // 未対応オプションを送らないようにする。options が無い旧版は従来互換。
+                let supports_keywords = value["model"]["options"].as_array().map_or(true, |opts| {
+                    opts.iter()
+                        .any(|opt| matches!(opt["name"].as_str(), Some("keywords" | "words")))
+                });
+                Ok(Some(ReadyInfo {
+                    protocol,
+                    supports_keywords,
+                }))
+            }
             _ => Err(AsrError::Protocol(
                 "未対応の worker protocol です（3 または 4 が必要）".into(),
             )),
@@ -99,6 +117,11 @@ fn parse_ready(line: &str) -> Result<Option<u64>, AsrError> {
         Some("fatal" | "error") => Err(worker_error(&value)),
         _ => Ok(None),
     }
+}
+
+#[cfg(test)]
+fn parse_ready(line: &str) -> Result<Option<u64>, AsrError> {
+    Ok(parse_ready_info(line)?.map(|info| info.protocol))
 }
 
 fn worker_error(value: &serde_json::Value) -> AsrError {
@@ -303,6 +326,7 @@ pub struct Worker {
     seqs: HashMap<String, u64>,
     ready: bool,
     protocol: u64,
+    supports_keywords: bool,
 }
 
 impl Worker {
@@ -347,6 +371,7 @@ impl Worker {
             seqs: HashMap::new(),
             ready: false,
             protocol: 0,
+            supports_keywords: true,
         })
     }
 
@@ -363,8 +388,9 @@ impl Worker {
             }
             match self.lines.recv_timeout(remain) {
                 Ok(line) => {
-                    if let Some(protocol) = parse_ready(&line)? {
-                        self.protocol = protocol;
+                    if let Some(info) = parse_ready_info(&line)? {
+                        self.protocol = info.protocol;
+                        self.supports_keywords = info.supports_keywords;
                         self.ready = true;
                         return Ok(());
                     }
@@ -389,8 +415,9 @@ impl Worker {
         }
         match self.lines.try_recv() {
             Ok(line) => {
-                if let Some(protocol) = parse_ready(&line)? {
-                    self.protocol = protocol;
+                if let Some(info) = parse_ready_info(&line)? {
+                    self.protocol = info.protocol;
+                    self.supports_keywords = info.supports_keywords;
                     self.ready = true;
                 }
                 Ok(self.ready)
@@ -421,7 +448,8 @@ impl Worker {
         sample_rate: u32,
         words: &str,
     ) -> Result<bool, AsrError> {
-        let msg = transcribe_message(id, sample_rate, words, self.protocol);
+        let effective_words = if self.supports_keywords { words } else { "" };
+        let msg = transcribe_message(id, sample_rate, effective_words, self.protocol);
         self.writer.enqueue(msg)
     }
 
@@ -621,6 +649,7 @@ pub fn test_worker(lines: std::sync::mpsc::Receiver<String>, broken_stdin: bool)
         seqs: HashMap::new(),
         ready: true,
         protocol: 4,
+        supports_keywords: true,
     }
 }
 
@@ -670,6 +699,7 @@ pub fn test_worker_with_recorder(
         seqs: HashMap::new(),
         ready: true,
         protocol: 4,
+        supports_keywords: true,
     };
     (worker, buffer)
 }
@@ -1081,6 +1111,38 @@ mod tests {
             parse_ready("not json"),
             Err(AsrError::Protocol(_))
         ));
+    }
+
+    #[test]
+    fn ready_info_detects_keyword_support_from_model_options() {
+        let haas = parse_ready_info(
+            r#"{"type":"ready","protocol":4,"version":"0.18.1","model":{"options":[{"name":"keywords","type":"string"}]}}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            haas,
+            ReadyInfo {
+                protocol: 4,
+                supports_keywords: true
+            }
+        );
+        let kanaria = parse_ready_info(
+            r#"{"type":"ready","protocol":4,"version":"0.18.1","model":{"options":[{"name":"beam_size","type":"int"}]}}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            kanaria,
+            ReadyInfo {
+                protocol: 4,
+                supports_keywords: false
+            }
+        );
+        let legacy = parse_ready_info(r#"{"type":"ready","protocol":4,"version":"0.10.0"}"#)
+            .unwrap()
+            .unwrap();
+        assert!(legacy.supports_keywords);
     }
 
     #[test]
