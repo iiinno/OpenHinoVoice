@@ -137,10 +137,11 @@ pub fn render_dashboard(
                                 .flex_wrap()
                                 .gap(px(8.0))
                                 .pt(px(4.0))
-                                .child(M3Chip::new(
-                                    format!("モデル: {active_model_name}"),
-                                    active_model_installed,
-                                ))
+                                .child(if active_model_installed {
+                                    M3Chip::new(format!("モデル: {active_model_name}"), true)
+                                } else {
+                                    M3Chip::new("モデル: 未取得", false)
+                                })
                                 .child(M3Chip::new(
                                     format!("マイク: {}", state.selected_device),
                                     state.is_listening,

@@ -56,31 +56,31 @@ pub fn render_display(
         .flex_wrap()
         .gap(px(8.0))
         .children(
-            [
-                ("hinomaru", "日の丸（白）"),
-                ("dark", "墨・朱（ダーク）"),
-                ("auto", "OSに合わせる"),
-            ]
-            .into_iter()
-            .map(|(val, label)| {
-                let selected = d.theme == val;
-                M3Chip::new(label, selected)
-                    .id(SharedString::from(format!("theme-opt-{val}")))
-                    .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-                        this.state.display.theme = val.to_string();
-                        let mode = if val == "dark" {
-                            ThemeMode::Dark
-                        } else {
-                            ThemeMode::Light
-                        };
-                        let seed = M3ETheme::current(cx).seed;
-                        cx.set_global(M3ETheme::from_seed(seed, mode));
-                        this.dispatch_desktop(DesktopCommand::UpdateDisplay(
-                            this.state.display.clone(),
-                        ));
-                        cx.notify();
-                    }))
-            }),
+            [("light", "ライト"), ("dark", "ダーク")]
+                .into_iter()
+                .map(|(val, label)| {
+                    let selected = if val == "dark" {
+                        d.theme == "dark"
+                    } else {
+                        d.theme != "dark"
+                    };
+                    M3Chip::new(label, selected)
+                        .id(SharedString::from(format!("theme-opt-{val}")))
+                        .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                            this.state.display.theme = val.to_string();
+                            let mode = if val == "dark" {
+                                ThemeMode::Dark
+                            } else {
+                                ThemeMode::Light
+                            };
+                            let seed = M3ETheme::current(cx).seed;
+                            cx.set_global(M3ETheme::from_seed(seed, mode));
+                            this.dispatch_desktop(DesktopCommand::UpdateDisplay(
+                                this.state.display.clone(),
+                            ));
+                            cx.notify();
+                        }))
+                }),
         );
 
     let hud_chips = div()

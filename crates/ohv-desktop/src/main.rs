@@ -61,7 +61,6 @@ enum BackendUpdate {
         message: String,
         is_error: bool,
     },
-    ToggleOverlayRequested,
 }
 
 struct LiveOverlayHost {
@@ -172,6 +171,10 @@ fn spawn_backend_thread(
         .name("ohv-backend".to_string())
         .spawn(move || {
             let mut config = paths.load_config();
+            if find_catalog_entry(&config.active_model_id).is_none() {
+                config.active_model_id = "haas-ja-v1.0:q4_k".to_string();
+                let _ = paths.save_config(&config);
+            }
             let mut history = paths.load_history();
             let ring = Arc::new(PcmRingBuffer::with_capacity_pow2(32_768));
             let mut vad_gate = HybridVadGate::new(build_vad_config(&config.vad_state()), None);
@@ -354,9 +357,6 @@ fn spawn_backend_thread(
                             history.clear();
                             let _ = paths.save_history(&history);
                             let _ = ui_tx.send(BackendUpdate::HistoryCleared);
-                        }
-                        DesktopCommand::ToggleOverlayWindow => {
-                            let _ = ui_tx.send(BackendUpdate::ToggleOverlayRequested);
                         }
                     }
                 }
@@ -568,8 +568,14 @@ fn main() {
             .filter(|d| initial_devices.contains(d))
             .unwrap_or_else(|| DEFAULT_MIC_LABEL.to_string());
 
+        let active_model_id = if find_catalog_entry(&config.active_model_id).is_some() {
+            config.active_model_id.clone()
+        } else {
+            "haas-ja-v1.0:q4_k".to_string()
+        };
+
         let mut app_state = DesktopAppState::default();
-        app_state.active_model_id = config.active_model_id.clone();
+        app_state.active_model_id = active_model_id;
         app_state.input = config.input_state();
         app_state.display = config.display_state();
         app_state.format = config.format_state();
@@ -618,9 +624,6 @@ fn main() {
                 }
             };
 
-            let mut overlay_win: Option<(WindowHandle<LiveOverlayHost>, Entity<VoiceOverlayPill>)> =
-                None;
-
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
@@ -635,7 +638,6 @@ fn main() {
                     continue;
                 }
 
-                let mut toggle_overlay = false;
                 let _ = main_handle.update(cx, |shell, _window, cx| {
                     shell.apply_state_update(
                         |st| {
@@ -746,92 +748,12 @@ fn main() {
                                         st.notice_message = Some(message.clone());
                                         st.notice_is_error = *is_error;
                                     }
-                                    BackendUpdate::ToggleOverlayRequested => {
-                                        toggle_overlay = true;
-                                    }
                                 }
                             }
                         },
                         cx,
                     );
                 });
-
-                // Drive live overlay pill if open
-                if let Some((ref win_handle, ref pill_entity)) = overlay_win {
-                    let _ = win_handle.update(cx, |_host, _w, cx| {
-                        pill_entity.update(cx, |pill, cx| {
-                            for upd in &updates {
-                                match upd {
-                                    BackendUpdate::AudioTelemetry { rms, .. } => {
-                                        pill.tick(1.0 / 60.0, *rms);
-                                    }
-                                    BackendUpdate::RecordingStarted { .. } => {
-                                        pill.apply_event(OverlayEvent::PartialUpdated {
-                                            text: "聞いています...".to_string(),
-                                            infer_ms: None,
-                                        });
-                                    }
-                                    BackendUpdate::UtteranceCommitted { item, .. } => {
-                                        pill.apply_event(OverlayEvent::Committed {
-                                            text: item.text.clone(),
-                                            total_ms: item.total_ms,
-                                        });
-                                    }
-                                    BackendUpdate::RecordingStopped => {
-                                        pill.apply_event(OverlayEvent::ResetIdle);
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            cx.notify();
-                        });
-                    });
-                }
-
-                if toggle_overlay {
-                    if let Some((win_handle, _)) = overlay_win.take() {
-                        let _ = win_handle.update(cx, |_host, window, _cx| {
-                            window.remove_window();
-                        });
-                        let _ = main_handle.update(cx, |shell, _w, cx| {
-                            shell.apply_state_update(|st| st.overlay_visible = false, cx);
-                        });
-                    } else {
-                        let open_res = cx.update(|cx| {
-                            let bounds = Bounds::centered(None, size(px(540.0), px(96.0)), cx);
-                            let options = WindowOptions {
-                                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                                titlebar: Some(TitlebarOptions {
-                                    title: Some("OpenHinoVoice Overlay".into()),
-                                    ..Default::default()
-                                }),
-                                window_min_size: Some(size(px(360.0), px(72.0))),
-                                app_id: Some("openhinovoice-v1".to_string()),
-                                ..Default::default()
-                            };
-                            let pill_holder = std::sync::Arc::new(std::sync::Mutex::new(None));
-                            let holder_clone = Arc::clone(&pill_holder);
-                            let t = cx.open_window(options, move |_w, cx| {
-                                let pill = cx.new(|_| VoiceOverlayPill::new());
-                                *holder_clone.lock().unwrap() = Some(pill.clone());
-                                cx.new(|_| LiveOverlayHost::new(pill))
-                            });
-                            (t, pill_holder)
-                        });
-                        let (t, holder) = open_res;
-                        if let Ok(wh) = t.await {
-                            if let Some(pill) = holder.lock().unwrap().take() {
-                                overlay_win = Some((wh, pill));
-                                let _ = main_handle.update(cx, |shell, _w, cx| {
-                                    shell.apply_state_update(
-                                        |st| st.overlay_visible = true,
-                                        cx,
-                                    );
-                                });
-                            }
-                        }
-                    }
-                }
             }
         })
         .detach();

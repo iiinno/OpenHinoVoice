@@ -45,7 +45,6 @@ pub fn render_ai_edit(
 
     let fast_view = cx.entity();
     let save_hist_view = cx.entity();
-    let offline_view = cx.entity();
     let edit_view = cx.entity();
     let usage_view = cx.entity();
 
@@ -55,7 +54,7 @@ pub fn render_ai_edit(
         .gap(px(8.0))
         .children(
             [
-                ("local-tier0", "ローカル高速（推奨・オフライン）"),
+                ("local-tier0", "ローカル高速（推奨）"),
                 ("opencode-go", "opencode-go (DeepSeek)"),
                 ("openai", "OpenAI API"),
                 ("chatgpt", "ChatGPT アカウント"),
@@ -83,7 +82,7 @@ pub fn render_ai_edit(
         .child(
             div()
                 .text_size(theme.typography.title_large.font_size)
-                .child("文章の自動整形とプライバシー"),
+                .child("文章の自動整形"),
         )
         .child(
             M3Card::new(M3CardVariant::Elevated)
@@ -106,8 +105,8 @@ pub fn render_ai_edit(
                 )
                 .child(provider_chips)
                 .child(ai_toggle_row(
-                    "高速応答モード",
-                    "OpenAI / ChatGPT 利用時に優先レーンで速く整形します",
+                    "Fast モード",
+                    "応答が速くなる代わりに、OpenAI API では料金が 2 倍、ChatGPT プランでは利用枠の消費が増えます",
                     M3Switch::new("fmt-fast-switch", f.fast).on_toggle(move |checked, _w, cx| {
                         fast_view.update(cx, |this, cx| {
                             this.state.format.fast = checked;
@@ -120,8 +119,8 @@ pub fn render_ai_edit(
                     &theme,
                 ))
                 .child(ai_toggle_row(
-                    "整形前の原文も履歴に残す",
-                    "書き換え前と後の文章を見比べられるように保存します",
+                    "文字起こしデータとAI整形結果を保存",
+                    "文字起こしデータ・整形結果・エラーをこのPC内に保存します（外部には送信しません）",
                     M3Switch::new("fmt-save-hist-switch", f.save_history).on_toggle(
                         move |checked, _w, cx| {
                             save_hist_view.update(cx, |this, cx| {
@@ -141,7 +140,7 @@ pub fn render_ai_edit(
                 .child(
                     div()
                         .text_size(theme.typography.title_medium.font_size)
-                        .child("音声編集とプライバシー"),
+                        .child("音声編集とログ"),
                 )
                 .child(ai_toggle_row(
                     "音声で文章を書き換え（Edit モード）",
@@ -150,22 +149,6 @@ pub fn render_ai_edit(
                         move |checked, _w, cx| {
                             edit_view.update(cx, |this, cx| {
                                 this.state.format.edit_mode = checked;
-                                this.dispatch_desktop(DesktopCommand::UpdateFormat(
-                                    this.state.format.clone(),
-                                ));
-                                cx.notify();
-                            });
-                        },
-                    ),
-                    &theme,
-                ))
-                .child(ai_toggle_row(
-                    "完全オフラインモード",
-                    "外部サーバーへの通信をすべて遮断し、PC内だけで動かします",
-                    M3Switch::new("offline-switch", f.offline).on_toggle(
-                        move |checked, _w, cx| {
-                            offline_view.update(cx, |this, cx| {
-                                this.state.format.offline = checked;
                                 this.dispatch_desktop(DesktopCommand::UpdateFormat(
                                     this.state.format.clone(),
                                 ));

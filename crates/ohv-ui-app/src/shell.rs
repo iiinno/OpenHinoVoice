@@ -106,7 +106,7 @@ pub struct DisplaySettingsState {
 impl Default for DisplaySettingsState {
     fn default() -> Self {
         Self {
-            theme: "hinomaru".to_string(),
+            theme: "light".to_string(),
             hud_style: "standard".to_string(),
             feedback_motion: "system".to_string(),
             live_caption: true,
@@ -177,7 +177,6 @@ pub enum DesktopCommand {
     UpdateFormat(FormatSettingsState),
     CopyText(String),
     ClearHistory,
-    ToggleOverlayWindow,
 }
 
 #[derive(Debug, Clone)]
@@ -218,7 +217,7 @@ impl Default for DesktopAppState {
             is_listening: false,
             is_recognizing: false,
             status_label: "待機中".to_string(),
-            active_model_id: "speech-kotoba-whisper-v2.0-q5".to_string(),
+            active_model_id: "haas-ja-v1.0:q4_k".to_string(),
             live_rms: 0.0,
             live_peak: 0.0,
             is_speech_detected: false,
@@ -485,26 +484,6 @@ impl Render for DesktopAppShell {
                             .items_center()
                             .gap(px(10.0))
                             .child(
-                                M3Button::new(
-                                    "toggle-overlay",
-                                    if self.state.overlay_visible {
-                                        "ミニ表示 ON"
-                                    } else {
-                                        "ミニ表示"
-                                    },
-                                )
-                                .icon(IconKind::MiniWindow)
-                                .variant(if self.state.overlay_visible {
-                                    M3ButtonVariant::Tonal
-                                } else {
-                                    M3ButtonVariant::Outlined
-                                })
-                                .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
-                                    this.dispatch_desktop(DesktopCommand::ToggleOverlayWindow);
-                                    cx.notify();
-                                })),
-                            )
-                            .child(
                                 M3IconButton::new(
                                     "theme-toggle",
                                     if is_dark {
@@ -527,7 +506,7 @@ impl Render for DesktopAppShell {
                                         this.state.display.theme = if next_dark {
                                             "dark".to_string()
                                         } else {
-                                            "hinomaru".to_string()
+                                            "light".to_string()
                                         };
                                         this.dispatch_desktop(DesktopCommand::UpdateDisplay(
                                             this.state.display.clone(),
