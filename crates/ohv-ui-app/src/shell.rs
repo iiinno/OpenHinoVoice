@@ -212,6 +212,8 @@ pub enum DesktopCommand {
     ChatGptSignOut,
     CopyText(String),
     ClearHistory,
+    ShowMainWindow,
+    QuitApp,
 }
 
 #[derive(Debug, Clone)]
@@ -430,6 +432,14 @@ impl DesktopAppShell {
         }
 
         if self.active_format_field.is_none() {
+            if (mods.control || mods.platform) && key.eq_ignore_ascii_case("q") {
+                self.dispatch_desktop(DesktopCommand::QuitApp);
+                return;
+            }
+            if key == "escape" && self.state.is_listening {
+                self.cancel_listening(cx);
+                return;
+            }
             if !is_modifier_only_key(key) {
                 let pressed = format_hotkey(key, mods);
                 if !pressed.is_empty() && pressed.eq_ignore_ascii_case(&self.state.input.hotkey) {

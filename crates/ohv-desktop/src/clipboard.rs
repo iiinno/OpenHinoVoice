@@ -124,7 +124,21 @@ fn try_auto_paste_linux() -> bool {
         }
     }
 
+    // Native Wayland XDG RemoteDesktop Portal (KDE Plasma 6 / GNOME)
+    if crate::wayland_paste::paste_ctrl_v().is_ok() {
+        return true;
+    }
+
     false
+}
+
+/// Saves the last transcript to a local recovery file when paste could not be injected.
+pub fn save_recovery_text(text: &str) {
+    let dir = dirs::data_local_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("openhinovoice");
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("recovery_last.txt"), text);
 }
 
 #[cfg(target_os = "windows")]

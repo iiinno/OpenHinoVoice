@@ -8,7 +8,27 @@ use crate::waveform::ReactiveWaveform;
 
 const IDLE_DIAMETER_PX: f32 = 14.0;
 const ACTIVE_HEIGHT_PX: f32 = 44.0;
+const COMPACT_HEIGHT_PX: f32 = 34.0;
+const MINIMAL_HEIGHT_PX: f32 = 26.0;
 const PILL_FULL_RADIUS_PX: f32 = 22.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HudStyle {
+    #[default]
+    Standard,
+    Compact,
+    Minimal,
+}
+
+impl HudStyle {
+    pub fn from_config(s: &str) -> Self {
+        match s {
+            "compact" => Self::Compact,
+            "minimal" => Self::Minimal,
+            _ => Self::Standard,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum OverlayState {
@@ -35,6 +55,7 @@ pub enum OverlayEvent {
 pub struct VoiceOverlayPill {
     pub state: OverlayState,
     pub waveform: ReactiveWaveform,
+    hud_style: HudStyle,
     width_spring: SpringState,
     height_spring: SpringState,
     radius_spring: SpringState,
@@ -47,6 +68,7 @@ impl VoiceOverlayPill {
         Self {
             state: OverlayState::Idle,
             waveform: ReactiveWaveform::new(7),
+            hud_style: HudStyle::Standard,
             width_spring: SpringState::new(IDLE_DIAMETER_PX, SpringPreset::ExpressiveDefaultSpatial),
             height_spring: SpringState::new(IDLE_DIAMETER_PX, SpringPreset::ExpressiveFastSpatial),
             radius_spring: SpringState::new(PILL_FULL_RADIUS_PX, SpringPreset::ExpressiveFastSpatial),
@@ -55,21 +77,61 @@ impl VoiceOverlayPill {
         }
     }
 
+    pub fn set_hud_style(&mut self, style: HudStyle) {
+        if self.hud_style != style {
+            self.hud_style = style;
+            let current = self.state.clone();
+            self.set_state(current);
+        }
+    }
+
     pub fn set_state(&mut self, next: OverlayState) {
+        let active_h = match self.hud_style {
+            HudStyle::Standard => ACTIVE_HEIGHT_PX,
+            HudStyle::Compact => COMPACT_HEIGHT_PX,
+            HudStyle::Minimal => MINIMAL_HEIGHT_PX,
+        };
         let (target_w, target_h, target_r) = match &next {
             OverlayState::Idle => (IDLE_DIAMETER_PX, IDLE_DIAMETER_PX, PILL_FULL_RADIUS_PX),
             OverlayState::Listening { partial_text } => {
-                let w = if partial_text.is_empty() {
-                    232.0
-                } else {
-                    (248.0 + partial_text.chars().count() as f32 * 13.0).clamp(264.0, 520.0)
+                let w = match self.hud_style {
+                    HudStyle::Minimal => 116.0,
+                    HudStyle::Compact => {
+                        if partial_text.is_empty() {
+                            180.0
+                        } else {
+                            (188.0 + partial_text.chars().count() as f32 * 11.5).clamp(200.0, 440.0)
+                        }
+                    }
+                    HudStyle::Standard => {
+                        if partial_text.is_empty() {
+                            232.0
+                        } else {
+                            (248.0 + partial_text.chars().count() as f32 * 13.0).clamp(264.0, 520.0)
+                        }
+                    }
                 };
-                (w, ACTIVE_HEIGHT_PX, PILL_FULL_RADIUS_PX)
+                (w, active_h, PILL_FULL_RADIUS_PX)
             }
-            OverlayState::Transcribing => (212.0, ACTIVE_HEIGHT_PX, 18.0),
+            OverlayState::Transcribing => {
+                let w = match self.hud_style {
+                    HudStyle::Minimal => 116.0,
+                    HudStyle::Compact => 176.0,
+                    HudStyle::Standard => 212.0,
+                };
+                (w, active_h, 18.0)
+            }
             OverlayState::Committed { text, .. } => {
-                let w = (232.0 + text.chars().count() as f32 * 13.0).clamp(264.0, 540.0);
-                (w, ACTIVE_HEIGHT_PX, PILL_FULL_RADIUS_PX)
+                let w = match self.hud_style {
+                    HudStyle::Minimal => 160.0,
+                    HudStyle::Compact => {
+                        (180.0 + text.chars().count() as f32 * 11.5).clamp(200.0, 460.0)
+                    }
+                    HudStyle::Standard => {
+                        (232.0 + text.chars().count() as f32 * 13.0).clamp(264.0, 540.0)
+                    }
+                };
+                (w, active_h, PILL_FULL_RADIUS_PX)
             }
             OverlayState::Error { message } => {
                 let w = (240.0 + message.chars().count() as f32 * 11.0).clamp(280.0, 480.0);
@@ -214,19 +276,24 @@ impl Render for VoiceOverlayPill {
         match &self.state {
             OverlayState::Idle => {}
             OverlayState::Listening { partial_text } => {
-                pill = pill.child(self.waveform.render_bars(fg)).child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .text_size(theme.typography.body_medium.font_size)
-                        .child(if partial_text.is_empty() {
-                            "聞いています...".to_string()
-                        } else {
-                            partial_text.clone()
-                        }),
-                );
-                if let Some(infer_ms) = self.last_partial_infer_ms {
-                    pill = pill.child(M3LatencyBadge::new("LIVE", infer_ms));
+                pill = pill.child(self.waveform.render_bars(fg));
+                if self.hud_style != HudStyle::Minimal {
+                    pill = pill.child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .text_size(theme.typography.body_medium.font_size)
+                            .child(if partial_text.is_empty() {
+                                "聞いています...".to_string()
+                            } else {
+                                partial_text.clone()
+                            }),
+                    );
+                    if self.hud_style == HudStyle::Standard {
+                        if let Some(infer_ms) = self.last_partial_infer_ms {
+                            pill = pill.child(M3LatencyBadge::new("LIVE", infer_ms));
+                        }
+                    }
                 }
             }
             OverlayState::Transcribing => {
@@ -243,19 +310,24 @@ impl Render for VoiceOverlayPill {
                             .flex_1()
                             .truncate()
                             .text_size(theme.typography.label_large.font_size)
-                            .child("認識・整形中..."),
+                            .child(if self.hud_style == HudStyle::Minimal {
+                                "認識中..."
+                            } else {
+                                "認識・整形中..."
+                            }),
                     );
             }
             OverlayState::Committed { text, total_ms } => {
-                pill = pill
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .text_size(theme.typography.body_medium.font_size)
-                            .child(format!("✓ {text}")),
-                    )
-                    .child(M3LatencyBadge::new("E2E", *total_ms));
+                pill = pill.child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .text_size(theme.typography.body_medium.font_size)
+                        .child(format!("✓ {text}")),
+                );
+                if self.hud_style == HudStyle::Standard {
+                    pill = pill.child(M3LatencyBadge::new("E2E", *total_ms));
+                }
             }
             OverlayState::Error { message } => {
                 pill = pill.child(
