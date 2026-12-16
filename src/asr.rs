@@ -101,7 +101,7 @@ fn parse_ready_info(line: &str) -> Result<Option<ReadyInfo>, AsrError> {
                 // speech.cpp 0.18+ の model.options が取得できた場合は、
                 // keywords/words に対応しないモデル（Kanaria, ReazonSpeech 等）へ
                 // 未対応オプションを送らないようにする。options が無い旧版は従来互換。
-                let supports_keywords = value["model"]["options"].as_array().map_or(true, |opts| {
+                let supports_keywords = value["model"]["options"].as_array().is_none_or(|opts| {
                     opts.iter()
                         .any(|opt| matches!(opt["name"].as_str(), Some("keywords" | "words")))
                 });
