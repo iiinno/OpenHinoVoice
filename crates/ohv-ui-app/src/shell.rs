@@ -1,4 +1,4 @@
-//! Main GPUI Desktop Window Shell with M3E Navigation Rail and view routing.
+//! Main GPUI Desktop Window Shell with M3E Navigation Rail and OpenHinoVoice v1.0 routing.
 
 use gpui::{div, prelude::*, px, ClickEvent, Context, IntoElement, Render, Window};
 use ohv_core::UiCommand;
@@ -6,15 +6,17 @@ use ohv_m3e_theme::{
     M3Button, M3ButtonVariant, M3ETheme, M3NavigationRail, M3RailDestination, ThemeMode,
 };
 
-use crate::views::{dashboard, history, models, settings};
+use crate::views::{ai_edit, dashboard, display, history, models, settings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AppRoute {
     #[default]
     Dashboard,
-    History,
+    Input,
+    Display,
     Models,
-    Settings,
+    AiEdit,
+    History,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -32,6 +34,7 @@ pub struct HistoryItem {
     pub model_id: String,
 }
 
+/// `[segment]` settings (PR #22 + Silero-VAD hybrid).
 #[derive(Debug, Clone)]
 pub struct VadSettingsState {
     pub silero_enabled: bool,
@@ -45,10 +48,98 @@ impl Default for VadSettingsState {
     fn default() -> Self {
         Self {
             silero_enabled: true,
-            preroll_ms: 250.0,
-            silence_close_ms: 420.0,
-            speech_ratio: 2.2,
-            min_speech_rms: 0.008,
+            preroll_ms: 240.0,
+            silence_close_ms: 600.0,
+            speech_ratio: 3.0,
+            min_speech_rms: 0.006,
+        }
+    }
+}
+
+/// Original OpenHinoVoice input & recording settings (`config.toml`).
+#[derive(Debug, Clone)]
+pub struct InputSettingsState {
+    pub hotkey: String,
+    pub max_recording_minutes: u32,
+    pub keep_worker_minutes: u32,
+    pub recovery_history: bool,
+    pub auto_copy: bool,
+    pub auto_paste: bool,
+}
+
+impl Default for InputSettingsState {
+    fn default() -> Self {
+        Self {
+            hotkey: "F8".to_string(),
+            max_recording_minutes: 5,
+            keep_worker_minutes: 0,
+            recovery_history: true,
+            auto_copy: true,
+            auto_paste: true,
+        }
+    }
+}
+
+/// Original OpenHinoVoice display, HUD, live caption & sound feedback settings.
+#[derive(Debug, Clone)]
+pub struct DisplaySettingsState {
+    /// `"hinomaru"` (白地に赤い点), `"dark"` (墨・朱), `"auto"`
+    pub theme: String,
+    /// `"standard"`, `"compact"`, `"minimal"`
+    pub hud_style: String,
+    /// `"system"`, `"reduced"`, `"expressive"`
+    pub feedback_motion: String,
+    pub live_caption: bool,
+    pub partial_caption: bool,
+    /// `"top"` or `"caret"`
+    pub caption_position: String,
+    pub sounds: bool,
+    pub volume: u8,
+    /// `"classic"`, `"soft"`, `"minimal"`
+    pub sound_set: String,
+    pub startup_sound: bool,
+}
+
+impl Default for DisplaySettingsState {
+    fn default() -> Self {
+        Self {
+            theme: "hinomaru".to_string(),
+            hud_style: "standard".to_string(),
+            feedback_motion: "system".to_string(),
+            live_caption: true,
+            partial_caption: true,
+            caption_position: "top".to_string(),
+            sounds: true,
+            volume: 70,
+            sound_set: "classic".to_string(),
+            startup_sound: false,
+        }
+    }
+}
+
+/// Original OpenHinoVoice `[format]` + Edit mode + offline/usage_log settings.
+#[derive(Debug, Clone)]
+pub struct FormatSettingsState {
+    /// `"local-tier0"`, `"opencode-go"`, `"openai"`, `"chatgpt"`, `"custom"`
+    pub provider: String,
+    pub model: String,
+    pub fast: bool,
+    pub save_history: bool,
+    pub offline: bool,
+    pub edit_mode: bool,
+    pub usage_log: bool,
+}
+
+impl Default for FormatSettingsState {
+    fn default() -> Self {
+        Self {
+            provider: "local-tier0".to_string(),
+            model: "deepseek-v4.1-flash".to_string(),
+            fast: false,
+            save_history: false,
+            offline: false,
+            edit_mode: true,
+            usage_log: false,
         }
     }
 }
@@ -78,9 +169,9 @@ pub enum DesktopCommand {
     DownloadModel(String),
     UpdateVad(VadSettingsState),
     ResetVad,
-    SetAutoCopy(bool),
-    SetAutoPaste(bool),
-    SetDarkMode(bool),
+    UpdateInput(InputSettingsState),
+    UpdateDisplay(DisplaySettingsState),
+    UpdateFormat(FormatSettingsState),
     CopyText(String),
     ClearHistory,
     ToggleOverlayWindow,
@@ -103,14 +194,15 @@ pub struct DesktopAppState {
     pub notice_is_error: bool,
     pub available_devices: Vec<String>,
     pub selected_device: String,
-    pub auto_copy: bool,
-    pub auto_paste: bool,
     pub overlay_visible: bool,
     pub has_latency_sample: bool,
     pub last_vad_ms: f32,
     pub last_asr_ms: f32,
     pub last_format_ms: f32,
     pub last_paste_ms: f32,
+    pub input: InputSettingsState,
+    pub display: DisplaySettingsState,
+    pub format: FormatSettingsState,
     pub vad: VadSettingsState,
     pub models: Vec<ModelCardState>,
     pub history: Vec<HistoryItem>,
@@ -134,14 +226,15 @@ impl Default for DesktopAppState {
             notice_is_error: false,
             available_devices: vec!["システム既定のマイク".to_string()],
             selected_device: "システム既定のマイク".to_string(),
-            auto_copy: true,
-            auto_paste: true,
             overlay_visible: false,
             has_latency_sample: false,
             last_vad_ms: 0.0,
             last_asr_ms: 0.0,
             last_format_ms: 0.0,
             last_paste_ms: 0.0,
+            input: InputSettingsState::default(),
+            display: DisplaySettingsState::default(),
+            format: FormatSettingsState::default(),
             vad: VadSettingsState::default(),
             models: Vec::new(),
             history: Vec::new(),
@@ -232,37 +325,51 @@ impl Render for DesktopAppShell {
             M3RailDestination {
                 id: "dashboard".into(),
                 label: "ホーム".into(),
-                badge: Some(if self.state.is_listening { "●" } else { "○" }.into()),
+                badge: Some("●".into()),
+            },
+            M3RailDestination {
+                id: "input".into(),
+                label: "入力".into(),
+                badge: Some("⌨".into()),
+            },
+            M3RailDestination {
+                id: "display".into(),
+                label: "表示と音".into(),
+                badge: Some("◐".into()),
+            },
+            M3RailDestination {
+                id: "models".into(),
+                label: "音声認識".into(),
+                badge: Some("⚡".into()),
+            },
+            M3RailDestination {
+                id: "ai_edit".into(),
+                label: "AI整形".into(),
+                badge: Some("✦".into()),
             },
             M3RailDestination {
                 id: "history".into(),
                 label: "履歴".into(),
                 badge: Some("≡".into()),
             },
-            M3RailDestination {
-                id: "models".into(),
-                label: "モデル".into(),
-                badge: Some("⚡".into()),
-            },
-            M3RailDestination {
-                id: "settings".into(),
-                label: "設定".into(),
-                badge: Some("⚙".into()),
-            },
         ];
 
         let selected_idx = match self.state.route {
             AppRoute::Dashboard => 0,
-            AppRoute::History => 1,
-            AppRoute::Models => 2,
-            AppRoute::Settings => 3,
+            AppRoute::Input => 1,
+            AppRoute::Display => 2,
+            AppRoute::Models => 3,
+            AppRoute::AiEdit => 4,
+            AppRoute::History => 5,
         };
 
         let body = match self.state.route {
             AppRoute::Dashboard => dashboard::render_dashboard(&self.state, cx).into_any_element(),
-            AppRoute::History => history::render_history(self, cx).into_any_element(),
+            AppRoute::Input => settings::render_settings(&self.state, cx).into_any_element(),
+            AppRoute::Display => display::render_display(&self.state, cx).into_any_element(),
             AppRoute::Models => models::render_models(&self.state, cx).into_any_element(),
-            AppRoute::Settings => settings::render_settings(&self.state, cx).into_any_element(),
+            AppRoute::AiEdit => ai_edit::render_ai_edit(&self.state, cx).into_any_element(),
+            AppRoute::History => history::render_history(self, cx).into_any_element(),
         };
 
         let is_dark = theme.is_dark();
@@ -270,9 +377,11 @@ impl Render for DesktopAppShell {
         let theme_view = cx.entity();
 
         let mut content_col = div()
+            .id("main-content-scroll")
             .flex()
             .flex_col()
             .flex_1()
+            .overflow_y_scroll()
             .p(px(24.0))
             .gap(px(16.0))
             .child(
@@ -285,10 +394,18 @@ impl Render for DesktopAppShell {
                             .flex()
                             .items_center()
                             .gap(px(12.0))
+                            // Hinomaru red emblem dot
+                            .child(
+                                div()
+                                    .w(px(14.0))
+                                    .h(px(14.0))
+                                    .rounded(px(999.0))
+                                    .bg(c.primary),
+                            )
                             .child(
                                 div()
                                     .text_size(theme.typography.headline_medium.font_size)
-                                    .child("OpenHinoVoice v1.0"),
+                                    .child("OpenHinoVoice"),
                             )
                             .child(
                                 div()
@@ -296,17 +413,20 @@ impl Render for DesktopAppShell {
                                     .py(px(4.0))
                                     .rounded(px(999.0))
                                     .bg(if self.state.is_listening {
-                                        c.primary_container
+                                        c.primary
                                     } else {
                                         c.surface_container_high
                                     })
                                     .text_color(if self.state.is_listening {
-                                        c.on_primary_container
+                                        c.on_primary
                                     } else {
                                         c.on_surface_variant
                                     })
                                     .text_size(theme.typography.label_medium.font_size)
-                                    .child(self.state.status_label.clone()),
+                                    .child(format!(
+                                        "{} · キー {}",
+                                        self.state.status_label, self.state.input.hotkey
+                                    )),
                             ),
                     )
                     .child(
@@ -318,9 +438,9 @@ impl Render for DesktopAppShell {
                                 M3Button::new(
                                     "toggle-overlay",
                                     if self.state.overlay_visible {
-                                        "オーバーレイ非表示"
+                                        "帯を閉じる"
                                     } else {
-                                        "オーバーレイ表示"
+                                        "オーバーレイ帯"
                                     },
                                 )
                                 .variant(M3ButtonVariant::Outlined)
@@ -332,7 +452,7 @@ impl Render for DesktopAppShell {
                             .child(
                                 M3Button::new(
                                     "theme-toggle",
-                                    if is_dark { "ライト" } else { "ダーク" },
+                                    if is_dark { "日の丸 (白)" } else { "ダーク (墨)" },
                                 )
                                 .variant(M3ButtonVariant::Tonal)
                                 .on_click(move |_, _, cx| {
@@ -345,8 +465,13 @@ impl Render for DesktopAppShell {
                                     let seed = M3ETheme::current(cx).seed;
                                     cx.set_global(M3ETheme::from_seed(seed, next));
                                     theme_view.update(cx, |this, cx| {
-                                        this.dispatch_desktop(DesktopCommand::SetDarkMode(
-                                            next_dark,
+                                        this.state.display.theme = if next_dark {
+                                            "dark".to_string()
+                                        } else {
+                                            "hinomaru".to_string()
+                                        };
+                                        this.dispatch_desktop(DesktopCommand::UpdateDisplay(
+                                            this.state.display.clone(),
                                         ));
                                         cx.notify();
                                     });
@@ -405,9 +530,11 @@ impl Render for DesktopAppShell {
                     move |idx, _window, cx| {
                         let next_route = match idx {
                             0 => AppRoute::Dashboard,
-                            1 => AppRoute::History,
-                            2 => AppRoute::Models,
-                            3 => AppRoute::Settings,
+                            1 => AppRoute::Input,
+                            2 => AppRoute::Display,
+                            3 => AppRoute::Models,
+                            4 => AppRoute::AiEdit,
+                            5 => AppRoute::History,
                             _ => AppRoute::Dashboard,
                         };
                         nav_view.update(cx, |this, cx| {

@@ -205,7 +205,7 @@ fn spawn_backend_thread(
                             while ring.pop_into(&mut frame_buf) > 0 {}
 
                             match LiveMicCapture::start(
-                                config.input_device.as_deref(),
+                                config.microphone.as_deref(),
                                 Arc::clone(&ring),
                             ) {
                                 Ok(cap) => {
@@ -250,7 +250,7 @@ fn spawn_backend_thread(
                             );
                         }
                         DesktopCommand::SelectInputDevice(dev) => {
-                            config.input_device = if dev == DEFAULT_MIC_LABEL {
+                            config.microphone = if dev == DEFAULT_MIC_LABEL {
                                 None
                             } else {
                                 Some(dev.clone())
@@ -330,16 +330,16 @@ fn spawn_backend_thread(
                                 is_error: false,
                             });
                         }
-                        DesktopCommand::SetAutoCopy(v) => {
-                            config.auto_copy = v;
+                        DesktopCommand::UpdateInput(input) => {
+                            config.apply_input(&input);
                             let _ = paths.save_config(&config);
                         }
-                        DesktopCommand::SetAutoPaste(v) => {
-                            config.auto_paste = v;
+                        DesktopCommand::UpdateDisplay(display) => {
+                            config.apply_display(&display);
                             let _ = paths.save_config(&config);
                         }
-                        DesktopCommand::SetDarkMode(v) => {
-                            config.dark_mode = v;
+                        DesktopCommand::UpdateFormat(fmt) => {
+                            config.apply_format(&fmt);
                             let _ = paths.save_config(&config);
                         }
                         DesktopCommand::CopyText(text) => {
@@ -375,7 +375,7 @@ fn spawn_backend_thread(
 
                         let (rms, peak) = compute_level(slice);
                         let t_vad = Instant::now();
-                        let mut is_speech = rms >= config.min_speech_rms;
+                        let mut is_speech = rms >= config.segment.min_speech_rms;
                         let mut auto_utterance: Option<Vec<f32>> = None;
 
                         if let Ok(events) = vad_gate.push_frame(slice) {
@@ -513,7 +513,7 @@ fn main() {
     create_application().run(move |cx: &mut App| {
         let paths = AppPaths::resolve();
         let config = paths.load_config();
-        let initial_mode = if config.dark_mode {
+        let initial_mode = if config.is_dark_theme() {
             ThemeMode::Dark
         } else {
             ThemeMode::Light
@@ -563,15 +563,16 @@ fn main() {
         let initial_models = scan_model_cards(&paths.models_dir);
         let initial_history = paths.load_history();
         let selected_device = config
-            .input_device
+            .microphone
             .clone()
             .filter(|d| initial_devices.contains(d))
             .unwrap_or_else(|| DEFAULT_MIC_LABEL.to_string());
 
         let mut app_state = DesktopAppState::default();
         app_state.active_model_id = config.active_model_id.clone();
-        app_state.auto_copy = config.auto_copy;
-        app_state.auto_paste = config.auto_paste;
+        app_state.input = config.input_state();
+        app_state.display = config.display_state();
+        app_state.format = config.format_state();
         app_state.vad = config.vad_state();
         app_state.available_devices = initial_devices;
         app_state.selected_device = selected_device;
