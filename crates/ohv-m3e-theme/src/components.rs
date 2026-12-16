@@ -6,6 +6,7 @@ use gpui::{
     div, prelude::*, px, AnyElement, App, ClickEvent, ElementId, IntoElement, SharedString, Window,
 };
 
+use crate::icons::{IconKind, M3Icon};
 use crate::tokens::{M3EColorScheme, M3EElevation, M3ETheme};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +22,7 @@ pub enum M3ButtonVariant {
 pub struct M3Button {
     id: ElementId,
     label: SharedString,
+    icon: Option<IconKind>,
     variant: M3ButtonVariant,
     on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
 }
@@ -30,9 +32,15 @@ impl M3Button {
         Self {
             id: id.into(),
             label: label.into(),
+            icon: None,
             variant: M3ButtonVariant::Filled,
             on_click: None,
         }
+    }
+
+    pub fn icon(mut self, icon: IconKind) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     pub fn variant(mut self, variant: M3ButtonVariant) -> Self {
@@ -53,49 +61,174 @@ impl RenderOnce for M3Button {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = M3ETheme::current(cx);
         let c = theme.colors;
-        let (bg, fg, border, radius) = match self.variant {
-            M3ButtonVariant::Filled => (c.primary, c.on_primary, None, theme.shapes.full),
+        let (bg, fg, border, radius, pressed_radius, py_val, px_val) = match self.variant {
+            M3ButtonVariant::Filled => (
+                c.primary,
+                c.on_primary,
+                None,
+                theme.shapes.full,
+                theme.shapes.medium,
+                10.0,
+                20.0,
+            ),
             M3ButtonVariant::Tonal => (
                 c.secondary_container,
                 c.on_secondary_container,
                 None,
                 theme.shapes.full,
+                theme.shapes.medium,
+                10.0,
+                18.0,
             ),
             M3ButtonVariant::Outlined => (
                 c.surface,
                 c.primary,
                 Some(c.outline),
                 theme.shapes.full,
+                theme.shapes.medium,
+                9.0,
+                18.0,
             ),
-            M3ButtonVariant::Text => (c.surface.opacity(0.0), c.primary, None, theme.shapes.full),
-            M3ButtonVariant::ExpressiveFab { active_morph } => (
-                if active_morph { c.tertiary } else { c.primary_container },
-                if active_morph { c.on_tertiary } else { c.on_primary_container },
+            M3ButtonVariant::Text => (
+                c.surface.opacity(0.0),
+                c.primary,
                 None,
-                if active_morph { theme.shapes.full } else { theme.shapes.large },
+                theme.shapes.full,
+                theme.shapes.small,
+                8.0,
+                14.0,
+            ),
+            M3ButtonVariant::ExpressiveFab { active_morph } => (
+                if active_morph {
+                    c.tertiary
+                } else {
+                    c.primary
+                },
+                if active_morph {
+                    c.on_tertiary
+                } else {
+                    c.on_primary
+                },
+                None,
+                if active_morph {
+                    theme.shapes.full
+                } else {
+                    theme.shapes.large
+                },
+                theme.shapes.medium,
+                13.0,
+                22.0,
             ),
         };
 
         let hover_bg = M3EColorScheme::hover_layer(bg, fg);
+        let pressed_bg = M3EColorScheme::pressed_layer(bg, fg);
+        let hover_shadows = M3EElevation::Level2.shadows(theme.is_dark());
 
         let mut el = div()
             .id(self.id)
             .flex()
             .items_center()
             .justify_center()
-            .px(px(20.0))
-            .py(px(10.0))
+            .gap(px(8.0))
+            .px(px(px_val))
+            .py(px(py_val))
             .bg(bg)
-            .hover(move |s| s.bg(hover_bg))
             .text_color(fg)
             .rounded(radius)
             .text_size(theme.typography.label_large.font_size)
             .cursor_pointer()
-            .child(self.label);
+            // M3E tactile hover + shape-morphing press state
+            .hover(move |s| s.bg(hover_bg).shadow(hover_shadows.clone()))
+            .active(move |s| s.bg(pressed_bg).rounded(pressed_radius).mt(px(1.0)));
 
+        if matches!(self.variant, M3ButtonVariant::ExpressiveFab { .. }) {
+            el = el.shadow(M3EElevation::Level1.shadows(theme.is_dark()));
+        }
         if let Some(b) = border {
             el = el.border_1().border_color(b);
         }
+        if let Some(icon) = self.icon {
+            el = el.child(M3Icon::new(icon, fg).size(19.0));
+        }
+        el = el.child(self.label);
+
+        if let Some(handler) = self.on_click {
+            el = el.on_click(move |ev, w, cx| handler(ev, w, cx));
+        }
+        el
+    }
+}
+
+/// Circular Material 3 Expressive Icon Button (40x40dp) with squircle press morphing.
+#[derive(IntoElement)]
+pub struct M3IconButton {
+    id: ElementId,
+    icon: IconKind,
+    active: bool,
+    on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+}
+
+impl M3IconButton {
+    pub fn new(id: impl Into<ElementId>, icon: IconKind) -> Self {
+        Self {
+            id: id.into(),
+            icon,
+            active: false,
+            on_click: None,
+        }
+    }
+
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for M3IconButton {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = M3ETheme::current(cx);
+        let c = theme.colors;
+        let (bg, fg, border_col) = if self.active {
+            (c.primary_container, c.on_primary_container, c.primary)
+        } else {
+            (
+                c.surface_container_high,
+                c.on_surface_variant,
+                c.outline_variant,
+            )
+        };
+        let hover_bg = M3EColorScheme::hover_layer(bg, fg);
+        let pressed_bg = M3EColorScheme::pressed_layer(bg, fg);
+
+        let mut el = div()
+            .id(self.id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(40.0))
+            .h(px(40.0))
+            .rounded(if self.active {
+                theme.shapes.medium
+            } else {
+                theme.shapes.full
+            })
+            .bg(bg)
+            .border_1()
+            .border_color(border_col)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .active(move |s| s.bg(pressed_bg).rounded(theme.shapes.medium).mt(px(1.0)))
+            .child(M3Icon::new(self.icon, fg).size(22.0));
+
         if let Some(handler) = self.on_click {
             el = el.on_click(move |ev, w, cx| handler(ev, w, cx));
         }
@@ -224,6 +357,19 @@ impl RenderOnce for M3Switch {
         let c = theme.colors;
         let checked = self.checked;
         let thumb_size = if checked { px(24.0) } else { px(16.0) };
+        let track_bg = if checked {
+            c.primary
+        } else {
+            c.surface_container_highest
+        };
+        let track_hover = M3EColorScheme::hover_layer(
+            track_bg,
+            if checked { c.on_primary } else { c.on_surface },
+        );
+        let track_pressed = M3EColorScheme::pressed_layer(
+            track_bg,
+            if checked { c.on_primary } else { c.on_surface },
+        );
 
         let mut track = div()
             .id(self.id)
@@ -234,18 +380,35 @@ impl RenderOnce for M3Switch {
             .px(px(4.0))
             .rounded(theme.shapes.full)
             .cursor_pointer()
-            .bg(if checked { c.primary } else { c.surface_container_highest })
+            .bg(track_bg)
             .border_1()
-            .border_color(if checked { c.primary } else { c.outline });
+            .border_color(if checked { c.primary } else { c.outline })
+            .hover(move |s| s.bg(track_hover))
+            .active(move |s| s.bg(track_pressed).rounded(theme.shapes.large));
 
-        track = if checked { track.justify_end() } else { track.justify_start() };
-        track = track.child(
-            div()
-                .w(thumb_size)
-                .h(thumb_size)
-                .rounded(theme.shapes.full)
-                .bg(if checked { c.on_primary } else { c.outline }),
-        );
+        track = if checked {
+            track.justify_end()
+        } else {
+            track.justify_start()
+        };
+        let mut thumb = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(thumb_size)
+            .h(thumb_size)
+            .rounded(theme.shapes.full)
+            .bg(if checked { c.on_primary } else { c.outline });
+        if checked {
+            thumb = thumb.child(
+                div()
+                    .w(px(7.0))
+                    .h(px(7.0))
+                    .rounded(px(999.0))
+                    .bg(c.primary),
+            );
+        }
+        track = track.child(thumb);
 
         if let Some(f) = self.on_toggle {
             track = track.on_click(move |_, w, cx| f(!checked, w, cx));
@@ -396,31 +559,44 @@ impl RenderOnce for M3Chip {
         let theme = M3ETheme::current(cx);
         let c = theme.colors;
         let bg = if self.selected {
-            c.secondary_container
+            c.primary_container
         } else {
             c.surface_container_low
         };
         let fg = if self.selected {
-            c.on_secondary_container
+            c.on_primary_container
         } else {
             c.on_surface_variant
         };
         let hover_bg = M3EColorScheme::hover_layer(bg, fg);
+        let pressed_bg = M3EColorScheme::pressed_layer(bg, fg);
 
-        let el = div()
-            .px(px(12.0))
-            .py(px(6.0))
-            .rounded(theme.shapes.small)
+        // M3E toggle shape morphing: unselected = rounded rectangle (10px), selected = full pill
+        let mut el = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(14.0))
+            .py(px(7.0))
+            .rounded(if self.selected {
+                theme.shapes.full
+            } else {
+                theme.shapes.small
+            })
             .bg(bg)
             .text_color(fg)
             .border_1()
             .border_color(if self.selected {
-                c.secondary_container
+                c.primary
             } else {
                 c.outline_variant
             })
-            .text_size(theme.typography.label_medium.font_size)
-            .child(self.label);
+            .text_size(theme.typography.label_medium.font_size);
+
+        if self.selected {
+            el = el.child(div().w(px(6.0)).h(px(6.0)).rounded(px(999.0)).bg(c.primary));
+        }
+        el = el.child(self.label);
 
         if let Some(id) = self.id {
             let mut interactive = el.id(id);
@@ -428,6 +604,7 @@ impl RenderOnce for M3Chip {
                 interactive = interactive
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
+                    .active(move |s| s.bg(pressed_bg).rounded(theme.shapes.medium).mt(px(1.0)))
                     .on_click(move |ev, w, cx| handler(ev, w, cx));
             }
             interactive.into_any_element()
@@ -481,7 +658,7 @@ impl RenderOnce for M3LatencyBadge {
 pub struct M3RailDestination {
     pub id: SharedString,
     pub label: SharedString,
-    pub badge: Option<SharedString>,
+    pub icon: IconKind,
 }
 
 #[derive(IntoElement)]
@@ -519,28 +696,33 @@ impl RenderOnce for M3NavigationRail {
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(12.0))
-            .w(px(84.0))
-            .py(px(16.0))
+            .gap(px(14.0))
+            .w(px(94.0))
+            .py(px(18.0))
             .bg(c.surface_container_low)
             .border_r_1()
             .border_color(c.outline_variant)
             .children(self.destinations.into_iter().enumerate().map(|(i, d)| {
                 let active = i == self.selected_index;
                 let pill_bg = if active {
-                    c.secondary_container
+                    c.primary_container
                 } else {
                     c.surface.opacity(0.0)
                 };
                 let pill_fg = if active {
-                    c.on_secondary_container
+                    c.on_primary_container
                 } else {
                     c.on_surface_variant
                 };
                 let hover_bg = if active {
-                    M3EColorScheme::hover_layer(c.secondary_container, c.on_secondary_container)
+                    M3EColorScheme::hover_layer(c.primary_container, c.on_primary_container)
                 } else {
                     M3EColorScheme::hover_layer(c.surface_container_low, c.on_surface)
+                };
+                let pressed_bg = if active {
+                    M3EColorScheme::pressed_layer(c.primary_container, c.on_primary_container)
+                } else {
+                    M3EColorScheme::pressed_layer(c.surface_container_low, c.on_surface)
                 };
 
                 let mut item = div()
@@ -548,21 +730,21 @@ impl RenderOnce for M3NavigationRail {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(px(5.0))
                     .cursor_pointer()
                     .child(
                         div()
+                            .id(SharedString::from(format!("rail-pill-{i}")))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .w(px(56.0))
-                            .h(px(32.0))
+                            .w(px(60.0))
+                            .h(px(36.0))
                             .rounded(theme.shapes.full)
                             .bg(pill_bg)
                             .hover(move |s| s.bg(hover_bg))
-                            .text_color(pill_fg)
-                            .text_size(theme.typography.label_medium.font_size)
-                            .child(d.badge.unwrap_or_else(|| "•".into())),
+                            .active(move |s| s.bg(pressed_bg).rounded(theme.shapes.medium))
+                            .child(M3Icon::new(d.icon, pill_fg).size(22.0)),
                     )
                     .child(
                         div()

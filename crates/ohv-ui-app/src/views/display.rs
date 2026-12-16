@@ -6,6 +6,39 @@ use ohv_m3e_theme::{
 
 use crate::shell::{DesktopAppShell, DesktopAppState, DesktopCommand};
 
+fn display_toggle_row(
+    title: &'static str,
+    description: &'static str,
+    control: impl IntoElement,
+    theme: &M3ETheme,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(16.0))
+        .py(px(4.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(theme.typography.body_medium.font_size)
+                        .text_color(theme.colors.on_surface)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(theme.typography.label_medium.font_size)
+                        .text_color(theme.colors.on_surface_variant)
+                        .child(description),
+                ),
+        )
+        .child(control)
+}
+
 pub fn render_display(
     state: &DesktopAppState,
     cx: &mut Context<DesktopAppShell>,
@@ -24,9 +57,9 @@ pub fn render_display(
         .gap(px(8.0))
         .children(
             [
-                ("hinomaru", "日の丸（白地に赤）"),
+                ("hinomaru", "日の丸（白）"),
                 ("dark", "墨・朱（ダーク）"),
-                ("auto", "システム連動"),
+                ("auto", "OSに合わせる"),
             ]
             .into_iter()
             .map(|(val, label)| {
@@ -58,7 +91,7 @@ pub fn render_display(
             [
                 ("standard", "標準"),
                 ("compact", "コンパクト"),
-                ("minimal", "ミニマル"),
+                ("minimal", "最小"),
             ]
             .into_iter()
             .map(|(val, label)| {
@@ -80,7 +113,7 @@ pub fn render_display(
         .flex_wrap()
         .gap(px(8.0))
         .children(
-            [("top", "画面の上端 (top)"), ("caret", "入力カーソル付近 (caret)")]
+            [("top", "画面の上端"), ("caret", "入力カーソルの近く")]
                 .into_iter()
                 .map(|(val, label)| {
                     let selected = d.caption_position == val;
@@ -128,16 +161,40 @@ pub fn render_display(
         .child(
             div()
                 .text_size(theme.typography.title_large.font_size)
-                .child("表示・リアルタイム帯・効果音"),
+                .child("表示と効果音"),
         )
         .child(
             M3Card::new(M3CardVariant::Elevated)
                 .child(
                     div()
                         .text_size(theme.typography.title_medium.font_size)
-                        .child("テーマカラー & HUD スタイル"),
+                        .child("見た目とミニウィンドウ"),
+                )
+                .child(
+                    div()
+                        .text_size(theme.typography.label_medium.font_size)
+                        .text_color(theme.colors.on_surface_variant)
+                        .child("カラーテーマ"),
                 )
                 .child(theme_chips)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .pt(px(6.0))
+                        .child(
+                            div()
+                                .text_size(theme.typography.body_medium.font_size)
+                                .child("ミニウィンドウの大きさ"),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme.typography.label_medium.font_size)
+                                .text_color(theme.colors.on_surface_variant)
+                                .child("録音中に画面へ浮かぶ小さな表示のサイズを選びます"),
+                        ),
+                )
                 .child(hud_chips),
         )
         .child(
@@ -145,47 +202,46 @@ pub fn render_display(
                 .child(
                     div()
                         .text_size(theme.typography.title_medium.font_size)
-                        .child("リアルタイム字幕帯（live_caption）"),
+                        .child("録音中のリアルタイム字幕"),
                 )
+                .child(display_toggle_row(
+                    "話している文字をリアルタイム表示",
+                    "録音中のミニウィンドウに認識途中の文章を表示します",
+                    M3Switch::new("live-caption-switch", d.live_caption).on_toggle(
+                        move |checked, _w, cx| {
+                            live_cap_view.update(cx, |this, cx| {
+                                this.state.display.live_caption = checked;
+                                this.dispatch_desktop(DesktopCommand::UpdateDisplay(
+                                    this.state.display.clone(),
+                                ));
+                                cx.notify();
+                            });
+                        },
+                    ),
+                    &theme,
+                ))
+                .child(display_toggle_row(
+                    "1秒ごとの途中結果を表示",
+                    "話し終える前でもおおよその変換結果を確認できます",
+                    M3Switch::new("partial-caption-switch", d.partial_caption).on_toggle(
+                        move |checked, _w, cx| {
+                            partial_cap_view.update(cx, |this, cx| {
+                                this.state.display.partial_caption = checked;
+                                this.dispatch_desktop(DesktopCommand::UpdateDisplay(
+                                    this.state.display.clone(),
+                                ));
+                                cx.notify();
+                            });
+                        },
+                    ),
+                    &theme,
+                ))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child("話している途中の文字を帯に表示（live_caption）")
-                        .child(
-                            M3Switch::new("live-caption-switch", d.live_caption).on_toggle(
-                                move |checked, _w, cx| {
-                                    live_cap_view.update(cx, |this, cx| {
-                                        this.state.display.live_caption = checked;
-                                        this.dispatch_desktop(DesktopCommand::UpdateDisplay(
-                                            this.state.display.clone(),
-                                        ));
-                                        cx.notify();
-                                    });
-                                },
-                            ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child("1秒ごとの仮認識プレビュー（partial_caption）")
-                        .child(
-                            M3Switch::new("partial-caption-switch", d.partial_caption).on_toggle(
-                                move |checked, _w, cx| {
-                                    partial_cap_view.update(cx, |this, cx| {
-                                        this.state.display.partial_caption = checked;
-                                        this.dispatch_desktop(DesktopCommand::UpdateDisplay(
-                                            this.state.display.clone(),
-                                        ));
-                                        cx.notify();
-                                    });
-                                },
-                            ),
-                        ),
+                        .text_size(theme.typography.label_medium.font_size)
+                        .text_color(theme.colors.on_surface_variant)
+                        .pt(px(4.0))
+                        .child("表示する場所"),
                 )
                 .child(cap_pos_chips),
         )
@@ -194,53 +250,46 @@ pub fn render_display(
                 .child(
                     div()
                         .text_size(theme.typography.title_medium.font_size)
-                        .child("効果音フィードバック（sounds）"),
+                        .child("効果音"),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child("録音開始・確定・エラー時に効果音を鳴らす")
-                        .child(M3Switch::new("sounds-switch", d.sounds).on_toggle(
-                            move |checked, _w, cx| {
-                                sounds_view.update(cx, |this, cx| {
-                                    this.state.display.sounds = checked;
-                                    this.dispatch_desktop(DesktopCommand::UpdateDisplay(
-                                        this.state.display.clone(),
-                                    ));
-                                    cx.notify();
-                                });
-                            },
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child("起動時の効果音（startup_sound）")
-                        .child(
-                            M3Switch::new("startup-sound-switch", d.startup_sound).on_toggle(
-                                move |checked, _w, cx| {
-                                    startup_sound_view.update(cx, |this, cx| {
-                                        this.state.display.startup_sound = checked;
-                                        this.dispatch_desktop(DesktopCommand::UpdateDisplay(
-                                            this.state.display.clone(),
-                                        ));
-                                        cx.notify();
-                                    });
-                                },
-                            ),
-                        ),
-                )
+                .child(display_toggle_row(
+                    "操作に合わせて効果音を鳴らす",
+                    "録音開始・確定・エラーを音でお知らせします",
+                    M3Switch::new("sounds-switch", d.sounds).on_toggle(move |checked, _w, cx| {
+                        sounds_view.update(cx, |this, cx| {
+                            this.state.display.sounds = checked;
+                            this.dispatch_desktop(DesktopCommand::UpdateDisplay(
+                                this.state.display.clone(),
+                            ));
+                            cx.notify();
+                        });
+                    }),
+                    &theme,
+                ))
+                .child(display_toggle_row(
+                    "アプリ起動時の音",
+                    "OpenHinoVoice が起動したときに短い音を鳴らします",
+                    M3Switch::new("startup-sound-switch", d.startup_sound).on_toggle(
+                        move |checked, _w, cx| {
+                            startup_sound_view.update(cx, |this, cx| {
+                                this.state.display.startup_sound = checked;
+                                this.dispatch_desktop(DesktopCommand::UpdateDisplay(
+                                    this.state.display.clone(),
+                                ));
+                                cx.notify();
+                            });
+                        },
+                    ),
+                    &theme,
+                ))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
                         .gap(px(12.0))
-                        .child(M3Slider::new("音量", d.volume as f32, 0.0, 100.0, "%"))
+                        .pt(px(4.0))
+                        .child(M3Slider::new("効果音の音量", d.volume as f32, 0.0, 100.0, "%"))
                         .child(
                             div()
                                 .flex()
@@ -270,6 +319,13 @@ pub fn render_display(
                                         })),
                                 ),
                         ),
+                )
+                .child(
+                    div()
+                        .text_size(theme.typography.label_medium.font_size)
+                        .text_color(theme.colors.on_surface_variant)
+                        .pt(px(4.0))
+                        .child("音色のタイプ"),
                 )
                 .child(sound_set_chips),
         )
