@@ -68,10 +68,23 @@ impl Render for OverlayDemoHost {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn create_application() -> gpui::Application {
+    gpui::Application::with_platform(gpui_platform_linux::current_platform(false))
+}
+
+#[cfg(target_os = "windows")]
+fn create_application() -> gpui::Application {
+    gpui::Application::with_platform(std::rc::Rc::new(
+        gpui_platform_windows::WindowsPlatform::new(false)
+            .expect("failed to initialize Windows platform"),
+    ))
+}
+
 fn main() {
     let overlay_demo = std::env::args().any(|arg| arg == "--overlay-demo");
 
-    gpui_platform::application().run(move |cx: &mut App| {
+    create_application().run(move |cx: &mut App| {
         cx.set_global(M3ETheme::dark());
 
         if overlay_demo {

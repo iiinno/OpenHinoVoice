@@ -8,7 +8,6 @@ publish = false
 
 [dependencies]
 gpui = "0.3.0"
-gpui_platform = "0.3.0"
 ohv-core = { path = "../ohv-core" }
 ohv-format-fast = { path = "../ohv-format-fast" }
 ohv-m3e-theme = { path = "../ohv-m3e-theme" }
@@ -16,3 +15,9 @@ ohv-speech-ffi = { path = "../ohv-speech-ffi" }
 ohv-ui-app = { path = "../ohv-ui-app" }
 ohv-ui-overlay = { path = "../ohv-ui-overlay" }
 ohv-win-io = { path = "../ohv-win-io" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform_linux = { version = "0.3.0", features = ["wayland", "x11"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+gpui_platform_windows = "0.3.0"
