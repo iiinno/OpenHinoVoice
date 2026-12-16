@@ -6,8 +6,9 @@ use std::thread;
 use std::time::Duration;
 
 use gpui::{
-    div, prelude::*, px, size, App, Bounds, Context, Entity, IntoElement, Render, TitlebarOptions,
-    Window, WindowBounds, WindowOptions,
+    div, point, prelude::*, px, size, App, AsyncApp, Bounds, ClipboardItem, Context, Entity,
+    IntoElement, Render, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowHandle, WindowId, WindowKind, WindowOptions,
 };
 use ohv_desktop::ai_formatter;
 use ohv_desktop::asr_worker::{
@@ -18,6 +19,7 @@ use ohv_desktop::chatgpt_auth;
 use ohv_desktop::clipboard::{copy_to_clipboard, deliver_text};
 use ohv_desktop::global_hotkey::GlobalHotkeyManager;
 use ohv_desktop::session::{DesktopSession, SessionPhase};
+use ohv_desktop::sound::{self, SoundCue};
 use ohv_desktop::storage::{AppPaths, DEFAULT_MIC_LABEL, DEFAULT_MODEL_ID, MAX_HISTORY_ITEMS};
 use ohv_m3e_theme::{M3ETheme, ThemeMode};
 use ohv_ui_app::{
@@ -45,6 +47,15 @@ enum BackendUpdate {
         asr_ms: f32,
         format_ms: f32,
         paste_ms: f32,
+        copied: bool,
+        pasted: bool,
+        auto_paste_requested: bool,
+    },
+    RecognitionFailed(String),
+    DisplayConfigChanged {
+        live_caption: bool,
+        caption_position: String,
+        hud_style: String,
     },
     DevicesRefreshed(Vec<String>),
     ModelsRefreshed(Vec<ModelCardState>),
@@ -119,6 +130,114 @@ impl Render for OverlayDemoHost {
     }
 }
 
+/// Live floating top-of-screen overlay pill window shown during recording and recognition.
+struct LiveOverlayHost {
+    pill: Entity<VoiceOverlayPill>,
+}
+
+impl LiveOverlayHost {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let pill = cx.new(|_| VoiceOverlayPill::new());
+        Self { pill }
+    }
+
+    fn apply_event(&self, event: OverlayEvent, cx: &mut Context<Self>) {
+        self.pill.update(cx, |p, cx| {
+            p.apply_event(event);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    fn tick(&self, dt_sec: f32, rms: f32, cx: &mut Context<Self>) {
+        self.pill.update(cx, |p, cx| {
+            p.tick(dt_sec, rms);
+            cx.notify();
+        });
+    }
+}
+
+impl Render for LiveOverlayHost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(self.pill.clone())
+    }
+}
+
+async fn open_live_overlay(
+    cx: &mut AsyncApp,
+    caption_position: &str,
+) -> Option<WindowHandle<LiveOverlayHost>> {
+    #[cfg(target_os = "linux")]
+    {
+        use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
+        let anchor = if caption_position == "bottom" {
+            Anchor::BOTTOM
+        } else {
+            Anchor::TOP
+        };
+        let layer_opts = WindowOptions {
+            titlebar: None,
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: point(px(0.0), px(0.0)),
+                size: size(px(580.0), px(76.0)),
+            })),
+            app_id: Some("openhinovoice-overlay".to_string()),
+            window_background: WindowBackgroundAppearance::Transparent,
+            focus: false,
+            show: true,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            kind: WindowKind::LayerShell(LayerShellOptions {
+                namespace: "openhinovoice-overlay".to_string(),
+                layer: Layer::Overlay,
+                anchor,
+                exclusive_zone: None,
+                exclusive_edge: None,
+                margin: Some((px(18.0), px(0.0), px(28.0), px(0.0))),
+                keyboard_interactivity: KeyboardInteractivity::None,
+            }),
+            ..Default::default()
+        };
+        if let Ok(handle) = cx
+            .open_window(layer_opts, |_window, cx| cx.new(LiveOverlayHost::new))
+            .await
+        {
+            return Some(handle);
+        }
+    }
+
+    let popup_y = if caption_position == "bottom" {
+        px(760.0)
+    } else {
+        px(24.0)
+    };
+    let popup_opts = WindowOptions {
+        titlebar: None,
+        window_bounds: Some(WindowBounds::Windowed(Bounds {
+            origin: point(px(360.0), popup_y),
+            size: size(px(580.0), px(76.0)),
+        })),
+        app_id: Some("openhinovoice-overlay".to_string()),
+        window_background: WindowBackgroundAppearance::Transparent,
+        focus: false,
+        show: true,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        kind: WindowKind::PopUp,
+        ..Default::default()
+    };
+    cx.open_window(popup_opts, |_window, cx| cx.new(LiveOverlayHost::new))
+        .await
+        .ok()
+}
+
 #[cfg(target_os = "linux")]
 fn create_application() -> gpui::Application {
     gpui::Application::with_platform(gpui_platform_linux::current_platform(false))
@@ -171,6 +290,10 @@ fn spawn_backend_thread(
                                 session.ring(),
                             ) {
                                 Ok(cap) => {
+                                    sound::play_for_config(
+                                        session.config(),
+                                        SoundCue::RecordingStart,
+                                    );
                                     session.start_recording();
                                     let _ = ui_tx.send(BackendUpdate::RecordingStarted {
                                         device_name: cap.device_name().to_string(),
@@ -179,6 +302,7 @@ fn spawn_backend_thread(
                                     active_capture = Some(cap);
                                 }
                                 Err(err) => {
+                                    sound::play_for_config(session.config(), SoundCue::Error);
                                     let _ = ui_tx.send(BackendUpdate::Notice {
                                         message: err,
                                         is_error: true,
@@ -189,6 +313,7 @@ fn spawn_backend_thread(
                         DesktopCommand::CancelRecording => {
                             active_capture = None;
                             session.cancel_recording();
+                            sound::play_for_config(session.config(), SoundCue::Cancel);
                             let _ = ui_tx.send(BackendUpdate::RecordingStopped);
                             let _ = ui_tx.send(BackendUpdate::Notice {
                                 message: "録音をキャンセルしました".to_string(),
@@ -207,6 +332,10 @@ fn spawn_backend_thread(
                                         session.ring(),
                                     ) {
                                         Ok(cap) => {
+                                            sound::play_for_config(
+                                                session.config(),
+                                                SoundCue::RecordingStart,
+                                            );
                                             session.start_recording();
                                             let _ = ui_tx.send(BackendUpdate::RecordingStarted {
                                                 device_name: cap.device_name().to_string(),
@@ -215,6 +344,10 @@ fn spawn_backend_thread(
                                             active_capture = Some(cap);
                                         }
                                         Err(err) => {
+                                            sound::play_for_config(
+                                                session.config(),
+                                                SoundCue::Error,
+                                            );
                                             let _ = ui_tx.send(BackendUpdate::Notice {
                                                 message: err,
                                                 is_error: true,
@@ -381,7 +514,23 @@ fn spawn_backend_thread(
                             }
                         }
                         DesktopCommand::UpdateDisplay(display) => {
+                            let prev_set = session.config().sound_set.clone();
+                            let prev_vol = session.config().volume;
                             let _ = session.update_display(&display);
+                            let _ = ui_tx.send(BackendUpdate::DisplayConfigChanged {
+                                live_caption: display.live_caption,
+                                caption_position: display.caption_position.clone(),
+                                hud_style: display.hud_style.clone(),
+                            });
+                            if display.sounds
+                                && (display.sound_set != prev_set || display.volume != prev_vol)
+                            {
+                                sound::play_cue(
+                                    &display.sound_set,
+                                    display.volume,
+                                    SoundCue::Commit,
+                                );
+                            }
                         }
                         DesktopCommand::UpdateFormat(fmt) => {
                             let _ = session.update_format(&fmt);
@@ -551,6 +700,15 @@ fn run_recognition_pipeline(
     asr_mgr: &mut AsrEngineManager,
     ui_tx: &Sender<BackendUpdate>,
 ) {
+    if pcm.len() < 800 {
+        session.abort_recognition();
+        sound::play_for_config(session.config(), SoundCue::Error);
+        let _ = ui_tx.send(BackendUpdate::RecognitionFailed(
+            "録音時間が短すぎます（音声を検出できませんでした）".to_string(),
+        ));
+        return;
+    }
+
     let _ = ui_tx.send(BackendUpdate::RecognizingStarted);
     let vad_ms = session.vad_elapsed_ms();
     let model_id = session.config().active_model_id.clone();
@@ -560,26 +718,38 @@ fn run_recognition_pipeline(
 
     match asr_mgr.transcribe(&model_id, &models_dir, pcm) {
         Ok(asr) => {
+            if asr.raw_text.trim().is_empty() {
+                session.abort_recognition();
+                sound::play_for_config(session.config(), SoundCue::Error);
+                let _ = ui_tx.send(BackendUpdate::RecognitionFailed(
+                    "音声を認識できませんでした（マイク入力を確認してください）".to_string(),
+                ));
+                return;
+            }
             let committed = session.commit_transcription(&asr.raw_text, vad_ms, asr.asr_ms, 0.0);
-            let paste_ms = match deliver_text(&committed.item.text, auto_copy, auto_paste) {
-                Ok(ms) => ms,
+            let delivery = match deliver_text(&committed.item.text, auto_copy, auto_paste) {
+                Ok(outcome) => outcome,
                 Err(err) => {
                     let _ = ui_tx.send(BackendUpdate::Notice {
                         message: err,
                         is_error: true,
                     });
-                    0.0
+                    ohv_desktop::clipboard::DeliveryOutcome::default()
                 }
             };
+            sound::play_for_config(session.config(), SoundCue::Commit);
             let mut item = committed.item;
-            item.total_ms += paste_ms;
+            item.total_ms += delivery.latency_ms;
 
             let _ = ui_tx.send(BackendUpdate::UtteranceCommitted {
                 item,
                 vad_ms,
                 asr_ms: asr.asr_ms,
                 format_ms: committed.format_ms,
-                paste_ms,
+                paste_ms: delivery.latency_ms,
+                copied: delivery.copied,
+                pasted: delivery.pasted,
+                auto_paste_requested: auto_paste,
             });
             if let Some(warn) = committed.format_warning {
                 let _ = ui_tx.send(BackendUpdate::Notice {
@@ -590,11 +760,8 @@ fn run_recognition_pipeline(
         }
         Err(err) => {
             session.abort_recognition();
-            let _ = ui_tx.send(BackendUpdate::RecordingStopped);
-            let _ = ui_tx.send(BackendUpdate::Notice {
-                message: err,
-                is_error: true,
-            });
+            sound::play_for_config(session.config(), SoundCue::Error);
+            let _ = ui_tx.send(BackendUpdate::RecognitionFailed(err));
         }
     }
 }
@@ -605,6 +772,9 @@ fn main() {
     create_application().run(move |cx: &mut App| {
         let paths = AppPaths::resolve();
         let config = paths.load_config();
+        if !overlay_demo {
+            sound::play_for_config(&config, SoundCue::Startup);
+        }
         let initial_mode = if config.is_dark_theme() {
             ThemeMode::Dark
         } else {
@@ -615,8 +785,16 @@ fn main() {
             initial_mode,
         ));
 
-        cx.on_window_closed(|cx, _window_id| {
-            if cx.windows().is_empty() {
+        let main_window_id: Arc<Mutex<Option<WindowId>>> = Arc::new(Mutex::new(None));
+        let main_window_id_close = Arc::clone(&main_window_id);
+        cx.on_window_closed(move |cx, closed_id| {
+            let is_main = main_window_id_close
+                .lock()
+                .ok()
+                .and_then(|g| *g)
+                .map(|id| id == closed_id)
+                .unwrap_or(false);
+            if is_main || cx.windows().is_empty() {
                 cx.quit();
             }
         })
@@ -722,9 +900,16 @@ fn main() {
             })
         });
 
+        let initial_overlay_enabled = config.live_caption && config.hud_style != "off";
+        let initial_caption_pos = config.caption_position.clone();
+        let main_window_id_set = Arc::clone(&main_window_id);
+
         cx.spawn(async move |cx| {
             let main_handle = match task.await {
                 Ok(h) => {
+                    if let Ok(mut guard) = main_window_id_set.lock() {
+                        *guard = Some(h.window_id());
+                    }
                     eprintln!("[ohv-desktop] main window opened");
                     h
                 }
@@ -737,15 +922,152 @@ fn main() {
 
             let mut active_dl_pct: std::collections::HashMap<String, u8> =
                 std::collections::HashMap::new();
+            let mut overlay_enabled = initial_overlay_enabled;
+            let mut caption_position = initial_caption_pos;
+            let mut overlay_handle: Option<WindowHandle<LiveOverlayHost>> = None;
+            let mut overlay_close_at: Option<std::time::Instant> = None;
+            let mut latest_rms: f32 = 0.0;
+            let mut last_frame = std::time::Instant::now();
 
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
                     .await;
 
+                let now = std::time::Instant::now();
+                let dt_sec = now.duration_since(last_frame).as_secs_f32().min(0.05);
+                last_frame = now;
+
                 let mut updates = Vec::new();
                 while let Ok(u) = ui_rx.try_recv() {
                     updates.push(u);
+                }
+
+                // Drive live top-of-screen overlay window lifecycle and events
+                for upd in &updates {
+                    match upd {
+                        BackendUpdate::DisplayConfigChanged {
+                            live_caption,
+                            caption_position: pos,
+                            hud_style,
+                        } => {
+                            overlay_enabled = *live_caption && hud_style != "off";
+                            caption_position = pos.clone();
+                            if !overlay_enabled {
+                                if let Some(h) = overlay_handle.take() {
+                                    let _ = h.update(cx, |_, window, _| window.remove_window());
+                                }
+                                overlay_close_at = None;
+                            }
+                        }
+                        BackendUpdate::AudioTelemetry { rms, .. } => {
+                            latest_rms = *rms;
+                        }
+                        BackendUpdate::RecordingStarted { .. } => {
+                            latest_rms = 0.0;
+                            overlay_close_at = None;
+                            if overlay_enabled {
+                                if overlay_handle.is_none() {
+                                    overlay_handle =
+                                        open_live_overlay(cx, &caption_position).await;
+                                }
+                                if let Some(h) = &overlay_handle {
+                                    let _ = h.update(cx, |host, _window, cx| {
+                                        host.apply_event(OverlayEvent::RecordingStarted, cx);
+                                    });
+                                }
+                            }
+                        }
+                        BackendUpdate::RecognizingStarted => {
+                            latest_rms = 0.0;
+                            overlay_close_at = None;
+                            if let Some(h) = &overlay_handle {
+                                let _ = h.update(cx, |host, _window, cx| {
+                                    host.apply_event(OverlayEvent::TranscribingStarted, cx);
+                                });
+                            }
+                        }
+                        BackendUpdate::RecordingStopped => {
+                            latest_rms = 0.0;
+                            overlay_close_at = None;
+                            if let Some(h) = overlay_handle.take() {
+                                let _ = h.update(cx, |_, window, _| window.remove_window());
+                            }
+                        }
+                        BackendUpdate::UtteranceCommitted {
+                            item,
+                            copied,
+                            auto_paste_requested,
+                            ..
+                        } => {
+                            latest_rms = 0.0;
+                            if *copied || *auto_paste_requested {
+                                let text_copy = item.text.clone();
+                                let _ = cx.update(|cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text_copy));
+                                });
+                            }
+                            if overlay_enabled {
+                                if overlay_handle.is_none() {
+                                    overlay_handle =
+                                        open_live_overlay(cx, &caption_position).await;
+                                }
+                                if let Some(h) = &overlay_handle {
+                                    let ev = OverlayEvent::Committed {
+                                        text: item.text.clone(),
+                                        total_ms: item.total_ms,
+                                    };
+                                    let _ = h.update(cx, |host, _window, cx| {
+                                        host.apply_event(ev, cx);
+                                    });
+                                    overlay_close_at =
+                                        Some(std::time::Instant::now() + Duration::from_millis(2400));
+                                }
+                            }
+                        }
+                        BackendUpdate::RecognitionFailed(msg) => {
+                            latest_rms = 0.0;
+                            if overlay_enabled {
+                                if overlay_handle.is_none() {
+                                    overlay_handle =
+                                        open_live_overlay(cx, &caption_position).await;
+                                }
+                                if let Some(h) = &overlay_handle {
+                                    let ev = OverlayEvent::Error {
+                                        message: msg.clone(),
+                                    };
+                                    let _ = h.update(cx, |host, _window, cx| {
+                                        host.apply_event(ev, cx);
+                                    });
+                                    overlay_close_at =
+                                        Some(std::time::Instant::now() + Duration::from_millis(3000));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+
+                // Auto-dismiss overlay after commit/error timeout
+                if let Some(deadline) = overlay_close_at {
+                    if now >= deadline {
+                        if let Some(h) = overlay_handle.take() {
+                            let _ = h.update(cx, |_, window, _| window.remove_window());
+                        }
+                        overlay_close_at = None;
+                    }
+                }
+
+                // 60fps spring physics & reactive waveform animation tick
+                if let Some(h) = &overlay_handle {
+                    if h.update(cx, |host, _window, cx| {
+                        host.tick(dt_sec, latest_rms, cx);
+                    })
+                    .is_err()
+                    {
+                        overlay_handle = None;
+                        overlay_close_at = None;
+                    }
                 }
 
                 if updates.is_empty() {
@@ -803,6 +1125,9 @@ fn main() {
                                         asr_ms,
                                         format_ms,
                                         paste_ms,
+                                        pasted,
+                                        auto_paste_requested,
+                                        ..
                                     } => {
                                         st.is_listening = false;
                                         st.is_recognizing = false;
@@ -822,12 +1147,37 @@ fn main() {
                                         if st.history.len() > MAX_HISTORY_ITEMS {
                                             st.history.truncate(MAX_HISTORY_ITEMS);
                                         }
-                                        st.notice_message = Some(format!(
-                                            "認識完了 ({:.1}ms) — クリップボードに反映しました",
-                                            item.total_ms
-                                        ));
+                                        st.notice_message = Some(if *pasted {
+                                            format!(
+                                                "認識完了 ({:.0}ms) — 貼り付けました",
+                                                item.total_ms
+                                            )
+                                        } else if *auto_paste_requested {
+                                            format!(
+                                                "認識完了 ({:.0}ms) — コピー済み（Ctrl+V で貼付 / 自動貼付には ydotool 等が必要）",
+                                                item.total_ms
+                                            )
+                                        } else {
+                                            format!(
+                                                "認識完了 ({:.0}ms) — クリップボードにコピーしました",
+                                                item.total_ms
+                                            )
+                                        });
                                         st.notice_is_error = false;
                                     }
+                                    BackendUpdate::RecognitionFailed(msg) => {
+                                        st.is_listening = false;
+                                        st.is_recognizing = false;
+                                        st.is_speech_detected = false;
+                                        st.live_rms = 0.0;
+                                        st.live_peak = 0.0;
+                                        st.waveform_bars = [0.0; 24];
+                                        st.status_label = "待機中".to_string();
+                                        st.partial_transcript.clear();
+                                        st.notice_message = Some(msg.clone());
+                                        st.notice_is_error = true;
+                                    }
+                                    BackendUpdate::DisplayConfigChanged { .. } => {}
                                     BackendUpdate::DevicesRefreshed(devs) => {
                                         st.available_devices = devs.clone();
                                         if !st.available_devices.contains(&st.selected_device) {

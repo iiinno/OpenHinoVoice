@@ -7,4 +7,5 @@ pub mod chatgpt_auth;
 pub mod clipboard;
 pub mod global_hotkey;
 pub mod session;
+pub mod sound;
 pub mod storage;
