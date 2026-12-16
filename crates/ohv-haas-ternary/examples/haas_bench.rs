@@ -89,7 +89,22 @@ fn main() {
         let wav_path = Path::new(wav_arg);
         let (pcm, sr) = read_wav_pcm16_mono_f32(wav_path).expect("failed to read wav");
         assert_eq!(sr, 16_000, "expected 16kHz wav");
-        // Warmup + 3 timed runs
+        // Stage breakdown on warmup run
+        let t_fe = Instant::now();
+        let mut scratch = engine.frontend().new_scratchpad(pcm.len().max(480));
+        let mel = engine.frontend().extract(&pcm, &mut scratch);
+        let fe_ms = t_fe.elapsed().as_secs_f64() * 1000.0;
+
+        let t_enc = Instant::now();
+        let (enc_proj, out_len) = engine.encoder().encode_mel_features(&mel).expect("encode failed");
+        let enc_ms = t_enc.elapsed().as_secs_f64() * 1000.0;
+
+        let t_dec = Instant::now();
+        let tokens = engine.decoder().decode_greedy(&enc_proj, out_len);
+        let _ = engine.tokenizer().decode(&tokens);
+        let dec_ms = t_dec.elapsed().as_secs_f64() * 1000.0;
+
+        // 3 timed end-to-end runs
         let res = engine.transcribe(&pcm).expect("transcribe failed");
         let mut times = Vec::with_capacity(3);
         for _ in 0..3 {
@@ -100,10 +115,12 @@ fn main() {
         let median_ms = times[1];
         let rtf = (median_ms / 1000.0) / res.audio_duration_secs;
         println!(
-            "WAV={} DUR={:.2}s FIRST_MS={:.2} MEDIAN_MS={:.2} RTF={:.4} TOKENS={} TEXT={}",
+            "WAV={} DUR={:.2}s FE_MS={:.1} ENC_MS={:.1} DEC_MS={:.1} MEDIAN_MS={:.2} RTF={:.4} TOKENS={} TEXT={}",
             wav_arg,
             res.audio_duration_secs,
-            res.elapsed_ms,
+            fe_ms,
+            enc_ms,
+            dec_ms,
             median_ms,
             rtf,
             res.token_ids.len(),

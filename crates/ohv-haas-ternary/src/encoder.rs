@@ -3,7 +3,7 @@
 
 use rayon::prelude::*;
 
-use crate::weights::{HaasWeights, LinearWeight};
+use crate::weights::{HaasWeights, LinearWeight, TernaryLutPanel};
 use crate::{HaasError, D_MODEL, ENCODER_LAYERS, HEAD_DIM, NUM_HEADS};
 
 const LAYER_NORM_EPS: f32 = 1e-5;
@@ -64,13 +64,11 @@ struct ConvModule {
     norm: LayerNormWeights,
     pointwise_conv1: LinearWeight,
     pw1_bias: Option<Vec<f32>>,
-    depthwise_weight: Vec<f32>, // [d_model, kernel_size]
+    depthwise_weight_kd: Vec<f32>, // transposed [kernel_size, d_model] for contiguous SIMD
     depthwise_bias: Option<Vec<f32>>,
     kernel_size: usize,
-    bn_weight: Vec<f32>,
-    bn_bias: Vec<f32>,
-    bn_mean: Vec<f32>,
-    bn_inv_std: Vec<f32>, // 1 / sqrt(running_var + 1e-5)
+    bn_scale: Vec<f32>, // bn_weight / sqrt(running_var + eps)
+    bn_shift: Vec<f32>, // bn_bias - bn_mean * bn_scale
     pointwise_conv2: LinearWeight,
     pw2_bias: Option<Vec<f32>>,
 }
@@ -218,17 +216,27 @@ impl HaasEncoder {
                 )));
             }
             let kernel_size = dw_shape[2];
-            let depthwise_weight = weights.get_f32(&dw_key)?;
+            let depthwise_weight_raw = weights.get_f32(&dw_key)?;
+            let mut depthwise_weight_kd = vec![0.0_f32; kernel_size * d_model];
+            for c in 0..d_model {
+                for ki in 0..kernel_size {
+                    depthwise_weight_kd[ki * d_model + c] =
+                        depthwise_weight_raw[c * kernel_size + ki];
+                }
+            }
             let depthwise_bias = weights.get_f32_opt(&format!("{cm}.depthwise_conv.bias"));
 
             let bn_weight = weights.get_f32(&format!("{cm}.batch_norm.weight"))?;
             let bn_bias = weights.get_f32(&format!("{cm}.batch_norm.bias"))?;
             let bn_mean = weights.get_f32(&format!("{cm}.batch_norm.running_mean"))?;
             let bn_var = weights.get_f32(&format!("{cm}.batch_norm.running_var"))?;
-            let bn_inv_std: Vec<f32> = bn_var
-                .iter()
-                .map(|&v| 1.0 / (v + BATCH_NORM_EPS).sqrt())
-                .collect();
+            let mut bn_scale = Vec::with_capacity(d_model);
+            let mut bn_shift = Vec::with_capacity(d_model);
+            for c in 0..d_model {
+                let s = bn_weight[c] / (bn_var[c] + BATCH_NORM_EPS).sqrt();
+                bn_scale.push(s);
+                bn_shift.push(bn_bias[c] - bn_mean[c] * s);
+            }
 
             let conv = ConvModule {
                 norm: conv_norm,
@@ -237,13 +245,11 @@ impl HaasEncoder {
                     &format!("{cm}.pointwise_conv1.weight"),
                 )?,
                 pw1_bias: weights.get_f32_opt(&format!("{cm}.pointwise_conv1.bias")),
-                depthwise_weight,
+                depthwise_weight_kd,
                 depthwise_bias,
                 kernel_size,
-                bn_weight,
-                bn_bias,
-                bn_mean,
-                bn_inv_std,
+                bn_scale,
+                bn_shift,
                 pointwise_conv2: load_pointwise_linear(
                     weights,
                     &format!("{cm}.pointwise_conv2.weight"),
@@ -302,8 +308,12 @@ impl HaasEncoder {
 
         let valid_len = valid_len.min(t_padded);
 
+        let prof = std::env::var_os("OHV_PROFILE").is_some();
+        let t0 = std::time::Instant::now();
+
         // 1. Pre-encode: `mel` is already [C=1, H=t_padded, W=n_mels] from `frontend.rs`
         let (mut x, seq_len) = self.run_pre_encode(mel, n_mels, t_padded)?;
+        let pre_ms = t0.elapsed().as_secs_f64() * 1e3;
         if seq_len == 0 {
             return Ok((Vec::new(), 0));
         }
@@ -315,33 +325,71 @@ impl HaasEncoder {
 
         // 2. Sinusoidal relative positional encoding: [2 * seq_len - 1, d_model]
         let pos_emb = sinusoidal_positions(seq_len, self.d_model);
+        let pos_len = 2 * seq_len - 1;
+        let pos_panel = if pos_len >= 2
+            && self.d_model % 32 == 0
+            && self.layers.first().is_some_and(|l| l.attn.linear_pos.supports_lut_panel())
+        {
+            Some(TernaryLutPanel::from_f32(&pos_emb, pos_len, self.d_model))
+        } else {
+            None
+        };
 
-        // Reusable scratch buffers across all 24 layers to avoid inner-loop heap thrashing
+        // Reusable scratch buffers across all 24 layers to eliminate inner-loop mmap/munmap overhead
+        let ffn_dim = self
+            .layers
+            .first()
+            .map_or(self.d_model * 4, |l| l.ff1.linear1.rows());
         let mut norm_buf = vec![0.0_f32; seq_len * self.d_model];
+        let mut ffn_hidden_buf = vec![0.0_f32; seq_len * ffn_dim];
+        let mut proj_out_buf = vec![0.0_f32; seq_len * self.d_model];
+        let mut q_buf = vec![0.0_f32; seq_len * self.d_model];
+        let mut k_buf = vec![0.0_f32; seq_len * self.d_model];
+        let mut v_buf = vec![0.0_f32; seq_len * self.d_model];
+        let mut p_buf = vec![0.0_f32; pos_len * self.d_model];
         let mut attn_heads_buf = vec![0.0_f32; NUM_HEADS * seq_len * HEAD_DIM];
         let mut attn_concat_buf = vec![0.0_f32; seq_len * self.d_model];
+        let mut conv_pw1_buf = vec![0.0_f32; seq_len * 2 * self.d_model];
         let mut conv_glu_buf = vec![0.0_f32; seq_len * self.d_model];
         let mut conv_dw_buf = vec![0.0_f32; seq_len * self.d_model];
 
+        let (mut ff_ms, mut attn_ms, mut conv_ms, mut ln_ms) = (0.0, 0.0, 0.0, 0.0);
+
         // 3. 24 FastConformer layers
         for layer in &self.layers {
-            // Macaron FFN 1: x += 0.5 * ff1(norm_ff1(x))
-            run_ffn(&layer.ff1, &mut x, seq_len, self.d_model, &mut norm_buf);
+            let s = std::time::Instant::now();
+            run_ffn(
+                &layer.ff1,
+                &mut x,
+                seq_len,
+                self.d_model,
+                &mut norm_buf,
+                &mut ffn_hidden_buf,
+                &mut proj_out_buf,
+            );
+            if prof { ff_ms += s.elapsed().as_secs_f64() * 1e3; }
 
-            // RelPos MHSA: x += attn(norm_sa(x), pos_emb)
+            let s = std::time::Instant::now();
             run_rel_pos_attn(
                 &layer.attn,
                 &mut x,
                 &pos_emb,
+                pos_panel.as_ref(),
                 seq_len,
                 out_len,
                 self.d_model,
                 &mut norm_buf,
+                &mut q_buf,
+                &mut k_buf,
+                &mut v_buf,
+                &mut p_buf,
                 &mut attn_heads_buf,
                 &mut attn_concat_buf,
+                &mut proj_out_buf,
             );
+            if prof { attn_ms += s.elapsed().as_secs_f64() * 1e3; }
 
-            // Conv module: x += conv(norm_conv(x))
+            let s = std::time::Instant::now();
             run_conv_module(
                 &layer.conv,
                 &mut x,
@@ -349,24 +397,44 @@ impl HaasEncoder {
                 out_len,
                 self.d_model,
                 &mut norm_buf,
+                &mut conv_pw1_buf,
                 &mut conv_glu_buf,
                 &mut conv_dw_buf,
+                &mut proj_out_buf,
             );
+            if prof { conv_ms += s.elapsed().as_secs_f64() * 1e3; }
 
-            // Macaron FFN 2: x += 0.5 * ff2(norm_ff2(x))
-            run_ffn(&layer.ff2, &mut x, seq_len, self.d_model, &mut norm_buf);
+            let s = std::time::Instant::now();
+            run_ffn(
+                &layer.ff2,
+                &mut x,
+                seq_len,
+                self.d_model,
+                &mut norm_buf,
+                &mut ffn_hidden_buf,
+                &mut proj_out_buf,
+            );
+            if prof { ff_ms += s.elapsed().as_secs_f64() * 1e3; }
 
-            // Final LayerNorm
+            let s = std::time::Instant::now();
             layer_norm(&x, seq_len, self.d_model, &layer.norm_out, &mut norm_buf);
             std::mem::swap(&mut x, &mut norm_buf);
+            if prof { ln_ms += s.elapsed().as_secs_f64() * 1e3; }
         }
 
         // 4. Joint encoder projection over valid frames [0..out_len]
+        let s = std::time::Instant::now();
         let enc_proj = self.joint_enc.linear_batch(
             &x[..out_len * self.d_model],
             self.joint_enc_bias.as_deref(),
             out_len,
         );
+        if prof {
+            let je_ms = s.elapsed().as_secs_f64() * 1e3;
+            eprintln!(
+                "PROF seq={seq_len} pre={pre_ms:.1}ms ff={ff_ms:.1}ms attn={attn_ms:.1}ms conv={conv_ms:.1}ms ln={ln_ms:.1}ms joint_enc={je_ms:.1}ms"
+            );
+        }
 
         Ok((enc_proj, out_len))
     }
@@ -488,26 +556,142 @@ fn conv2d(
     let bias = layer.bias.as_deref();
     let relu = layer.relu;
 
-    // Fast path for 1x1 pointwise convolutions (j = 3, 6)
+    // Fast path for 1x1 pointwise convolutions (j = 3, 6): 4-output-channel x 16-pixel AVX2 FMA
     if kh == 1 && kw == 1 && stride == 1 && pad == 0 && layer.groups == 1 {
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        let use_avx2 = std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma");
+
+        if layer.c_out % 4 == 0 {
+            output
+                .par_chunks_mut(4 * out_hw)
+                .enumerate()
+                .for_each(|(oc4, out_planes)| {
+                    let oc = oc4 * 4;
+                    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                    if use_avx2 {
+                        // SAFETY: AVX2 + FMA checked above; out_planes has 4 * out_hw floats.
+                        unsafe {
+                            conv2d_1x1_4oc_avx2(
+                                input,
+                                &layer.weight[oc * c_in..(oc + 4) * c_in],
+                                bias.map(|v| &v[oc..oc + 4]),
+                                out_planes,
+                                c_in,
+                                out_hw,
+                                relu,
+                            );
+                        }
+                        return;
+                    }
+                    for r in 0..4 {
+                        let out_plane = &mut out_planes[r * out_hw..(r + 1) * out_hw];
+                        let b = bias.map_or(0.0, |v| v[oc + r]);
+                        out_plane.fill(b);
+                        let w_row = &layer.weight[(oc + r) * c_in..(oc + r + 1) * c_in];
+                        for ic in 0..c_in {
+                            let w_val = w_row[ic];
+                            let src = &input[ic * in_hw..(ic + 1) * in_hw];
+                            axpy_slice(out_plane, src, w_val);
+                        }
+                        if relu {
+                            for o in out_plane.iter_mut() {
+                                if *o < 0.0 {
+                                    *o = 0.0;
+                                }
+                            }
+                        }
+                    }
+                });
+            return Ok((output, h_out, w_out));
+        }
+    }
+
+    // Fast path for 3x3 stride-2 pad-1 depthwise or single-input-channel convolutions (j = 0, 2, 5)
+    if kh == 3 && kw == 3 && stride == 2 && pad == 1 && c_in_per_group == 1 {
         output
             .par_chunks_mut(out_hw)
             .enumerate()
             .for_each(|(oc, out_plane)| {
+                let ic = oc / c_out_per_group;
+                let in_plane = &input[ic * in_hw..(ic + 1) * in_hw];
+                let w = &layer.weight[oc * 9..(oc + 1) * 9];
                 let b = bias.map_or(0.0, |v| v[oc]);
-                out_plane.fill(b);
-                let w_row = &layer.weight[oc * c_in..(oc + 1) * c_in];
-                for ic in 0..c_in {
-                    let w_val = w_row[ic];
-                    let in_plane = &input[ic * in_hw..(ic + 1) * in_hw];
-                    for (o, &i_val) in out_plane.iter_mut().zip(in_plane.iter()) {
-                        *o += i_val * w_val;
-                    }
-                }
-                if relu {
-                    for o in out_plane.iter_mut() {
-                        if *o < 0.0 {
-                            *o = 0.0;
+                let (w0, w1, w2, w3, w4, w5, w6, w7, w8) =
+                    (w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8]);
+
+                for oh in 0..h_out {
+                    let ih = (oh * 2) as isize - 1;
+                    let interior_h = ih >= 0 && (ih as usize + 2) < h_in;
+                    let out_row = &mut out_plane[oh * w_out..(oh + 1) * w_out];
+
+                    if interior_h && w_out >= 2 {
+                        let r0 = &in_plane[(ih as usize) * w_in..];
+                        let r1 = &in_plane[(ih as usize + 1) * w_in..];
+                        let r2 = &in_plane[(ih as usize + 2) * w_in..];
+
+                        // Left border (ow = 0, iw_base = -1)
+                        {
+                            let mut s = b + r0[0] * w1 + r1[0] * w4 + r2[0] * w7;
+                            if w_in > 1 {
+                                s += r0[1] * w2 + r1[1] * w5 + r2[1] * w8;
+                            }
+                            out_row[0] = if relu && s < 0.0 { 0.0 } else { s };
+                        }
+
+                        // Interior (branchless)
+                        let ow_end = if (w_out - 1) * 2 + 1 < w_in {
+                            w_out
+                        } else {
+                            w_out - 1
+                        };
+                        for ow in 1..ow_end {
+                            let c = ow * 2 - 1;
+                            let s = b
+                                + r0[c] * w0
+                                + r0[c + 1] * w1
+                                + r0[c + 2] * w2
+                                + r1[c] * w3
+                                + r1[c + 1] * w4
+                                + r1[c + 2] * w5
+                                + r2[c] * w6
+                                + r2[c + 1] * w7
+                                + r2[c + 2] * w8;
+                            out_row[ow] = if relu && s < 0.0 { 0.0 } else { s };
+                        }
+
+                        // Right border (if needed)
+                        if ow_end < w_out {
+                            let ow = w_out - 1;
+                            let c = ow * 2 - 1;
+                            let mut s = b + r0[c] * w0 + r1[c] * w3 + r2[c] * w6;
+                            if c + 1 < w_in {
+                                s += r0[c + 1] * w1 + r1[c + 1] * w4 + r2[c + 1] * w7;
+                            }
+                            if c + 2 < w_in {
+                                s += r0[c + 2] * w2 + r1[c + 2] * w5 + r2[c + 2] * w8;
+                            }
+                            out_row[ow] = if relu && s < 0.0 { 0.0 } else { s };
+                        }
+                    } else {
+                        for ow in 0..w_out {
+                            let iw_base = (ow * 2) as isize - 1;
+                            let mut sum = b;
+                            for ki in 0..3 {
+                                let ih_k = ih + ki as isize;
+                                if ih_k < 0 || ih_k >= h_in as isize {
+                                    continue;
+                                }
+                                let row_off = (ih_k as usize) * w_in;
+                                for kj in 0..3 {
+                                    let iw_k = iw_base + kj as isize;
+                                    if iw_k < 0 || iw_k >= w_in as isize {
+                                        continue;
+                                    }
+                                    sum += in_plane[row_off + iw_k as usize] * w[ki * 3 + kj];
+                                }
+                            }
+                            out_row[ow] = if relu && sum < 0.0 { 0.0 } else { sum };
                         }
                     }
                 }
@@ -561,6 +745,147 @@ fn conv2d(
     Ok((output, h_out, w_out))
 }
 
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn conv2d_1x1_4oc_avx2(
+    input: &[f32],
+    w4: &[f32],
+    bias4: Option<&[f32]>,
+    out_planes: &mut [f32],
+    c_in: usize,
+    hw: usize,
+    relu: bool,
+) {
+    use std::arch::x86_64::*;
+
+    let b0 = bias4.map_or(0.0, |b| b[0]);
+    let b1 = bias4.map_or(0.0, |b| b[1]);
+    let b2 = bias4.map_or(0.0, |b| b[2]);
+    let b3 = bias4.map_or(0.0, |b| b[3]);
+    let bv0 = _mm256_set1_ps(b0);
+    let bv1 = _mm256_set1_ps(b1);
+    let bv2 = _mm256_set1_ps(b2);
+    let bv3 = _mm256_set1_ps(b3);
+    let zero = _mm256_setzero_ps();
+
+    let inp = input.as_ptr();
+    let wp0 = w4.as_ptr();
+    let wp1 = wp0.add(c_in);
+    let wp2 = wp0.add(2 * c_in);
+    let wp3 = wp0.add(3 * c_in);
+
+    let op0 = out_planes.as_mut_ptr();
+    let op1 = op0.add(hw);
+    let op2 = op0.add(2 * hw);
+    let op3 = op0.add(3 * hw);
+
+    let mut pos = 0usize;
+    while pos + 16 <= hw {
+        let mut a0_0 = bv0;
+        let mut a0_1 = bv0;
+        let mut a1_0 = bv1;
+        let mut a1_1 = bv1;
+        let mut a2_0 = bv2;
+        let mut a2_1 = bv2;
+        let mut a3_0 = bv3;
+        let mut a3_1 = bv3;
+
+        for ic in 0..c_in {
+            let src = inp.add(ic * hw + pos);
+            let x0 = _mm256_loadu_ps(src);
+            let x1 = _mm256_loadu_ps(src.add(8));
+
+            let w0 = _mm256_broadcast_ss(&*wp0.add(ic));
+            a0_0 = _mm256_fmadd_ps(x0, w0, a0_0);
+            a0_1 = _mm256_fmadd_ps(x1, w0, a0_1);
+
+            let w1 = _mm256_broadcast_ss(&*wp1.add(ic));
+            a1_0 = _mm256_fmadd_ps(x0, w1, a1_0);
+            a1_1 = _mm256_fmadd_ps(x1, w1, a1_1);
+
+            let w2 = _mm256_broadcast_ss(&*wp2.add(ic));
+            a2_0 = _mm256_fmadd_ps(x0, w2, a2_0);
+            a2_1 = _mm256_fmadd_ps(x1, w2, a2_1);
+
+            let w3 = _mm256_broadcast_ss(&*wp3.add(ic));
+            a3_0 = _mm256_fmadd_ps(x0, w3, a3_0);
+            a3_1 = _mm256_fmadd_ps(x1, w3, a3_1);
+        }
+
+        if relu {
+            a0_0 = _mm256_max_ps(a0_0, zero);
+            a0_1 = _mm256_max_ps(a0_1, zero);
+            a1_0 = _mm256_max_ps(a1_0, zero);
+            a1_1 = _mm256_max_ps(a1_1, zero);
+            a2_0 = _mm256_max_ps(a2_0, zero);
+            a2_1 = _mm256_max_ps(a2_1, zero);
+            a3_0 = _mm256_max_ps(a3_0, zero);
+            a3_1 = _mm256_max_ps(a3_1, zero);
+        }
+
+        _mm256_storeu_ps(op0.add(pos), a0_0);
+        _mm256_storeu_ps(op0.add(pos + 8), a0_1);
+        _mm256_storeu_ps(op1.add(pos), a1_0);
+        _mm256_storeu_ps(op1.add(pos + 8), a1_1);
+        _mm256_storeu_ps(op2.add(pos), a2_0);
+        _mm256_storeu_ps(op2.add(pos + 8), a2_1);
+        _mm256_storeu_ps(op3.add(pos), a3_0);
+        _mm256_storeu_ps(op3.add(pos + 8), a3_1);
+
+        pos += 16;
+    }
+
+    while pos + 8 <= hw {
+        let mut a0 = bv0;
+        let mut a1 = bv1;
+        let mut a2 = bv2;
+        let mut a3 = bv3;
+
+        for ic in 0..c_in {
+            let x0 = _mm256_loadu_ps(inp.add(ic * hw + pos));
+            a0 = _mm256_fmadd_ps(x0, _mm256_broadcast_ss(&*wp0.add(ic)), a0);
+            a1 = _mm256_fmadd_ps(x0, _mm256_broadcast_ss(&*wp1.add(ic)), a1);
+            a2 = _mm256_fmadd_ps(x0, _mm256_broadcast_ss(&*wp2.add(ic)), a2);
+            a3 = _mm256_fmadd_ps(x0, _mm256_broadcast_ss(&*wp3.add(ic)), a3);
+        }
+
+        if relu {
+            a0 = _mm256_max_ps(a0, zero);
+            a1 = _mm256_max_ps(a1, zero);
+            a2 = _mm256_max_ps(a2, zero);
+            a3 = _mm256_max_ps(a3, zero);
+        }
+
+        _mm256_storeu_ps(op0.add(pos), a0);
+        _mm256_storeu_ps(op1.add(pos), a1);
+        _mm256_storeu_ps(op2.add(pos), a2);
+        _mm256_storeu_ps(op3.add(pos), a3);
+        pos += 8;
+    }
+
+    while pos < hw {
+        let (mut s0, mut s1, mut s2, mut s3) = (b0, b1, b2, b3);
+        for ic in 0..c_in {
+            let x = *inp.add(ic * hw + pos);
+            s0 += x * *wp0.add(ic);
+            s1 += x * *wp1.add(ic);
+            s2 += x * *wp2.add(ic);
+            s3 += x * *wp3.add(ic);
+        }
+        if relu {
+            s0 = s0.max(0.0);
+            s1 = s1.max(0.0);
+            s2 = s2.max(0.0);
+            s3 = s3.max(0.0);
+        }
+        *op0.add(pos) = s0;
+        *op1.add(pos) = s1;
+        *op2.add(pos) = s2;
+        *op3.add(pos) = s3;
+        pos += 1;
+    }
+}
+
 #[inline]
 fn silu(x: f32) -> f32 {
     x / (1.0 + (-x).exp())
@@ -604,26 +929,25 @@ fn layer_norm(
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_ffn(
     ffn: &FeedForward,
     x: &mut [f32],
     seq_len: usize,
     d_model: usize,
     norm_buf: &mut [f32],
+    hidden_buf: &mut [f32],
+    out_buf: &mut [f32],
 ) {
     layer_norm(x, seq_len, d_model, &ffn.norm, norm_buf);
-    let mut hidden = ffn
-        .linear1
-        .linear_batch(norm_buf, ffn.bias1.as_deref(), seq_len);
-    for v in &mut hidden {
-        *v = silu(*v);
-    }
-    let out = ffn
-        .linear2
-        .linear_batch(&hidden, ffn.bias2.as_deref(), seq_len);
-    for (xi, &oi) in x.iter_mut().zip(out.iter()) {
-        *xi += 0.5 * oi;
-    }
+    let hidden_len = seq_len * ffn.linear1.rows();
+    let hidden = &mut hidden_buf[..hidden_len];
+    ffn.linear1
+        .linear_batch_into(norm_buf, None, ffn.bias1.as_deref(), seq_len, hidden);
+    silu_in_place_par(hidden);
+    ffn.linear2
+        .linear_batch_into(hidden, None, ffn.bias2.as_deref(), seq_len, out_buf);
+    axpy_slice(x, out_buf, 0.5);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -631,26 +955,56 @@ fn run_rel_pos_attn(
     attn: &RelPosAttention,
     x: &mut [f32],
     pos_emb: &[f32],
+    pos_panel: Option<&TernaryLutPanel>,
     seq_len: usize,
     valid_out_len: usize,
     d_model: usize,
     norm_buf: &mut [f32],
+    q: &mut [f32],
+    k: &mut [f32],
+    v: &mut [f32],
+    p: &mut [f32],
     heads_buf: &mut [f32],
     concat_buf: &mut [f32],
+    attn_out: &mut [f32],
 ) {
     layer_norm(x, seq_len, d_model, &attn.norm, norm_buf);
 
-    let q = attn
-        .linear_q
-        .linear_batch(norm_buf, attn.bias_q.as_deref(), seq_len);
-    let k = attn
-        .linear_k
-        .linear_batch(norm_buf, attn.bias_k.as_deref(), seq_len);
-    let v = attn
-        .linear_v
-        .linear_batch(norm_buf, attn.bias_v.as_deref(), seq_len);
+    let shared_panel = if seq_len >= 2
+        && d_model % 32 == 0
+        && (attn.linear_q.supports_lut_panel()
+            || attn.linear_k.supports_lut_panel()
+            || attn.linear_v.supports_lut_panel())
+    {
+        Some(TernaryLutPanel::from_f32(norm_buf, seq_len, d_model))
+    } else {
+        None
+    };
+
+    attn.linear_q.linear_batch_into(
+        norm_buf,
+        shared_panel.as_ref(),
+        attn.bias_q.as_deref(),
+        seq_len,
+        q,
+    );
+    attn.linear_k.linear_batch_into(
+        norm_buf,
+        shared_panel.as_ref(),
+        attn.bias_k.as_deref(),
+        seq_len,
+        k,
+    );
+    attn.linear_v.linear_batch_into(
+        norm_buf,
+        shared_panel.as_ref(),
+        attn.bias_v.as_deref(),
+        seq_len,
+        v,
+    );
     let pos_len = 2 * seq_len - 1;
-    let p = attn.linear_pos.linear_batch(pos_emb, None, pos_len);
+    attn.linear_pos
+        .linear_batch_into(pos_emb, pos_panel, None, pos_len, p);
 
     let scale = attn.scale;
     let head_stride = seq_len * HEAD_DIM;
@@ -666,6 +1020,10 @@ fn run_rel_pos_attn(
     //   `i * (2T - 1) + j + T = i * 2T + (T + j - i)`
     // Since `j in 0..T` and `i in 0..T`, `c = T + j - i` is always in `1..=2T - 1`,
     // which maps to `bd_raw[i, c - 1] = bd_raw[i, (T - 1) + j - i]`.
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    let use_avx2 =
+        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma");
+
     heads_buf
         .par_chunks_mut(head_stride)
         .enumerate()
@@ -673,6 +1031,28 @@ fn run_rel_pos_attn(
             let h_off = h * HEAD_DIM;
             let bias_u = &attn.pos_bias_u[h_off..h_off + HEAD_DIM];
             let bias_v = &attn.pos_bias_v[h_off..h_off + HEAD_DIM];
+
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            if use_avx2 {
+                // SAFETY: AVX2 + FMA checked once outside parallel loop.
+                unsafe {
+                    run_attn_head_avx2(
+                        q,
+                        k,
+                        v,
+                        p,
+                        bias_u,
+                        bias_v,
+                        seq_len,
+                        valid_out_len,
+                        d_model,
+                        h_off,
+                        scale,
+                        head_out,
+                    );
+                }
+                return;
+            }
 
             let mut u_vec = [0.0_f32; HEAD_DIM];
             let mut r_vec = [0.0_f32; HEAD_DIM];
@@ -741,12 +1121,9 @@ fn run_rel_pos_attn(
         }
     }
 
-    let attn_out = attn
-        .linear_out
-        .linear_batch(concat_buf, attn.bias_out.as_deref(), seq_len);
-    for (xi, &ai) in x.iter_mut().zip(attn_out.iter()) {
-        *xi += ai;
-    }
+    attn.linear_out
+        .linear_batch_into(concat_buf, None, attn.bias_out.as_deref(), seq_len, attn_out);
+    axpy_slice(x, attn_out, 1.0);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -757,61 +1134,411 @@ fn run_conv_module(
     valid_out_len: usize,
     d_model: usize,
     norm_buf: &mut [f32],
+    pw1: &mut [f32],
     glu_buf: &mut [f32],
     dw_buf: &mut [f32],
+    pw2_out: &mut [f32],
 ) {
     layer_norm(x, seq_len, d_model, &conv.norm, norm_buf);
 
     // Pointwise conv1: [T, d_model] -> [T, 2 * d_model]
-    let pw1 = conv
-        .pointwise_conv1
-        .linear_batch(norm_buf, conv.pw1_bias.as_deref(), seq_len);
+    conv.pointwise_conv1
+        .linear_batch_into(norm_buf, None, conv.pw1_bias.as_deref(), seq_len, pw1);
 
-    // GLU + zero out padded frames (t >= valid_out_len) BEFORE depthwise conv
+    // GLU + zero out padded frames (t >= valid_out_len) BEFORE depthwise conv (parallelized + AVX2)
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    let use_avx2 =
+        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma");
+
     let double_d = 2 * d_model;
-    for t in 0..seq_len {
-        let dst = &mut glu_buf[t * d_model..(t + 1) * d_model];
-        if t >= valid_out_len {
-            dst.fill(0.0);
-        } else {
-            let src = &pw1[t * double_d..(t + 1) * double_d];
-            for c in 0..d_model {
-                dst[c] = src[c] * sigmoid(src[d_model + c]);
+    glu_buf
+        .par_chunks_mut(d_model)
+        .enumerate()
+        .take(seq_len)
+        .for_each(|(t, dst)| {
+            if t >= valid_out_len {
+                dst.fill(0.0);
+            } else {
+                let src = &pw1[t * double_d..(t + 1) * double_d];
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                if use_avx2 {
+                    // SAFETY: AVX2 + FMA checked above; src has 2*d_model, dst has d_model.
+                    unsafe { glu_row_avx2(&src[..d_model], &src[d_model..], dst) };
+                    return;
+                }
+                for c in 0..d_model {
+                    dst[c] = src[c] * sigmoid(src[d_model + c]);
+                }
             }
-        }
-    }
+        });
 
-    // Depthwise Conv1d (k=9, pad=4, groups=d_model) + inference BatchNorm1d + SiLU
+    // Depthwise Conv1d (k=9, pad=4, groups=d_model) + fused BatchNorm1d + AVX2 SiLU
+    // Contiguous over `d_model` (outer `ki`, inner `c`) for full vectorization.
     let k = conv.kernel_size;
     let pad = k / 2;
     let dw_bias = conv.depthwise_bias.as_deref();
+    let dw_kd = &conv.depthwise_weight_kd;
+    let bn_scale = &conv.bn_scale;
+    let bn_shift = &conv.bn_shift;
 
     dw_buf
         .par_chunks_mut(d_model)
         .enumerate()
         .take(seq_len)
         .for_each(|(t, dst)| {
-            for c in 0..d_model {
-                let mut acc = dw_bias.map_or(0.0, |b| b[c]);
-                let w_row = &conv.depthwise_weight[c * k..(c + 1) * k];
-                for ki in 0..k {
-                    let ti = t as isize + ki as isize - pad as isize;
-                    if ti >= 0 && ti < seq_len as isize {
-                        acc += glu_buf[(ti as usize) * d_model + c] * w_row[ki];
+            if let Some(b) = dw_bias {
+                dst.copy_from_slice(b);
+            } else {
+                dst.fill(0.0);
+            }
+            for ki in 0..k {
+                let ti = t as isize + ki as isize - pad as isize;
+                if ti >= 0 && ti < seq_len as isize {
+                    let src_row = &glu_buf[(ti as usize) * d_model..(ti as usize + 1) * d_model];
+                    let w_row = &dw_kd[ki * d_model..(ki + 1) * d_model];
+                    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                    if use_avx2 {
+                        // SAFETY: AVX2 + FMA checked above; all slices have length d_model.
+                        unsafe { mul_add_slice_avx2(dst, src_row, w_row) };
+                        continue;
+                    }
+                    for c in 0..d_model {
+                        dst[c] += src_row[c] * w_row[c];
                     }
                 }
-                let bn = (acc - conv.bn_mean[c]) * conv.bn_inv_std[c] * conv.bn_weight[c]
-                    + conv.bn_bias[c];
-                dst[c] = silu(bn);
+            }
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            if use_avx2 {
+                // SAFETY: AVX2 + FMA checked above; all slices have length d_model.
+                unsafe {
+                    affine_inplace_avx2(dst, bn_scale, bn_shift);
+                    silu_slice_avx2(dst);
+                }
+                return;
+            }
+            for c in 0..d_model {
+                dst[c] = silu(dst[c] * bn_scale[c] + bn_shift[c]);
             }
         });
 
     // Pointwise conv2: [T, d_model] -> [T, d_model]
-    let pw2 = conv
-        .pointwise_conv2
-        .linear_batch(dw_buf, conv.pw2_bias.as_deref(), seq_len);
-    for (xi, &ci) in x.iter_mut().zip(pw2.iter()) {
-        *xi += ci;
+    conv.pointwise_conv2
+        .linear_batch_into(dw_buf, None, conv.pw2_bias.as_deref(), seq_len, pw2_out);
+    axpy_slice(x, pw2_out, 1.0);
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn run_attn_head_avx2(
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    p: &[f32],
+    bias_u: &[f32],
+    bias_v: &[f32],
+    seq_len: usize,
+    valid_out_len: usize,
+    d_model: usize,
+    h_off: usize,
+    scale: f32,
+    head_out: &mut [f32],
+) {
+    use std::arch::x86_64::*;
+
+    let mut u_vec = [0.0_f32; HEAD_DIM];
+    let mut r_vec = [0.0_f32; HEAD_DIM];
+    let mut scores = vec![0.0_f32; seq_len];
+
+    let qp = q.as_ptr();
+    let kp = k.as_ptr();
+    let vp = v.as_ptr();
+    let pp = p.as_ptr();
+    let bup = bias_u.as_ptr();
+    let bvp = bias_v.as_ptr();
+
+    for i in 0..seq_len {
+        let q_row = qp.add(i * d_model + h_off);
+        let mut d = 0usize;
+        while d < HEAD_DIM {
+            let qv = _mm256_loadu_ps(q_row.add(d));
+            _mm256_storeu_ps(u_vec.as_mut_ptr().add(d), _mm256_add_ps(qv, _mm256_loadu_ps(bup.add(d))));
+            _mm256_storeu_ps(r_vec.as_mut_ptr().add(d), _mm256_add_ps(qv, _mm256_loadu_ps(bvp.add(d))));
+            d += 8;
+        }
+
+        let mut max_score = f32::NEG_INFINITY;
+        let valid_j = valid_out_len.min(seq_len);
+        for j in 0..valid_j {
+            let k_row = kp.add(j * d_model + h_off);
+            let m = (seq_len - 1) + j - i;
+            let p_row = pp.add(m * d_model + h_off);
+
+            let mut a0 = _mm256_setzero_ps();
+            let mut a1 = _mm256_setzero_ps();
+            let mut b0 = _mm256_setzero_ps();
+            let mut b1 = _mm256_setzero_ps();
+            let up = u_vec.as_ptr();
+            let rp = r_vec.as_ptr();
+            let mut idx = 0usize;
+            while idx < HEAD_DIM {
+                a0 = _mm256_fmadd_ps(_mm256_loadu_ps(up.add(idx)), _mm256_loadu_ps(k_row.add(idx)), a0);
+                a1 = _mm256_fmadd_ps(_mm256_loadu_ps(up.add(idx + 8)), _mm256_loadu_ps(k_row.add(idx + 8)), a1);
+                b0 = _mm256_fmadd_ps(_mm256_loadu_ps(rp.add(idx)), _mm256_loadu_ps(p_row.add(idx)), b0);
+                b1 = _mm256_fmadd_ps(_mm256_loadu_ps(rp.add(idx + 8)), _mm256_loadu_ps(p_row.add(idx + 8)), b1);
+                idx += 16;
+            }
+            let sum_v = _mm256_add_ps(_mm256_add_ps(a0, a1), _mm256_add_ps(b0, b1));
+            let hi = _mm256_extractf128_ps(sum_v, 1);
+            let lo = _mm256_castps256_ps128(sum_v);
+            let s4 = _mm_add_ps(lo, hi);
+            let shuf = _mm_movehdup_ps(s4);
+            let s2 = _mm_add_ps(s4, shuf);
+            let shuf2 = _mm_movehl_ps(shuf, s2);
+            let sc = _mm_cvtss_f32(_mm_add_ss(s2, shuf2)) * scale;
+            *scores.get_unchecked_mut(j) = sc;
+            if sc > max_score {
+                max_score = sc;
+            }
+        }
+        for j in valid_j..seq_len {
+            *scores.get_unchecked_mut(j) = MASK_NEG_INF;
+            if MASK_NEG_INF > max_score {
+                max_score = MASK_NEG_INF;
+            }
+        }
+
+        let mut exp_sum = 0.0_f32;
+        for s in &mut scores {
+            *s = (*s - max_score).exp();
+            exp_sum += *s;
+        }
+        let inv_sum = 1.0 / exp_sum;
+
+        let out_ptr = head_out.as_mut_ptr().add(i * HEAD_DIM);
+        let z = _mm256_setzero_ps();
+        let mut idx = 0usize;
+        while idx < HEAD_DIM {
+            _mm256_storeu_ps(out_ptr.add(idx), z);
+            idx += 8;
+        }
+        for j in 0..seq_len {
+            let w = (*scores.get_unchecked(j)) * inv_sum;
+            if w == 0.0 {
+                continue;
+            }
+            let wv = _mm256_set1_ps(w);
+            let v_row = vp.add(j * d_model + h_off);
+            let mut idx = 0usize;
+            while idx < HEAD_DIM {
+                let d0 = _mm256_fmadd_ps(wv, _mm256_loadu_ps(v_row.add(idx)), _mm256_loadu_ps(out_ptr.add(idx)));
+                let d1 = _mm256_fmadd_ps(wv, _mm256_loadu_ps(v_row.add(idx + 8)), _mm256_loadu_ps(out_ptr.add(idx + 8)));
+                _mm256_storeu_ps(out_ptr.add(idx), d0);
+                _mm256_storeu_ps(out_ptr.add(idx + 8), d1);
+                idx += 16;
+            }
+        }
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn glu_row_avx2(a: &[f32], b: &[f32], dst: &mut [f32]) {
+    use std::arch::x86_64::*;
+
+    let lo_clamp = _mm256_set1_ps(-88.0);
+    let hi_clamp = _mm256_set1_ps(88.0);
+    let log2e = _mm256_set1_ps(std::f32::consts::LOG2_E);
+    let ln2 = _mm256_set1_ps(std::f32::consts::LN_2);
+    let one = _mm256_set1_ps(1.0);
+    let c2 = _mm256_set1_ps(0.5);
+    let c3 = _mm256_set1_ps(0.16666667);
+    let c4 = _mm256_set1_ps(0.041666668);
+    let c5 = _mm256_set1_ps(0.008333334);
+    let bias127 = _mm256_set1_epi32(127);
+
+    let n = dst.len();
+    let ap = a.as_ptr();
+    let bp = b.as_ptr();
+    let dp = dst.as_mut_ptr();
+    let mut i = 0usize;
+    while i + 8 <= n {
+        let av = _mm256_loadu_ps(ap.add(i));
+        let bv = _mm256_loadu_ps(bp.add(i));
+        let nb = _mm256_max_ps(lo_clamp, _mm256_min_ps(hi_clamp, _mm256_sub_ps(_mm256_setzero_ps(), bv)));
+        let kf = _mm256_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(_mm256_mul_ps(nb, log2e));
+        let r = _mm256_fnmadd_ps(kf, ln2, nb);
+        let poly = _mm256_fmadd_ps(r, _mm256_fmadd_ps(r, _mm256_fmadd_ps(r, _mm256_fmadd_ps(r, c5, c4), c3), c2), one);
+        let poly = _mm256_fmadd_ps(r, poly, one);
+        let pow2k = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(kf), bias127), 23));
+        let exp_nb = _mm256_mul_ps(poly, pow2k);
+        let out = _mm256_div_ps(av, _mm256_add_ps(one, exp_nb));
+        _mm256_storeu_ps(dp.add(i), out);
+        i += 8;
+    }
+    while i < n {
+        *dp.add(i) = (*ap.add(i)) * sigmoid(*bp.add(i));
+        i += 1;
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn mul_add_slice_avx2(dst: &mut [f32], src: &[f32], w: &[f32]) {
+    use std::arch::x86_64::*;
+
+    let n = dst.len();
+    let dp = dst.as_mut_ptr();
+    let sp = src.as_ptr();
+    let wp = w.as_ptr();
+    let mut i = 0usize;
+    while i + 32 <= n {
+        _mm256_storeu_ps(dp.add(i), _mm256_fmadd_ps(_mm256_loadu_ps(sp.add(i)), _mm256_loadu_ps(wp.add(i)), _mm256_loadu_ps(dp.add(i))));
+        _mm256_storeu_ps(dp.add(i + 8), _mm256_fmadd_ps(_mm256_loadu_ps(sp.add(i + 8)), _mm256_loadu_ps(wp.add(i + 8)), _mm256_loadu_ps(dp.add(i + 8))));
+        _mm256_storeu_ps(dp.add(i + 16), _mm256_fmadd_ps(_mm256_loadu_ps(sp.add(i + 16)), _mm256_loadu_ps(wp.add(i + 16)), _mm256_loadu_ps(dp.add(i + 16))));
+        _mm256_storeu_ps(dp.add(i + 24), _mm256_fmadd_ps(_mm256_loadu_ps(sp.add(i + 24)), _mm256_loadu_ps(wp.add(i + 24)), _mm256_loadu_ps(dp.add(i + 24))));
+        i += 32;
+    }
+    while i + 8 <= n {
+        _mm256_storeu_ps(dp.add(i), _mm256_fmadd_ps(_mm256_loadu_ps(sp.add(i)), _mm256_loadu_ps(wp.add(i)), _mm256_loadu_ps(dp.add(i))));
+        i += 8;
+    }
+    while i < n {
+        *dp.add(i) += (*sp.add(i)) * (*wp.add(i));
+        i += 1;
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn affine_inplace_avx2(dst: &mut [f32], scale: &[f32], shift: &[f32]) {
+    use std::arch::x86_64::*;
+
+    let n = dst.len();
+    let dp = dst.as_mut_ptr();
+    let sp = scale.as_ptr();
+    let bp = shift.as_ptr();
+    let mut i = 0usize;
+    while i + 8 <= n {
+        let v = _mm256_fmadd_ps(_mm256_loadu_ps(dp.add(i)), _mm256_loadu_ps(sp.add(i)), _mm256_loadu_ps(bp.add(i)));
+        _mm256_storeu_ps(dp.add(i), v);
+        i += 8;
+    }
+    while i < n {
+        *dp.add(i) = (*dp.add(i)) * (*sp.add(i)) + (*bp.add(i));
+        i += 1;
+    }
+}
+
+#[inline]
+fn axpy_slice(dst: &mut [f32], src: &[f32], w: f32) {
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: AVX2 + FMA checked above.
+        unsafe { axpy_slice_avx2(dst, src, w) };
+        return;
+    }
+    for (o, &i_val) in dst.iter_mut().zip(src.iter()) {
+        *o += i_val * w;
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn axpy_slice_avx2(dst: &mut [f32], src: &[f32], w: f32) {
+    use std::arch::x86_64::*;
+
+    let n = dst.len().min(src.len());
+    let dp = dst.as_mut_ptr();
+    let sp = src.as_ptr();
+    let wv = _mm256_set1_ps(w);
+    let mut i = 0usize;
+    while i + 32 <= n {
+        _mm256_storeu_ps(dp.add(i), _mm256_fmadd_ps(wv, _mm256_loadu_ps(sp.add(i)), _mm256_loadu_ps(dp.add(i))));
+        _mm256_storeu_ps(dp.add(i + 8), _mm256_fmadd_ps(wv, _mm256_loadu_ps(sp.add(i + 8)), _mm256_loadu_ps(dp.add(i + 8))));
+        _mm256_storeu_ps(dp.add(i + 16), _mm256_fmadd_ps(wv, _mm256_loadu_ps(sp.add(i + 16)), _mm256_loadu_ps(dp.add(i + 16))));
+        _mm256_storeu_ps(dp.add(i + 24), _mm256_fmadd_ps(wv, _mm256_loadu_ps(sp.add(i + 24)), _mm256_loadu_ps(dp.add(i + 24))));
+        i += 32;
+    }
+    while i + 8 <= n {
+        _mm256_storeu_ps(dp.add(i), _mm256_fmadd_ps(wv, _mm256_loadu_ps(sp.add(i)), _mm256_loadu_ps(dp.add(i))));
+        i += 8;
+    }
+    while i < n {
+        *dp.add(i) += (*sp.add(i)) * w;
+        i += 1;
+    }
+}
+
+/// Parallel + AVX2 fast SiLU (`x / (1 + exp(-x))`) using a degree-5 minimax polynomial for `exp2`.
+fn silu_in_place_par(data: &mut [f32]) {
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    let use_avx2 =
+        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma");
+
+    data.par_chunks_mut(8192).for_each(|chunk| {
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        if use_avx2 {
+            // SAFETY: AVX2 + FMA checked above.
+            unsafe { silu_slice_avx2(chunk) };
+            return;
+        }
+        for v in chunk.iter_mut() {
+            *v = silu(*v);
+        }
+    });
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn silu_slice_avx2(data: &mut [f32]) {
+    use std::arch::x86_64::*;
+
+    // Fast accurate exp(x) for x in [-88, 88] via range reduction x = k*ln(2) + r, |r| <= ln(2)/2
+    let lo_clamp = _mm256_set1_ps(-88.0);
+    let hi_clamp = _mm256_set1_ps(88.0);
+    let log2e = _mm256_set1_ps(std::f32::consts::LOG2_E);
+    let ln2 = _mm256_set1_ps(std::f32::consts::LN_2);
+    let one = _mm256_set1_ps(1.0);
+    let c2 = _mm256_set1_ps(0.5);
+    let c3 = _mm256_set1_ps(0.16666667);
+    let c4 = _mm256_set1_ps(0.041666668);
+    let c5 = _mm256_set1_ps(0.008333334);
+    let bias127 = _mm256_set1_epi32(127);
+
+    let n = data.len();
+    let ptr = data.as_mut_ptr();
+    let mut i = 0usize;
+    while i + 8 <= n {
+        let x = _mm256_loadu_ps(ptr.add(i));
+        let nx = _mm256_max_ps(lo_clamp, _mm256_min_ps(hi_clamp, _mm256_sub_ps(_mm256_setzero_ps(), x)));
+        let kf = _mm256_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(
+            _mm256_mul_ps(nx, log2e),
+        );
+        let r = _mm256_fnmadd_ps(kf, ln2, nx);
+        let poly = _mm256_fmadd_ps(
+            r,
+            _mm256_fmadd_ps(
+                r,
+                _mm256_fmadd_ps(r, _mm256_fmadd_ps(r, c5, c4), c3),
+                c2,
+            ),
+            one,
+        );
+        let poly = _mm256_fmadd_ps(r, poly, one);
+        let pow2k = _mm256_castsi256_ps(_mm256_slli_epi32(
+            _mm256_add_epi32(_mm256_cvtps_epi32(kf), bias127),
+            23,
+        ));
+        let exp_nx = _mm256_mul_ps(poly, pow2k);
+        let out = _mm256_div_ps(x, _mm256_add_ps(one, exp_nx));
+        _mm256_storeu_ps(ptr.add(i), out);
+        i += 8;
+    }
+    while i < n {
+        let v = *ptr.add(i);
+        *ptr.add(i) = silu(v);
+        i += 1;
     }
 }
 
