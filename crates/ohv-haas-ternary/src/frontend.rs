@@ -92,7 +92,7 @@ impl HaasFrontend {
             }
         }
 
-        let valid_frames = (raw_len / HOP_LENGTH).max(1);
+        let valid_frames = (len / HOP_LENGTH).max(1);
         let total_frames = (len / HOP_LENGTH) + 1;
         let frames = valid_frames.min(total_frames);
         let padded_frames = frames.div_ceil(TIME_PAD_MULTIPLE) * TIME_PAD_MULTIPLE;

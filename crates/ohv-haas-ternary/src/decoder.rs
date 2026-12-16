@@ -172,10 +172,10 @@ pub fn rms_norm_in_place(x: &mut [f32], weight: &[f32], eps: f32) {
     }
 }
 
-/// In-place L2 normalization matching `F.normalize(x, p=2, dim=-1, eps=eps)`.
+/// In-place L2 normalization matching `a * torch.rsqrt(a.square().sum(-1, keepdim=True) + eps)`.
 pub fn l2_normalize_in_place(x: &mut [f32], eps: f32) {
-    let norm = x.iter().map(|&v| v * v).sum::<f32>().sqrt().max(eps);
-    let inv = 1.0 / norm;
+    let sum_sq: f32 = x.iter().map(|&v| v * v).sum();
+    let inv = 1.0 / (sum_sq + eps).sqrt();
     for v in x.iter_mut() {
         *v *= inv;
     }
@@ -363,14 +363,24 @@ struct KdaLayer {
 
 impl KdaLayer {
     fn load(weights: &HaasWeights, layer_idx: usize) -> Result<Self, HaasError> {
-        let p = format!("decoder.prediction.layers.{layer_idx}");
-        let norm_w_a = format!("decoder.prediction.norms.{layer_idx}.weight");
-        let norm_w_b = format!("{p}.norm.weight");
-        let norm_b_a = format!("decoder.prediction.norms.{layer_idx}.bias");
-        let norm_b_b = format!("{p}.norm.bias");
+        // Real `haas-ja-ternary.safetensors` uses `decoder.prediction.dec_rnn.layers.{i}`
+        // while synthetic unit tests may use `decoder.prediction.layers.{i}`.
+        let p = if weights.has_tensor(&format!(
+            "decoder.prediction.dec_rnn.layers.{layer_idx}.q_proj.weight"
+        )) {
+            format!("decoder.prediction.dec_rnn.layers.{layer_idx}")
+        } else {
+            format!("decoder.prediction.layers.{layer_idx}")
+        };
+        let norm_w_a = format!("decoder.prediction.dec_rnn.norms.{layer_idx}.weight");
+        let norm_w_b = format!("decoder.prediction.norms.{layer_idx}.weight");
+        let norm_w_c = format!("{p}.norm.weight");
+        let norm_b_a = format!("decoder.prediction.dec_rnn.norms.{layer_idx}.bias");
+        let norm_b_b = format!("decoder.prediction.norms.{layer_idx}.bias");
+        let norm_b_c = format!("{p}.norm.bias");
 
-        let norm_weight = get_f32_any(weights, &[&norm_w_a, &norm_w_b])?;
-        let norm_bias = get_f32_opt_any(weights, &[&norm_b_a, &norm_b_b]);
+        let norm_weight = get_f32_any(weights, &[&norm_w_a, &norm_w_b, &norm_w_c])?;
+        let norm_bias = get_f32_opt_any(weights, &[&norm_b_a, &norm_b_b, &norm_b_c]);
 
         let q_proj = weights.get_linear(&format!("{p}.q_proj.weight"))?;
         let q_bias = weights.get_f32_opt(&format!("{p}.q_proj.bias"));
@@ -379,8 +389,30 @@ impl KdaLayer {
         let v_proj = weights.get_linear(&format!("{p}.v_proj.weight"))?;
         let v_bias = weights.get_f32_opt(&format!("{p}.v_proj.bias"));
 
-        let conv_weight = weights.get_f32(&format!("{p}.conv.weight"))?;
-        let conv_bias = weights.get_f32_opt(&format!("{p}.conv.bias"));
+        // Support both split `q_conv1d/k_conv1d/v_conv1d` (real Haas safetensors) and fused `conv.weight`.
+        let (conv_weight, conv_bias) = if weights.has_tensor(&format!("{p}.q_conv1d.weight")) {
+            let mut w = weights.get_f32(&format!("{p}.q_conv1d.weight"))?;
+            w.extend(weights.get_f32(&format!("{p}.k_conv1d.weight"))?);
+            w.extend(weights.get_f32(&format!("{p}.v_conv1d.weight"))?);
+            let b = match (
+                weights.get_f32_opt(&format!("{p}.q_conv1d.bias")),
+                weights.get_f32_opt(&format!("{p}.k_conv1d.bias")),
+                weights.get_f32_opt(&format!("{p}.v_conv1d.bias")),
+            ) {
+                (Some(mut qb), Some(kb), Some(vb)) => {
+                    qb.extend(kb);
+                    qb.extend(vb);
+                    Some(qb)
+                }
+                _ => None,
+            };
+            (w, b)
+        } else {
+            (
+                weights.get_f32(&format!("{p}.conv.weight"))?,
+                weights.get_f32_opt(&format!("{p}.conv.bias")),
+            )
+        };
 
         let f_proj_0 = weights.get_linear(&format!("{p}.f_proj.0.weight"))?;
         let f_proj_0_bias = weights.get_f32_opt(&format!("{p}.f_proj.0.bias"));
@@ -591,6 +623,7 @@ impl HaasDecoder {
         let final_norm_weight = get_f32_any(
             weights,
             &[
+                "decoder.prediction.dec_rnn.final_norm.weight",
                 "decoder.prediction.final_norm.weight",
                 "decoder.prediction.norm.weight",
             ],
@@ -598,6 +631,7 @@ impl HaasDecoder {
         let final_norm_bias = get_f32_opt_any(
             weights,
             &[
+                "decoder.prediction.dec_rnn.final_norm.bias",
                 "decoder.prediction.final_norm.bias",
                 "decoder.prediction.norm.bias",
             ],

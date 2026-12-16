@@ -1,1 +1,44 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title"><title id="title">OpenHinoVoice</title><path fill="#BC002D" d="M80 16H176A64 64 0 0 1 240 80V176A64 64 0 0 1 176 240H80A64 64 0 0 1 16 176V80A64 64 0 0 1 80 16Z"/><path fill="#FFFFFF" d="M80 56A16 16 0 0 1 96 72V112C120 112 136 96 160 96V72A16 16 0 0 1 192 72V184A16 16 0 0 1 160 184V128C136 128 120 144 96 144V184A16 16 0 0 1 64 184V72A16 16 0 0 1 80 56Z"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">OpenHinoVoice</title>
+  <defs>
+    <radialGradient id="bgGrad" cx="38%" cy="28%" r="78%">
+      <stop offset="0%" stop-color="#D9163E"/>
+      <stop offset="52%" stop-color="#BC002D"/>
+      <stop offset="100%" stop-color="#8A0020"/>
+    </radialGradient>
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.22"/>
+    </linearGradient>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="4" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <!-- Hinomaru Crimson Squircle -->
+  <rect x="12" y="12" width="232" height="232" rx="56" ry="56" fill="url(#bgGrad)"/>
+  <rect x="14" y="14" width="228" height="228" rx="54" ry="54" fill="none" stroke="url(#rimGrad)" stroke-width="3"/>
+  <!-- Subtle concentric acoustic halo -->
+  <circle cx="128" cy="120" r="82" fill="none" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="2"/>
+  <circle cx="128" cy="120" r="62" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="2"/>
+  <!-- Symmetrical waveform bars + central capsule microphone -->
+  <g fill="#FFFFFF" filter="url(#glow)">
+    <!-- Outer left & right bars -->
+    <rect x="46" y="102" width="14" height="36" rx="7"/>
+    <rect x="196" y="102" width="14" height="36" rx="7"/>
+    <!-- Mid left & right bars -->
+    <rect x="72" y="80" width="16" height="80" rx="8"/>
+    <rect x="168" y="80" width="16" height="80" rx="8"/>
+    <!-- Central microphone capsule -->
+    <rect x="104" y="54" width="48" height="92" rx="24"/>
+    <!-- Cradle arc -->
+    <path d="M88 124a40 40 0 0 0 80 0h-12a28 28 0 0 1-56 0z" opacity="0.96"/>
+    <!-- Stand stem & base -->
+    <rect x="121" y="160" width="14" height="26" rx="6"/>
+    <rect x="96" y="182" width="64" height="14" rx="7"/>
+  </g>
+</svg>

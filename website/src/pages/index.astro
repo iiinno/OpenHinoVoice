@@ -1,0 +1,262 @@
+---
+import Layout from '../layouts/Layout.astro';
+import '../styles/global.css';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const repoUrl = 'https://github.com/iiinno/OpenHinoVoice';
+const hfModelUrl = 'https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ternary';
+---
+
+<Layout
+  title="OpenHinoVoice — 純Rust・完全オフラインの日本語音声入力"
+  description="Haas-ja-v1.0-Ternary 純Rust 3値量子化推論エンジンを搭載。クラウド送信ゼロ・llama-server不要で爆速に日本語を文字起こしするデスクトップ＆Android音声入力アプリ。"
+>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href={`${base}/`}>
+        <img src={`${base}/favicon.svg`} alt="OpenHinoVoice アイコン" />
+        <span>OpenHinoVoice</span>
+      </a>
+      <nav class="nav" aria-label="メインナビゲーション">
+        <a class="hide-sm" href="#features">特徴</a>
+        <a class="hide-sm" href="#benchmark">ベンチマーク</a>
+        <a class="hide-sm" href="#platforms">対応環境</a>
+        <a class="hide-sm" href="#quickstart">導入手順</a>
+        <a href={repoUrl} target="_blank" rel="noreferrer">GitHub</a>
+        <button class="theme-btn" type="button" onclick="window.__toggleOhvTheme()">
+          <span id="theme-toggle-label">ダーク</span>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="badge">v1.0 Major Update ・ Pure-Rust Haas-ja-v1.0-Ternary 搭載</div>
+        <h1>声を出した瞬間に、手元で完結する日本語音声入力。</h1>
+        <p class="lead">
+          OpenHinoVoice は、純 Rust 製の 3 値量子化（Ternary）音声認識エンジン
+          <strong>Haas-ja-v1.0-Ternary</strong> を内蔵した完全オフライン音声入力アプリです。
+          外部サーバー送信ゼロ、重い <code>llama-server</code> も不要。デスクトップ（GPUI）と Android（Jetpack Compose M3E）で軽快に動作します。
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="#quickstart">今すぐ使い始める</a>
+          <a class="btn btn-secondary" href={repoUrl} target="_blank" rel="noreferrer">GitHub リポジトリを見る</a>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-value">147.6 ms</div>
+            <div class="kpi-label">モデル起動時間（PyTorch 比 32× 高速）</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-value">0.296× RTF</div>
+            <div class="kpi-label">純 Rust AVX2/NEON 推論（実時間の 3.3× 速）</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-value">166.5 MB</div>
+            <div class="kpi-label">単一 Safetensors・5 trits/byte 3 値圧縮</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-value">0 KB 送信</div>
+            <div class="kpi-label">100% オンデバイス処理・プライバシー完全保護</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="block">
+      <div class="container">
+        <h2 class="section-title">v1.0 の主な特徴</h2>
+        <p class="section-sub">
+          推論エンジンから UI までネイティブ実装にこだわり、起動待ちやメモリ圧迫のない日常の入力体験を追求しました。
+        </p>
+        <div class="feature-grid">
+          <article class="card">
+            <h3>純 Rust 3 値量子化エンジン（ohv-haas-ternary）</h3>
+            <p>
+              <a href={hfModelUrl} target="_blank" rel="noreferrer">Haas-ja-v1.0-Ternary</a>（FastConformer 24 層 + KDA 2 層 + TDT）を
+              Python や PyTorch に頼らず Rust 単体で実装。Base-3 圧縮のまま mmap 読み込みし、AVX2/FMA・ARM NEON のグループ 32 マイクロカーネルで高速推論します。
+            </p>
+          </article>
+          <article class="card">
+            <h3>llama-server 完全廃止・サブミリ秒整形</h3>
+            <p>
+              従来必要だったローカル LLM サーバー（<code>llama-server</code>）を廃止。
+              インプロセスの日本語高速整形パイプライン <code>ohv-format-fast</code> により、常駐メモリを 265 MB 以上削減し、整形遅延を 0.1 ms 未満に短縮しました。
+            </p>
+          </article>
+          <article class="card">
+            <h3>タップ切替 ＋ VAD 自動確定</h3>
+            <p>
+              押しっぱなし（Push-to-Talk）を強要せず、ワンタップで録音を開始。
+              発話区間検出（VAD）が文末の無音を検知して自然にテキストを確定・入力します。
+            </p>
+          </article>
+          <article class="card">
+            <h3>WebView ゼロのネイティブ UI</h3>
+            <p>
+              デスクトップ版は Rust 製 GPUI、Android 版は Jetpack Compose Material 3 Expressive で構築。
+              ライト／ダークテーマに対応し、IME としてあらゆるアプリへ直接音声入力できます。
+            </p>
+          </article>
+          <article class="card">
+            <h3>ユーザー辞書 ＆ 固有名詞補正</h3>
+            <p>
+              人名・プロジェクト名・専門用語をローカル辞書に登録可能。
+              デスクトップと Android の双方で、認識直後に即座に表記ゆれを補正します。
+            </p>
+          </article>
+          <article class="card">
+            <h3>Apache-2.0 オープンソース</h3>
+            <p>
+              コード・推論カーネル・モデル形式まですべて透明に公開。
+              手元の Linux / macOS / Windows / Android 端末で安心して長期利用できます。
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="benchmark" class="block">
+      <div class="container">
+        <h2 class="section-title">実測ベンチマーク</h2>
+        <p class="section-sub">
+          実音声（16 kHz 日本語 WAV）による <code>ohv-haas-ternary</code> と PyTorch <code>haas.py</code>、および旧 <code>llama-server</code> 後処理パイプラインとの実測比較です。
+        </p>
+
+        <div class="table-wrap" style="margin-bottom: 26px;">
+          <table>
+            <thead>
+              <tr>
+                <th>推論エンジン（2 vCPU / AVX2+FMA）</th>
+                <th>モデル読込</th>
+                <th>短文（7.44 秒）</th>
+                <th>RTF</th>
+                <th>長文（18.96 秒）</th>
+                <th>参照一致率</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="highlight-row">
+                <td>純 Rust <code>ohv-haas-ternary</code>（AVX2 group-32）</td>
+                <td class="mono">147.6 ms</td>
+                <td class="mono">2,204.5 ms</td>
+                <td class="mono">0.296×</td>
+                <td class="mono">6,488.0 ms</td>
+                <td>100.0% 完全一致</td>
+              </tr>
+              <tr>
+                <td>純 Rust（最適化前スカラー）</td>
+                <td class="mono">164.3 ms</td>
+                <td class="mono">14,890.8 ms</td>
+                <td class="mono">2.002×</td>
+                <td class="mono">37,493.3 ms</td>
+                <td>100.0% 完全一致</td>
+              </tr>
+              <tr>
+                <td>参照 PyTorch <code>haas.py</code>（CPU FP32）</td>
+                <td class="mono">4,718.0 ms</td>
+                <td class="mono">1,793.0 ms</td>
+                <td class="mono">0.241×</td>
+                <td class="mono">3,000.0 ms</td>
+                <td>基準（100%）</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>後処理パイプライン比較（ローカル環境）</th>
+                <th>サーバー起動</th>
+                <th>追加常駐メモリ</th>
+                <th>短文整形（34 文字）</th>
+                <th>長文整形（94 文字）</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="highlight-row">
+                <td>v1.0 純 Rust <code>ohv-format-fast</code></td>
+                <td class="mono">0 ms（不要）</td>
+                <td class="mono">&lt; 1 MB</td>
+                <td class="mono">&lt; 0.1 ms</td>
+                <td class="mono">&lt; 0.1 ms</td>
+              </tr>
+              <tr>
+                <td>旧版 <code>llama-server</code>（0.8B Q4_K_M / 4 threads）</td>
+                <td class="mono">1,934.0 ms</td>
+                <td class="mono">266.1 MB</td>
+                <td class="mono">679.2 ms</td>
+                <td class="mono">2,489.7 ms</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="platforms" class="block">
+      <div class="container">
+        <h2 class="section-title">デスクトップ ＆ Android ベータ</h2>
+        <p class="section-sub">
+          共通の Rust コア（<code>ohv-haas-ternary</code> / <code>ohv-format-fast</code>）をデスクトップとモバイルで共有しています。
+        </p>
+        <div class="two-col">
+          <div class="card">
+            <h3>Desktop（Linux / GPUI）</h3>
+            <p>
+              システムトレイ常駐、グローバルホットキーによるタップ録音開始、Wayland / X11 対応の高速テキスト注入、
+              設定・モデル管理・辞書編集をひとつのネイティブバイナリに統合。
+            </p>
+          </div>
+          <div class="card">
+            <h3>Android Beta（Jetpack Compose M3E + IME）</h3>
+            <p>
+              Android 17（Pixel 7a 実機検証済み）対応。システムキーボード（IME）として登録でき、
+              ARM64 NEON 最適化された <code>libohv_mobile_ffi.so</code> により端末内で完結した音声入力を提供します。
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart" class="block">
+      <div class="container">
+        <h2 class="section-title">クイックスタート</h2>
+        <p class="section-sub">
+          リポジトリを取得してビルドするか、リリースバイナリを配置するだけで利用できます。
+        </p>
+        <div class="two-col">
+          <div class="card">
+            <h3>Desktop（ソースビルド）</h3>
+            <pre><code>git clone https://github.com/iiinno/OpenHinoVoice.git
+cd OpenHinoVoice
+cargo build --release -p ohv-desktop
+./target/release/ohv-desktop</code></pre>
+          </div>
+          <div class="card">
+            <h3>純 Rust 推論ベンチマーク実行</h3>
+            <pre><code>cargo run --release -p ohv-haas-ternary --example haas_bench -- \
+  haas-ja-ternary.safetensors \
+  sample_ja.wav</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>© 2026 OpenHinoVoice Contributors — Apache-2.0 License</div>
+      <div>
+        <a href={repoUrl} target="_blank" rel="noreferrer">GitHub</a>
+        {' · '}
+        <a href={hfModelUrl} target="_blank" rel="noreferrer">Haas-ja-v1.0-Ternary</a>
+      </div>
+    </div>
+  </footer>
+</Layout>
