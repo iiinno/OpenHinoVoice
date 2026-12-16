@@ -43,7 +43,9 @@ impl Default for SegmentConfig {
 #[serde(default)]
 pub struct FormatConfig {
     pub provider: String,
+    pub base_url: String,
     pub model: String,
+    pub api_key: String,
     pub fast: bool,
     pub save_history: bool,
     pub usage_log: bool,
@@ -54,7 +56,9 @@ impl Default for FormatConfig {
         let def = FormatSettingsState::default();
         Self {
             provider: def.provider,
+            base_url: def.base_url,
             model: def.model,
+            api_key: def.api_key,
             fast: def.fast,
             save_history: def.save_history,
             usage_log: def.usage_log,
@@ -163,6 +167,23 @@ impl AppConfig {
         } else {
             def_seg.min_speech_rms
         };
+
+        // Normalize legacy provider identifiers into the generic provider model
+        self.format.base_url = self.format.base_url.trim().to_string();
+        self.format.model = self.format.model.trim().to_string();
+        self.format.api_key = self.format.api_key.trim().to_string();
+        match self.format.provider.as_str() {
+            "local-tier0" | "openai-compat" | "anthropic" | "chatgpt" => {}
+            "opencode-go" | "openai" | "custom" => {
+                if self.format.base_url.is_empty() && self.format.provider == "openai" {
+                    self.format.base_url = "https://api.openai.com/v1".to_string();
+                }
+                self.format.provider = "openai-compat".to_string();
+            }
+            _ => {
+                self.format.provider = "local-tier0".to_string();
+            }
+        }
     }
 
     pub fn vad_state(&self) -> VadSettingsState {
@@ -237,7 +258,9 @@ impl AppConfig {
     pub fn format_state(&self) -> FormatSettingsState {
         FormatSettingsState {
             provider: self.format.provider.clone(),
+            base_url: self.format.base_url.clone(),
             model: self.format.model.clone(),
+            api_key: self.format.api_key.clone(),
             fast: self.format.fast,
             save_history: self.format.save_history,
             edit_mode: self.edit_mode,
@@ -247,11 +270,14 @@ impl AppConfig {
 
     pub fn apply_format(&mut self, fmt: &FormatSettingsState) {
         self.format.provider = fmt.provider.clone();
+        self.format.base_url = fmt.base_url.clone();
         self.format.model = fmt.model.clone();
+        self.format.api_key = fmt.api_key.clone();
         self.format.fast = fmt.fast;
         self.format.save_history = fmt.save_history;
         self.edit_mode = fmt.edit_mode;
         self.format.usage_log = fmt.usage_log;
+        self.sanitize();
     }
 }
 
@@ -338,7 +364,13 @@ impl AppPaths {
         let mut clean = cfg.clone();
         clean.sanitize();
         let body = toml::to_string_pretty(&clean).map_err(|e| e.to_string())?;
-        atomic_write(&self.config_file, body.as_bytes())
+        atomic_write(&self.config_file, body.as_bytes())?;
+        #[cfg(unix)]
+        if !clean.format.api_key.is_empty() {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.config_file, fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
     }
 
     pub fn load_history(&self) -> Vec<HistoryItem> {

@@ -48,6 +48,7 @@ pub struct DrainStepResult {
 pub struct CommittedUtterance {
     pub item: HistoryItem,
     pub format_ms: f32,
+    pub format_warning: Option<String>,
 }
 
 pub fn build_vad_config(vad: &VadSettingsState) -> HybridVadConfig {
@@ -304,11 +305,17 @@ impl DesktopSession {
     ) -> CommittedUtterance {
         let t_fmt = Instant::now();
         let formatted = self.formatter.format(raw_text, FormatProfile::General);
-        let format_ms = t_fmt.elapsed().as_secs_f32() * 1000.0;
-        let text = if formatted.text.trim().is_empty() {
+        let tier0_text = if formatted.text.trim().is_empty() {
             raw_text.trim().to_string()
         } else {
             formatted.text
+        };
+        let ai_outcome = crate::ai_formatter::format_transcript(&self.config.format, &tier0_text);
+        let format_ms = t_fmt.elapsed().as_secs_f32() * 1000.0;
+        let text = if ai_outcome.text.trim().is_empty() {
+            tier0_text
+        } else {
+            ai_outcome.text
         };
 
         let safe_vad = if vad_ms.is_finite() { vad_ms.max(0.0) } else { 0.0 };
@@ -333,7 +340,11 @@ impl DesktopSession {
         let _ = self.paths.save_history(&self.history);
         self.phase = SessionPhase::Idle;
 
-        CommittedUtterance { item, format_ms }
+        CommittedUtterance {
+            item,
+            format_ms,
+            format_warning: ai_outcome.warning,
+        }
     }
 
     /// Cleanly returns to `Idle` when ASR fails so the UI never stays stuck in `Recognizing`.
