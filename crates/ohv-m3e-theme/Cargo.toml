@@ -1,0 +1,10 @@
+[package]
+name = "ohv-m3e-theme"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Material 3 Expressive (M3E) design tokens, spring physics motion, and reusable GPUI 0.3 components for OpenHinoVoice v1.0"
+publish = false
+
+[dependencies]
+gpui = "0.3.0"
