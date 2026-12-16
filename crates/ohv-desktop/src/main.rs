@@ -3,8 +3,8 @@
 mod runtime;
 
 use gpui::{
-    div, prelude::*, px, size, App, Application, Bounds, Context, Entity, IntoElement, Render,
-    TitlebarOptions, Window, WindowBounds, WindowOptions,
+    div, prelude::*, px, size, App, Bounds, Context, Entity, IntoElement, Render, TitlebarOptions,
+    Window, WindowBounds, WindowOptions,
 };
 use ohv_m3e_theme::M3ETheme;
 use ohv_ui_app::{DesktopAppShell, DesktopAppState};
@@ -71,7 +71,7 @@ impl Render for OverlayDemoHost {
 fn main() {
     let overlay_demo = std::env::args().any(|arg| arg == "--overlay-demo");
 
-    Application::new().run(move |cx: &mut App| {
+    gpui_platform::application().run(move |cx: &mut App| {
         cx.set_global(M3ETheme::dark());
 
         if overlay_demo {
@@ -92,6 +92,28 @@ fn main() {
             let mut app_state = DesktopAppState::default();
             for ev in rt.drain_events() {
                 apply_event_to_app_state(&mut app_state, &ev);
+            }
+            if app_state.history.is_empty() {
+                app_state.history = vec![
+                    ohv_ui_app::shell::HistoryItem {
+                        timestamp: "12:28:14".to_string(),
+                        text: "OpenHinoVoice v1.0 のネイティブ GPUI と M3E テーマの動作を確認しています。".to_string(),
+                        total_ms: 41.8,
+                        model_id: "haas-ja-v1.0-ternary".to_string(),
+                    },
+                    ohv_ui_app::shell::HistoryItem {
+                        timestamp: "12:25:03".to_string(),
+                        text: "PR #22 のプリロール 250ms と VAD 閾値調整で語頭欠けが解消しました。".to_string(),
+                        total_ms: 36.4,
+                        model_id: "haas-ja-v1.0-ternary".to_string(),
+                    },
+                    ohv_ui_app::shell::HistoryItem {
+                        timestamp: "12:19:47".to_string(),
+                        text: "speech.cpp v0.18.1 と FastConformer 3値量子化バックエンドの切り替えテスト完了。".to_string(),
+                        total_ms: 68.2,
+                        model_id: "speech-cpp-v0.18.1".to_string(),
+                    },
+                ];
             }
 
             let bounds = Bounds::centered(None, size(px(1080.0), px(720.0)), cx);
