@@ -8,19 +8,89 @@ use ohv_win_io::{PcmRingBuffer, StreamingDownsampler16k};
 
 use crate::storage::DEFAULT_MIC_LABEL;
 
+/// Lists clean, human-readable input microphones.
+/// On Linux (PipeWire/PulseAudio), prefers `pactl list sources` (excluding `.monitor` loopbacks)
+/// so users see real microphones instead of raw ALSA plugins (`lavrate`, `speexrate`, `null`, etc.).
 pub fn list_input_devices() -> Vec<String> {
     let mut names = vec![DEFAULT_MIC_LABEL.to_string()];
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(pa_mics) = list_pipewire_microphones() {
+            for mic in pa_mics {
+                if !names.contains(&mic) {
+                    names.push(mic);
+                }
+            }
+            return names;
+        }
+    }
+
     let host = cpal::default_host();
     if let Ok(devices) = host.input_devices() {
         for dev in devices {
             if let Ok(name) = dev.name() {
-                if !name.is_empty() && !names.contains(&name) {
+                if !name.is_empty() && !is_alsa_virtual_noise(&name) && !names.contains(&name) {
                     names.push(name);
                 }
             }
         }
     }
     names
+}
+
+#[cfg(target_os = "linux")]
+fn list_pipewire_microphones() -> Option<Vec<String>> {
+    let out = std::process::Command::new("pactl")
+        .args(["list", "sources"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut result = Vec::new();
+    let mut current_is_monitor = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(name) = trimmed.strip_prefix("Name:") {
+            current_is_monitor = name.trim().ends_with(".monitor");
+        } else if let Some(desc) = trimmed.strip_prefix("Description:") {
+            if !current_is_monitor {
+                let d = desc.trim();
+                if !d.is_empty() && !result.iter().any(|x| x == d) {
+                    result.push(d.to_string());
+                }
+            }
+        }
+    }
+    Some(result)
+}
+
+fn is_alsa_virtual_noise(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "null"
+            | "default"
+            | "lavrate"
+            | "samplerate"
+            | "speexrate"
+            | "speex"
+            | "upmix"
+            | "vdownmix"
+            | "oss"
+            | "jack"
+            | "pipewire"
+            | "pulse"
+    ) || lower.starts_with("sysdefault:")
+        || lower.starts_with("front:")
+        || lower.starts_with("surround")
+        || lower.starts_with("iec958")
+        || lower.starts_with("dmix")
+        || lower.starts_with("dsnoop")
+        || lower.starts_with("hdmi")
+        || lower.starts_with("usbstream")
 }
 
 pub struct LiveMicCapture {

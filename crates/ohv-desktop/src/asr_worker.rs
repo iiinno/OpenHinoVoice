@@ -1,12 +1,13 @@
-//! Real ASR model catalog, Hugging Face streaming downloader, and local inference backend.
+//! Real OpenHinoVoice ASR model catalog (all 8 official speech.cpp models),
+//! Hugging Face streaming downloader, speech.cpp cache detection, and local inference backend.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ohv_haas_ternary::{HaasConfig, HaasTernaryEngine};
 use ohv_speech_ffi::{LoadParams, SpeechLibrary, SpeechModel, TranscribeOptions};
 use ohv_ui_app::ModelCardState;
 
@@ -22,45 +23,86 @@ pub struct CatalogEntry {
     pub recommended: bool,
 }
 
+/// Official OpenHinoVoice speech.cpp Japanese ASR model catalog (matching `src/settings.rs`).
 pub const DESKTOP_MODEL_CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
-        id: "speech-kotoba-whisper-v2.0-q5",
-        name: "Kotoba-Whisper v2.0 (GGML Q5_0)",
-        engine_kind: "speech.cpp / whisper",
-        size_label: "538 MB",
-        description: "日本語特化・高精度。speech.cpp C-API 4.x または whisper-cli で即座にローカル認識。",
-        filename: "ggml-kotoba-whisper-v2.0-q5_0.bin",
-        download_url: "https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0-ggml/resolve/main/ggml-kotoba-whisper-v2.0-q5_0.bin",
+        id: "haas-ja-v1.0:q4_k",
+        name: "Haas v1.0 Q4_K",
+        engine_kind: "speech.cpp",
+        size_label: "0.35 GB",
+        description: "既定モデル。速度と日本語精度のバランスが最も良い標準量子化版。",
+        filename: "Haas-616M-ja-v1.0-Q4_K.gguf",
+        download_url: "https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF/resolve/main/Haas-616M-ja-v1.0-Q4_K.gguf",
         recommended: true,
     },
     CatalogEntry {
-        id: "haas-ja-v1.0-ternary",
-        name: "Haas-ja-v1.0-Ternary (3値量子化)",
-        engine_kind: "Haas Native Rust",
-        size_label: "166 MB",
-        description: "FastConformer 24層 + KDA 3値量子化ネイティブモデル（ゼロコピー mmap 読込対応）。",
-        filename: "haas-ja-v1.0-ternary.safetensors",
-        download_url: "https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ternary/resolve/main/model.safetensors",
-        recommended: true,
-    },
-    CatalogEntry {
-        id: "speech-whisper-large-v3-turbo-q5",
-        name: "Whisper Large v3 Turbo (GGML Q5_0)",
-        engine_kind: "speech.cpp / whisper",
-        size_label: "574 MB",
-        description: "多言語・英日混在に強い高速 Whisper モデル。",
-        filename: "ggml-large-v3-turbo-q5_0.bin",
-        download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+        id: "haas-ja-v1.0:q5_k",
+        name: "Haas v1.0 Q5_K",
+        engine_kind: "speech.cpp",
+        size_label: "0.43 GB",
+        description: "Q4_K より少し高精度なバランス版。",
+        filename: "Haas-616M-ja-v1.0-Q5_K.gguf",
+        download_url: "https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF/resolve/main/Haas-616M-ja-v1.0-Q5_K.gguf",
         recommended: false,
     },
     CatalogEntry {
-        id: "silero-vad-v5",
-        name: "Silero VAD v5 (GGML)",
-        engine_kind: "speech.cpp VAD",
-        size_label: "1.2 MB",
-        description: "クリック音や環境ノイズを除外する超軽量ハイブリッド VAD モデル。",
-        filename: "ggml-silero-v5.1.2.bin",
-        download_url: "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin",
+        id: "haas-ja-v1.0:q6_k",
+        name: "Haas v1.0 Q6_K",
+        engine_kind: "speech.cpp",
+        size_label: "0.51 GB",
+        description: "Q8_0 に近い認識精度を保ちつつ容量を抑えたモデル。",
+        filename: "Haas-616M-ja-v1.0-Q6_K.gguf",
+        download_url: "https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF/resolve/main/Haas-616M-ja-v1.0-Q6_K.gguf",
+        recommended: false,
+    },
+    CatalogEntry {
+        id: "haas-ja-v1.0",
+        name: "Haas v1.0 Q8_0",
+        engine_kind: "speech.cpp",
+        size_label: "0.66 GB",
+        description: "高精度版。メモリに余裕がある環境で正確さを重視したい場合向け。",
+        filename: "Haas-616M-ja-v1.0-Q8_0.gguf",
+        download_url: "https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF/resolve/main/Haas-616M-ja-v1.0-Q8_0.gguf",
+        recommended: false,
+    },
+    CatalogEntry {
+        id: "haas-ja-v1.0-dialogue:q4_k",
+        name: "Haas 対話向け Q4_K",
+        engine_kind: "speech.cpp",
+        size_label: "0.35 GB",
+        description: "自然な話し言葉・対話の聞き取りに強い軽量モデル。",
+        filename: "Haas-616M-ja-dialogue-v1.0-Q4_K.gguf",
+        download_url: "https://huggingface.co/sakasegawa/Haas-ja-v1.0-dialogue-GGUF/resolve/main/Haas-616M-ja-dialogue-v1.0-Q4_K.gguf",
+        recommended: false,
+    },
+    CatalogEntry {
+        id: "haas-ja-v1.0-dialogue",
+        name: "Haas 対話向け Q8_0",
+        engine_kind: "speech.cpp",
+        size_label: "0.66 GB",
+        description: "自然な話し言葉・対話向けの高精度モデル。",
+        filename: "Haas-616M-ja-dialogue-v1.0-Q8_0.gguf",
+        download_url: "https://huggingface.co/sakasegawa/Haas-ja-v1.0-dialogue-GGUF/resolve/main/Haas-616M-ja-dialogue-v1.0-Q8_0.gguf",
+        recommended: false,
+    },
+    CatalogEntry {
+        id: "kanaria-v1.0",
+        name: "Kanaria v1.0",
+        engine_kind: "speech.cpp",
+        size_label: "0.28 GB",
+        description: "軽量・高速。スペックを抑えた PC でも軽快に動作します。",
+        filename: "Kanaria-262M-v1.0-Q8_0.gguf",
+        download_url: "https://huggingface.co/sakasegawa/kanaria-GGUF/resolve/main/Kanaria-262M-v1.0-Q8_0.gguf",
+        recommended: false,
+    },
+    CatalogEntry {
+        id: "reazonspeech-v2",
+        name: "ReazonSpeech v2",
+        engine_kind: "speech.cpp",
+        size_label: "0.63 GB",
+        description: "長めの発話や日本語放送音声に強い FastConformer モデル。",
+        filename: "reazonspeech-nemo-619M-v2-Q8_0.gguf",
+        download_url: "https://huggingface.co/sakasegawa/reazonspeech-nemo-v2-GGUF/resolve/main/reazonspeech-nemo-619M-v2-Q8_0.gguf",
         recommended: false,
     },
 ];
@@ -73,15 +115,102 @@ pub fn model_file_path(models_dir: &Path, entry: &CatalogEntry) -> PathBuf {
     models_dir.join(entry.filename)
 }
 
+fn find_speech_cli() -> Option<PathBuf> {
+    if let Some(home) = dirs::home_dir() {
+        let local_bin = home.join(".local/bin/speech");
+        if local_bin.is_file() {
+            return Some(local_bin);
+        }
+    }
+    for candidate in ["speech", "speech.exe", "speech-cli"] {
+        if Command::new(candidate)
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+        {
+            return Some(PathBuf::from(candidate));
+        }
+    }
+    None
+}
+
+/// Queries `speech models --json` (if installed) and returns a map of
+/// `model_id -> local_gguf_path` for models already fetched in speech.cpp's cache.
+fn query_speech_cache_paths() -> HashMap<String, PathBuf> {
+    let mut map = HashMap::new();
+    let Some(speech_bin) = find_speech_cli() else {
+        return map;
+    };
+    let Ok(output) = Command::new(speech_bin)
+        .args(["models", "--json"])
+        .output()
+    else {
+        return map;
+    };
+    if !output.status.success() {
+        return map;
+    }
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
+        return map;
+    };
+    let Some(models) = json.get("models").and_then(|v| v.as_array()) else {
+        return map;
+    };
+    for m in models {
+        let Some(name) = m.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let default_type = m.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let Some(files) = m.get("files").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for f in files {
+            if f.get("fetched").and_then(|v| v.as_bool()) != Some(true) {
+                continue;
+            }
+            let Some(ftype) = f.get("type").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Some(path_str) = f.get("path").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let p = PathBuf::from(path_str);
+            if !p.is_file() {
+                continue;
+            }
+            map.insert(format!("{name}:{ftype}"), p.clone());
+            if ftype == default_type {
+                map.insert(name.to_string(), p);
+            }
+        }
+    }
+    map
+}
+
+pub fn resolve_installed_model_path(models_dir: &Path, entry: &CatalogEntry) -> Option<PathBuf> {
+    let local = model_file_path(models_dir, entry);
+    if local
+        .metadata()
+        .map(|m| m.is_file() && m.len() > 1024 * 1024)
+        .unwrap_or(false)
+    {
+        return Some(local);
+    }
+    let cache = query_speech_cache_paths();
+    cache.get(entry.id).cloned()
+}
+
 pub fn scan_model_cards(models_dir: &Path) -> Vec<ModelCardState> {
+    let cache = query_speech_cache_paths();
     DESKTOP_MODEL_CATALOG
         .iter()
         .map(|entry| {
-            let path = model_file_path(models_dir, entry);
-            let installed = path
+            let local_ok = model_file_path(models_dir, entry)
                 .metadata()
-                .map(|m| m.is_file() && m.len() > 1024)
+                .map(|m| m.is_file() && m.len() > 1024 * 1024)
                 .unwrap_or(false);
+            let installed = local_ok || cache.contains_key(entry.id);
             ModelCardState {
                 id: entry.id.to_string(),
                 name: entry.name.to_string(),
@@ -105,7 +234,14 @@ pub fn download_model(
     let final_path = model_file_path(models_dir, entry);
     let part_path = final_path.with_extension("part");
 
-    let resp = ureq::get(entry.download_url)
+    let agent = ureq::AgentBuilder::new()
+        .redirects(10)
+        .timeout_connect(Duration::from_secs(30))
+        .timeout_read(Duration::from_secs(120))
+        .build();
+
+    let resp = agent
+        .get(entry.download_url)
         .set("User-Agent", "OpenHinoVoice/1.0")
         .call()
         .map_err(|e| format!("ダウンロード接続に失敗 ({}): {e}", entry.name))?;
@@ -116,21 +252,28 @@ pub fn download_model(
         .unwrap_or(0);
 
     let mut reader = resp.into_reader();
-    let mut file = File::create(&part_path).map_err(|e| format!("一時ファイル作成に失敗: {e}"))?;
+    let mut file =
+        File::create(&part_path).map_err(|e| format!("一時ファイル作成に失敗: {e}"))?;
     let mut buf = [0u8; 64 * 1024];
     let mut downloaded: u64 = 0;
     let mut last_pct: u8 = 0;
     on_progress(0);
 
     loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| format!("ダウンロード受信エラー: {e}"))?;
+        let n = match reader.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = fs::remove_file(&part_path);
+                return Err(format!("ダウンロード受信エラー: {e}"));
+            }
+        };
         if n == 0 {
             break;
         }
-        file.write_all(&buf[..n])
-            .map_err(|e| format!("書き込みエラー: {e}"))?;
+        if let Err(e) = file.write_all(&buf[..n]) {
+            let _ = fs::remove_file(&part_path);
+            return Err(format!("書き込みエラー: {e}"));
+        }
         downloaded += n as u64;
         if total_bytes > 0 {
             let pct = ((downloaded.saturating_mul(100)) / total_bytes).min(100) as u8;
@@ -142,6 +285,14 @@ pub fn download_model(
     }
     file.flush().map_err(|e| e.to_string())?;
     drop(file);
+
+    if downloaded < 1024 * 1024 {
+        let _ = fs::remove_file(&part_path);
+        return Err(format!(
+            "ダウンロードしたファイルが小さすぎます（{} bytes）。URL またはネットワークを確認してください。",
+            downloaded
+        ));
+    }
 
     fs::rename(&part_path, &final_path)
         .map_err(|e| format!("モデルファイル配置に失敗: {e}"))?;
@@ -158,7 +309,6 @@ pub struct AsrEngineManager {
     speech_lib: Option<SpeechLibrary>,
     loaded_speech_id: Option<String>,
     loaded_speech_model: Option<SpeechModel>,
-    loaded_haas: Option<HaasTernaryEngine>,
 }
 
 impl AsrEngineManager {
@@ -168,7 +318,6 @@ impl AsrEngineManager {
             speech_lib,
             loaded_speech_id: None,
             loaded_speech_model: None,
-            loaded_haas: None,
         }
     }
 
@@ -184,37 +333,14 @@ impl AsrEngineManager {
 
         let entry = find_catalog_entry(model_id)
             .ok_or_else(|| format!("不明なモデル ID: {model_id}"))?;
-        let path = model_file_path(models_dir, entry);
-        if !path.exists() {
+        let Some(path) = resolve_installed_model_path(models_dir, entry) else {
             return Err(format!(
-                "モデル「{}」が未ダウンロードです。「モデル」タブからダウンロードしてください。",
+                "モデル「{}」がまだダウンロードされていません。「音声認識」からダウンロードしてください。",
                 entry.name
             ));
-        }
+        };
 
-        if model_id == "haas-ja-v1.0-ternary" {
-            if self.loaded_haas.is_none() {
-                let engine = HaasTernaryEngine::load(&path, HaasConfig::default())
-                    .map_err(|e| format!("Haas モデル読込失敗: {e}"))?;
-                self.loaded_haas = Some(engine);
-            }
-            let engine = self.loaded_haas.as_mut().unwrap();
-            let res = engine
-                .transcribe(pcm_16k)
-                .map_err(|e| format!("Haas 推論失敗: {e}"))?;
-            if res.text.trim().is_empty() {
-                return Err(format!(
-                    "Haas-ja-v1.0-Ternary の mmap 読込とメル特徴量抽出 ({:.1}ms) まで完了しました。3値 GEMV 推論カーネルは次フェーズ実装中のため、今すぐ日本語認識する場合は Kotoba-Whisper v2.0 を選択してください。",
-                    res.frontend_ms
-                ));
-            }
-            return Ok(AsrTranscription {
-                raw_text: res.text,
-                asr_ms: res.total_ms,
-            });
-        }
-
-        // 1. Try direct in-process speech.cpp C-API 4.x (`libspeech.so.4` / `speech.dll`)
+        // 1. Direct in-process speech.cpp C-API 4.x (`libspeech.so.4` / `speech.dll`)
         if let Some(ref lib) = self.speech_lib {
             if self.loaded_speech_id.as_deref() != Some(model_id) {
                 let model = lib
@@ -237,7 +363,7 @@ impl AsrEngineManager {
             }
         }
 
-        // 2. Fallback: local `whisper-cli` / `speech-cli` binary if installed on PATH
+        // 2. Fallback: installed `speech` CLI
         transcribe_via_cli(&path, pcm_16k)
     }
 }
@@ -251,50 +377,34 @@ fn transcribe_via_cli(model_path: &Path, pcm_16k: &[f32]) -> Result<AsrTranscrip
     write_wav_16k_mono(&wav_path, pcm_16k)?;
 
     let t0 = Instant::now();
-    let cli_candidates: &[(&str, Vec<String>)] = &[
-        (
-            "whisper-cli",
-            vec![
-                "-m".into(),
-                model_path.to_string_lossy().into_owned(),
-                "-f".into(),
-                wav_path.to_string_lossy().into_owned(),
-                "-l".into(),
-                "ja".into(),
-                "-nt".into(),
-            ],
-        ),
-        (
-            "speech-cli",
-            vec![
-                "--model".into(),
-                model_path.to_string_lossy().into_owned(),
-                "--file".into(),
-                wav_path.to_string_lossy().into_owned(),
-                "--language".into(),
-                "ja".into(),
-            ],
-        ),
-    ];
-
-    for (bin, args) in cli_candidates {
-        if let Ok(output) = Command::new(bin).args(args).output() {
-            let _ = fs::remove_file(&wav_path);
-            if output.status.success() {
+    if let Some(speech_bin) = find_speech_cli() {
+        let out = Command::new(speech_bin)
+            .args([
+                "transcribe",
+                "--model",
+                &model_path.to_string_lossy(),
+                &wav_path.to_string_lossy(),
+            ])
+            .output();
+        let _ = fs::remove_file(&wav_path);
+        match out {
+            Ok(output) if output.status.success() => {
                 let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
                 return Ok(AsrTranscription {
                     raw_text: text,
                     asr_ms: t0.elapsed().as_secs_f32() * 1000.0,
                 });
-            } else {
-                let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                return Err(format!("{bin} 実行エラー: {err}"));
             }
+            Ok(output) => {
+                let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                return Err(format!("speech 実行エラー: {err}"));
+            }
+            Err(e) => return Err(format!("speech 起動エラー: {e}")),
         }
     }
 
     let _ = fs::remove_file(&wav_path);
-    Err("speech.cpp 共有ライブラリ（libspeech.so.4 / speech.dll）または whisper-cli が見つかりません。モデルファイルは配置済みです。".to_string())
+    Err("speech.cpp エンジンが見つかりません（libspeech または speech コマンドが必要です）。".to_string())
 }
 
 fn write_wav_16k_mono(path: &Path, pcm: &[f32]) -> Result<(), String> {
@@ -310,15 +420,15 @@ fn write_wav_16k_mono(path: &Path, pcm: &[f32]) -> Result<(), String> {
     f.write_all(b"WAVEfmt ").map_err(|e| e.to_string())?;
     f.write_all(&16u32.to_le_bytes())
         .map_err(|e| e.to_string())?;
-    f.write_all(&1u16.to_le_bytes()).map_err(|e| e.to_string())?; // PCM
-    f.write_all(&1u16.to_le_bytes()).map_err(|e| e.to_string())?; // Mono
+    f.write_all(&1u16.to_le_bytes()).map_err(|e| e.to_string())?;
+    f.write_all(&1u16.to_le_bytes()).map_err(|e| e.to_string())?;
     f.write_all(&sample_rate.to_le_bytes())
         .map_err(|e| e.to_string())?;
     f.write_all(&byte_rate.to_le_bytes())
         .map_err(|e| e.to_string())?;
-    f.write_all(&2u16.to_le_bytes()).map_err(|e| e.to_string())?; // BlockAlign
+    f.write_all(&2u16.to_le_bytes()).map_err(|e| e.to_string())?;
     f.write_all(&16u16.to_le_bytes())
-        .map_err(|e| e.to_string())?; // BitsPerSample
+        .map_err(|e| e.to_string())?;
     f.write_all(b"data").map_err(|e| e.to_string())?;
     f.write_all(&data_bytes.to_le_bytes())
         .map_err(|e| e.to_string())?;

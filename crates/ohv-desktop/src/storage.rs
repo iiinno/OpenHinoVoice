@@ -93,7 +93,7 @@ impl Default for AppConfig {
         let display = DisplaySettingsState::default();
         let fmt = FormatSettingsState::default();
         Self {
-            active_model_id: "speech-kotoba-whisper-v2.0-q5".to_string(),
+            active_model_id: "haas-ja-v1.0:q4_k".to_string(),
             microphone: None,
             hotkey: input.hotkey,
             max_recording_minutes: input.max_recording_minutes,
