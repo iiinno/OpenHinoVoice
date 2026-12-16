@@ -174,6 +174,22 @@ pub struct ModelCardState {
     pub recommended: bool,
 }
 
+/// A model entry discovered automatically from the provider's `/models` endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AvailableModel {
+    pub id: String,
+    pub label: String,
+}
+
+/// Live authentication status for "Sign in with ChatGPT".
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChatGptAuthState {
+    pub signed_in: bool,
+    pub signing_in: bool,
+    pub email: String,
+    pub plan_usage: bool,
+}
+
 /// Commands emitted from the production GPUI shell to the live desktop backend.
 #[derive(Debug, Clone)]
 pub enum DesktopCommand {
@@ -189,7 +205,10 @@ pub enum DesktopCommand {
     UpdateInput(InputSettingsState),
     UpdateDisplay(DisplaySettingsState),
     UpdateFormat(FormatSettingsState),
+    FetchFormatModels(FormatSettingsState),
     TestFormatConnection(FormatSettingsState),
+    ChatGptSignIn,
+    ChatGptSignOut,
     CopyText(String),
     ClearHistory,
 }
@@ -220,6 +239,10 @@ pub struct DesktopAppState {
     pub input: InputSettingsState,
     pub display: DisplaySettingsState,
     pub format: FormatSettingsState,
+    pub format_models: Vec<AvailableModel>,
+    pub format_models_loading: bool,
+    pub format_models_error: Option<String>,
+    pub chatgpt_auth: ChatGptAuthState,
     pub vad: VadSettingsState,
     pub models: Vec<ModelCardState>,
     pub history: Vec<HistoryItem>,
@@ -252,6 +275,10 @@ impl Default for DesktopAppState {
             input: InputSettingsState::default(),
             display: DisplaySettingsState::default(),
             format: FormatSettingsState::default(),
+            format_models: Vec::new(),
+            format_models_loading: false,
+            format_models_error: None,
+            chatgpt_auth: ChatGptAuthState::default(),
             vad: VadSettingsState::default(),
             models: Vec::new(),
             history: Vec::new(),
@@ -298,6 +325,36 @@ impl DesktopAppShell {
         }
     }
 
+    pub fn request_format_models(&mut self, cx: &mut Context<Self>) {
+        if self.state.format.provider == "local-tier0" {
+            self.state.format_models.clear();
+            self.state.format_models_loading = false;
+            self.state.format_models_error = None;
+            cx.notify();
+            return;
+        }
+        if self.state.format.provider == "chatgpt" && !self.state.chatgpt_auth.signed_in {
+            self.state.format_models.clear();
+            self.state.format_models_loading = false;
+            self.state.format_models_error = None;
+            cx.notify();
+            return;
+        }
+        if self.state.format.provider == "openai-compat"
+            && self.state.format.base_url.trim().is_empty()
+        {
+            self.state.format_models.clear();
+            self.state.format_models_loading = false;
+            self.state.format_models_error = None;
+            cx.notify();
+            return;
+        }
+        self.state.format_models_loading = true;
+        self.state.format_models_error = None;
+        self.dispatch_desktop(DesktopCommand::FetchFormatModels(self.state.format.clone()));
+        cx.notify();
+    }
+
     pub fn paste_into_format_field(&mut self, field: FormatTextField, cx: &mut Context<Self>) {
         if let Some(item) = cx.read_from_clipboard() {
             if let Some(text) = item.text() {
@@ -305,7 +362,11 @@ impl DesktopAppShell {
                 if !cleaned.is_empty() {
                     *self.format_field_mut(field) = cleaned;
                     self.dispatch_desktop(DesktopCommand::UpdateFormat(self.state.format.clone()));
-                    cx.notify();
+                    if matches!(field, FormatTextField::BaseUrl | FormatTextField::ApiKey) {
+                        self.request_format_models(cx);
+                    } else {
+                        cx.notify();
+                    }
                 }
             }
         }
@@ -330,7 +391,11 @@ impl DesktopAppShell {
         if key == "escape" || key == "enter" {
             self.active_format_field = None;
             self.dispatch_desktop(DesktopCommand::UpdateFormat(self.state.format.clone()));
-            cx.notify();
+            if matches!(field, FormatTextField::BaseUrl | FormatTextField::ApiKey) {
+                self.request_format_models(cx);
+            } else {
+                cx.notify();
+            }
             return;
         }
 
@@ -375,6 +440,12 @@ impl DesktopAppShell {
         let direction = if next_idx >= cur_idx { 1.0 } else { -1.0 };
 
         self.state.route = next_route;
+        if next_route == AppRoute::AiEdit
+            && self.state.format_models.is_empty()
+            && !self.state.format_models_loading
+        {
+            self.request_format_models(cx);
+        }
         // M3E Shared-Axis Y spring entry: subtle 18px slide + crisp fade-in
         self.route_slide_spring.value = direction * 18.0;
         self.route_slide_spring.velocity = 0.0;

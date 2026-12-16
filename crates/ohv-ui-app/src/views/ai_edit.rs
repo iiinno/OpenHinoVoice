@@ -3,7 +3,9 @@ use ohv_m3e_theme::{
     M3Button, M3ButtonVariant, M3Card, M3CardVariant, M3Chip, M3ETheme, M3Switch,
 };
 
-use crate::shell::{DesktopAppShell, DesktopCommand, FormatTextField};
+use crate::shell::{AvailableModel, DesktopAppShell, DesktopCommand, FormatTextField};
+
+const MAX_VISIBLE_MODEL_CHIPS: usize = 20;
 
 fn ai_toggle_row(
     title: &'static str,
@@ -97,12 +99,6 @@ fn editable_field_row(
         c.on_surface
     };
 
-    let border_color = if is_active {
-        c.primary
-    } else {
-        c.outline_variant
-    };
-
     let mut actions = div().flex().items_center().gap(px(6.0));
 
     if secret {
@@ -135,9 +131,37 @@ fn editable_field_row(
                     this.dispatch_desktop(DesktopCommand::UpdateFormat(
                         this.state.format.clone(),
                     ));
-                    cx.notify();
+                    if matches!(field, FormatTextField::BaseUrl | FormatTextField::ApiKey) {
+                        this.request_format_models(cx);
+                    } else {
+                        cx.notify();
+                    }
                 })),
         );
+
+    let input_box = div()
+        .id(SharedString::from(format!("{id_prefix}-input")))
+        .flex_1()
+        .px(px(12.0))
+        .py(px(10.0))
+        .rounded(px(10.0))
+        .bg(c.surface_container_highest)
+        .border_color(if is_active { c.primary } else { c.outline_variant })
+        .cursor_pointer()
+        .text_size(theme.typography.body_medium.font_size)
+        .text_color(text_color)
+        .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
+            this.active_format_field = Some(field);
+            window.focus(&this.focus_handle, cx);
+            cx.notify();
+        }))
+        .child(display_text);
+
+    let input_box = if is_active {
+        input_box.border_2()
+    } else {
+        input_box.border_1()
+    };
 
     div()
         .flex()
@@ -171,28 +195,133 @@ fn editable_field_row(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("{id_prefix}-input")))
-                        .flex_1()
-                        .px(px(12.0))
-                        .py(px(9.0))
-                        .rounded(px(10.0))
-                        .bg(c.surface_container_highest)
-                        .border_1()
-                        .border_color(border_color)
-                        .cursor_pointer()
-                        .text_size(theme.typography.body_medium.font_size)
-                        .text_color(text_color)
-                        .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
-                            this.active_format_field = Some(field);
-                            window.focus(&this.focus_handle, cx);
-                            cx.notify();
-                        }))
-                        .child(display_text),
-                )
+                .child(input_box)
                 .child(actions),
         )
+}
+
+fn render_model_picker(
+    models: &[AvailableModel],
+    loading: bool,
+    error: Option<&str>,
+    selected_model: &str,
+    theme: &M3ETheme,
+    cx: &mut Context<DesktopAppShell>,
+) -> impl IntoElement {
+    let c = theme.colors;
+    let query = selected_model.trim().to_lowercase();
+    let exact_match = models.iter().any(|m| m.id == selected_model.trim());
+
+    let filtered: Vec<&AvailableModel> = if query.is_empty() || exact_match {
+        models.iter().collect()
+    } else {
+        let matched: Vec<&AvailableModel> = models
+            .iter()
+            .filter(|m| {
+                m.id.to_lowercase().contains(&query) || m.label.to_lowercase().contains(&query)
+            })
+            .collect();
+        if matched.is_empty() {
+            models.iter().collect()
+        } else {
+            matched
+        }
+    };
+
+    let status_text = if loading {
+        "エンドポイントからモデル候補を取得中...".to_string()
+    } else if let Some(err) = error {
+        err.to_string()
+    } else if models.is_empty() {
+        "接続先を設定すると /models から利用可能なモデル候補を自動取得します".to_string()
+    } else if filtered.len() < models.len() {
+        format!(
+            "一致した候補: {} / {} 件（クリックして選択）",
+            filtered.len(),
+            models.len()
+        )
+    } else {
+        format!("利用可能なモデル候補: {} 件（クリックして選択）", models.len())
+    };
+
+    let status_color = if error.is_some() {
+        c.error
+    } else {
+        c.on_surface_variant
+    };
+
+    let mut container = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .p(px(12.0))
+        .rounded(px(12.0))
+        .bg(c.surface_container_low)
+        .border_1()
+        .border_color(c.outline_variant)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(theme.typography.label_medium.font_size)
+                        .text_color(status_color)
+                        .child(status_text),
+                )
+                .child(
+                    M3Button::new("fmt-refresh-models", if loading { "取得中..." } else { "候補を再取得" })
+                        .variant(M3ButtonVariant::Tonal)
+                        .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                            this.active_format_field = None;
+                            this.request_format_models(cx);
+                        })),
+                ),
+        );
+
+    if !filtered.is_empty() {
+        let overflow = filtered.len().saturating_sub(MAX_VISIBLE_MODEL_CHIPS);
+        let chips = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.0))
+            .children(
+                filtered
+                    .into_iter()
+                    .take(MAX_VISIBLE_MODEL_CHIPS)
+                    .enumerate()
+                    .map(|(idx, model)| {
+                        let is_selected = selected_model.trim() == model.id;
+                        let id_owned = model.id.clone();
+                        M3Chip::new(model.label.clone(), is_selected)
+                            .id(SharedString::from(format!("fmt-model-opt-{idx}")))
+                            .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                                this.state.format.model = id_owned.clone();
+                                this.active_format_field = None;
+                                this.dispatch_desktop(DesktopCommand::UpdateFormat(
+                                    this.state.format.clone(),
+                                ));
+                                cx.notify();
+                            }))
+                    }),
+            );
+        container = container.child(chips);
+
+        if overflow > 0 {
+            container = container.child(
+                div()
+                    .text_size(theme.typography.label_medium.font_size)
+                    .text_color(c.on_surface_variant)
+                    .child(format!(
+                        "他 {overflow} 件あります。上のモデル名欄にキーワードを入力すると絞り込めます。"
+                    )),
+            );
+        }
+    }
+
+    container
 }
 
 pub fn render_ai_edit(
@@ -205,6 +334,7 @@ pub fn render_ai_edit(
     let active_field = shell.active_format_field;
     let show_api_key = shell.show_api_key;
     let is_chatgpt = f.provider == "chatgpt";
+    let auth = &shell.state.chatgpt_auth;
 
     let fast_view = cx.entity();
     let save_hist_view = cx.entity();
@@ -217,8 +347,8 @@ pub fn render_ai_edit(
         .gap(px(8.0))
         .children(
             [
-                ("local-tier0", "内蔵高速整形のみ（オフライン）"),
-                ("openai-compat", "OpenAI 互換 API"),
+                ("local-tier0", "内蔵ルール整形のみ（LLM なし）"),
+                ("openai-compat", "OpenAI 互換 API（クラウド / ローカル LLM）"),
                 ("anthropic", "Anthropic 互換 API"),
                 ("chatgpt", "ChatGPT でログイン"),
             ]
@@ -233,7 +363,7 @@ pub fn render_ai_edit(
                         this.dispatch_desktop(DesktopCommand::UpdateFormat(
                             this.state.format.clone(),
                         ));
-                        cx.notify();
+                        this.request_format_models(cx);
                     }))
             }),
         );
@@ -243,7 +373,7 @@ pub fn render_ai_edit(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(px(4.0))
                 .child(
                     div()
                         .text_size(theme.typography.title_medium.font_size)
@@ -253,7 +383,7 @@ pub fn render_ai_edit(
                     div()
                         .text_size(theme.typography.label_medium.font_size)
                         .text_color(c.on_surface_variant)
-                        .child("句読点・言い淀み・表記ゆれを整える接続先を選びます。OpenAI 互換 API で任意のサービスやローカル LLM サーバーに接続できます。"),
+                        .child("文字起こし後の文章整形エンジンを選びます。ローカル LLM サーバーも外部 API も「OpenAI 互換 API」から共通で接続できます。"),
                 ),
         )
         .child(provider_chips);
@@ -262,13 +392,32 @@ pub fn render_ai_edit(
         "local-tier0" => {
             format_card = format_card.child(
                 div()
-                    .px(px(12.0))
-                    .py(px(10.0))
-                    .rounded(px(10.0))
-                    .bg(c.surface_container_high)
-                    .text_size(theme.typography.label_medium.font_size)
-                    .text_color(c.on_surface_variant)
-                    .child("外部 API を使用せず、内蔵の高速ルールベース整形のみで動作します（完全オフライン・API キー不要）。"),
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .p(px(14.0))
+                    .rounded(px(12.0))
+                    .bg(c.surface_container_low)
+                    .border_1()
+                    .border_color(c.outline_variant)
+                    .child(
+                        div()
+                            .text_size(theme.typography.body_medium.font_size)
+                            .text_color(c.on_surface)
+                            .child("内蔵ルール整形（LLM を使わない超高速処理）"),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.typography.label_medium.font_size)
+                            .text_color(c.on_surface_variant)
+                            .child("句読点補完・フィラー除去・辞書置換をルールベースのみで実行します（約 0.1ms・完全オフライン・モデル不要）。"),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.typography.label_medium.font_size)
+                            .text_color(c.on_surface_variant)
+                            .child("※ ローカル LLM サーバーを使って AI 整形したい場合は、上の「OpenAI 互換 API（クラウド / ローカル LLM）」を選び、ローカルの Base URL を入力してください。"),
+                    ),
             );
         }
         "openai-compat" => {
@@ -276,7 +425,7 @@ pub fn render_ai_edit(
                 .child(editable_field_row(
                     "fmt-base-url",
                     "Base URL（OpenAI 互換エンドポイント）",
-                    "例: https://api.example.com/v1",
+                    "例: https://api.example.com/v1 または http://127.0.0.1:8080/v1",
                     FormatTextField::BaseUrl,
                     &f.base_url,
                     false,
@@ -286,9 +435,21 @@ pub fn render_ai_edit(
                     cx,
                 ))
                 .child(editable_field_row(
+                    "fmt-api-key",
+                    "API キー（ローカル LLM サーバー等で不要な場合は空欄）",
+                    "API キーを入力（不要な場合は空欄）",
+                    FormatTextField::ApiKey,
+                    &f.api_key,
+                    true,
+                    show_api_key,
+                    active_field == Some(FormatTextField::ApiKey),
+                    &theme,
+                    cx,
+                ))
+                .child(editable_field_row(
                     "fmt-model",
-                    "モデル名",
-                    "使用するモデル名を入力",
+                    "モデル名（下の自動取得候補から選択、または直接入力して絞り込み）",
+                    "モデル名を入力または下の候補から選択",
                     FormatTextField::Model,
                     &f.model,
                     false,
@@ -297,15 +458,11 @@ pub fn render_ai_edit(
                     &theme,
                     cx,
                 ))
-                .child(editable_field_row(
-                    "fmt-api-key",
-                    "API キー（不要なローカルサーバーの場合は空欄）",
-                    "API キーを入力（空欄可）",
-                    FormatTextField::ApiKey,
-                    &f.api_key,
-                    true,
-                    show_api_key,
-                    active_field == Some(FormatTextField::ApiKey),
+                .child(render_model_picker(
+                    &shell.state.format_models,
+                    shell.state.format_models_loading,
+                    shell.state.format_models_error.as_deref(),
+                    &f.model,
                     &theme,
                     cx,
                 ))
@@ -320,7 +477,7 @@ pub fn render_ai_edit(
                             div()
                                 .text_size(theme.typography.label_medium.font_size)
                                 .text_color(c.on_surface_variant)
-                                .child("設定は入力と同時に config.toml へ自動保存されます"),
+                                .child("Base URL 確定時に /models から候補を自動取得します（設定は自動保存）"),
                         )
                         .child(
                             M3Button::new("fmt-test-conn", "接続テスト")
@@ -339,8 +496,8 @@ pub fn render_ai_edit(
             format_card = format_card
                 .child(editable_field_row(
                     "fmt-anth-url",
-                    "Base URL",
-                    "https://api.anthropic.com/v1",
+                    "Base URL（空欄時は既定の Anthropic API）",
+                    "例: https://api.anthropic.com/v1",
                     FormatTextField::BaseUrl,
                     &f.base_url,
                     false,
@@ -350,9 +507,21 @@ pub fn render_ai_edit(
                     cx,
                 ))
                 .child(editable_field_row(
+                    "fmt-anth-key",
+                    "API キー",
+                    "API キーを入力",
+                    FormatTextField::ApiKey,
+                    &f.api_key,
+                    true,
+                    show_api_key,
+                    active_field == Some(FormatTextField::ApiKey),
+                    &theme,
+                    cx,
+                ))
+                .child(editable_field_row(
                     "fmt-anth-model",
-                    "モデル名",
-                    "例: claude-3-5-haiku-latest / claude-sonnet-4-20250514",
+                    "モデル名（下の自動取得候補から選択、または直接入力）",
+                    "モデル名を入力または下の候補から選択",
                     FormatTextField::Model,
                     &f.model,
                     false,
@@ -361,15 +530,11 @@ pub fn render_ai_edit(
                     &theme,
                     cx,
                 ))
-                .child(editable_field_row(
-                    "fmt-anth-key",
-                    "Anthropic API キー",
-                    "sk-ant-...",
-                    FormatTextField::ApiKey,
-                    &f.api_key,
-                    true,
-                    show_api_key,
-                    active_field == Some(FormatTextField::ApiKey),
+                .child(render_model_picker(
+                    &shell.state.format_models,
+                    shell.state.format_models_loading,
+                    shell.state.format_models_error.as_deref(),
+                    &f.model,
                     &theme,
                     cx,
                 ))
@@ -393,37 +558,153 @@ pub fn render_ai_edit(
                 );
         }
         "chatgpt" => {
-            format_card = format_card
+            let status_badge = if auth.signing_in {
+                ("ブラウザでログイン待機中...", c.secondary_container, c.on_secondary_container)
+            } else if auth.signed_in {
+                ("ログイン済み", c.primary_container, c.on_primary_container)
+            } else {
+                ("未ログイン", c.surface_container_highest, c.on_surface_variant)
+            };
+
+            let account_detail = if auth.signing_in {
+                "開いたブラウザで ChatGPT アカウントの認可を完了してください（完了すると自動で切り替わります）".to_string()
+            } else if auth.signed_in {
+                let email = if auth.email.is_empty() {
+                    "ChatGPT アカウント".to_string()
+                } else {
+                    auth.email.clone()
+                };
+                if auth.plan_usage {
+                    format!("{email} でログイン中です（ChatGPT プラン利用有効）")
+                } else {
+                    format!("{email} でログイン中です（プラン利用権限が未付与の場合は再ログインしてください）")
+                }
+            } else {
+                "下のボタンを押すと既定のブラウザが開き、ChatGPT アカウントでログインできます（API キー不要）。".to_string()
+            };
+
+            let mut auth_actions = div().flex().items_center().gap(px(8.0));
+            if auth.signed_in {
+                auth_actions = auth_actions
+                    .child(
+                        M3Button::new("fmt-chatgpt-test", "接続テスト")
+                            .variant(M3ButtonVariant::Filled)
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                                this.active_format_field = None;
+                                this.dispatch_desktop(DesktopCommand::TestFormatConnection(
+                                    this.state.format.clone(),
+                                ));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        M3Button::new("fmt-chatgpt-logout", "ログアウト")
+                            .variant(M3ButtonVariant::Tonal)
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                                this.dispatch_desktop(DesktopCommand::ChatGptSignOut);
+                                cx.notify();
+                            })),
+                    );
+            } else {
+                auth_actions = auth_actions.child(
+                    M3Button::new(
+                        "fmt-chatgpt-login",
+                        if auth.signing_in {
+                            "ブラウザで認証中..."
+                        } else {
+                            "ブラウザで ChatGPT にログイン"
+                        },
+                    )
+                    .variant(M3ButtonVariant::Filled)
+                    .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                        if !this.state.chatgpt_auth.signing_in {
+                            this.state.chatgpt_auth.signing_in = true;
+                            this.dispatch_desktop(DesktopCommand::ChatGptSignIn);
+                            cx.notify();
+                        }
+                    })),
+                );
+            }
+
+            let account_panel = div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .p(px(14.0))
+                .rounded(px(12.0))
+                .bg(c.surface_container_low)
+                .border_1()
+                .border_color(c.outline_variant)
                 .child(
                     div()
-                        .px(px(12.0))
-                        .py(px(10.0))
-                        .rounded(px(10.0))
-                        .bg(c.surface_container_high)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(theme.typography.body_medium.font_size)
+                                        .text_color(c.on_surface)
+                                        .child("ChatGPT アカウント連携"),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(10.0))
+                                        .py(px(3.0))
+                                        .rounded(px(999.0))
+                                        .bg(status_badge.1)
+                                        .text_color(status_badge.2)
+                                        .text_size(theme.typography.label_medium.font_size)
+                                        .child(status_badge.0),
+                                ),
+                        )
+                        .child(auth_actions),
+                )
+                .child(
+                    div()
                         .text_size(theme.typography.label_medium.font_size)
                         .text_color(c.on_surface_variant)
-                        .child("ChatGPT アカウントでログインして整形するモードです。下の「Fast モード（ChatGPT ログイン限定）」を利用できます。"),
-                )
-                .child(editable_field_row(
-                    "fmt-chatgpt-model",
-                    "使用モデル",
-                    "例: gpt-5.4-mini",
-                    FormatTextField::Model,
-                    &f.model,
-                    false,
-                    true,
-                    active_field == Some(FormatTextField::Model),
-                    &theme,
-                    cx,
-                ));
+                        .child(account_detail),
+                );
+
+            format_card = format_card.child(account_panel);
+
+            if auth.signed_in {
+                format_card = format_card
+                    .child(editable_field_row(
+                        "fmt-chatgpt-model",
+                        "使用モデル（下の自動取得候補から選択、または直接入力）",
+                        "モデル名を選択",
+                        FormatTextField::Model,
+                        &f.model,
+                        false,
+                        true,
+                        active_field == Some(FormatTextField::Model),
+                        &theme,
+                        cx,
+                    ))
+                    .child(render_model_picker(
+                        &shell.state.format_models,
+                        shell.state.format_models_loading,
+                        shell.state.format_models_error.as_deref(),
+                        &f.model,
+                        &theme,
+                        cx,
+                    ));
+            }
         }
         _ => {}
     }
 
     let fast_desc = if is_chatgpt {
-        "【ChatGPT ログイン限定】応答が速くなる代わりに、ChatGPT プランの利用枠の消費が増えます。"
+        "【ChatGPT ログイン限定】応答を高速化する代わりに、ChatGPT プランの利用枠の消費が増えます。"
     } else {
-        "【ChatGPT ログイン限定】この設定は「ChatGPT でログイン」選択時のみ有効です（現在のプロバイダーでは適用されません）。"
+        "【ChatGPT ログイン限定】この設定は「ChatGPT でログイン」選択時のみ有効です（現在の接続先では適用されません）。"
     };
 
     format_card = format_card.child(ai_toggle_row(
