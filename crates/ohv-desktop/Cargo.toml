@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 gpui = "0.3.0"
+gpui_platform = "0.3.0"
 ohv-core = { path = "../ohv-core" }
 ohv-format-fast = { path = "../ohv-format-fast" }
 ohv-m3e-theme = { path = "../ohv-m3e-theme" }

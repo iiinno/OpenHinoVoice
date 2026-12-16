@@ -5,7 +5,9 @@
 //! 4. Injects real Japanese text via `FastInjector::default().inject(...)` and verifies `GetWindowTextW`.
 //! 5. Verifies the Windows clipboard sentinel was NOT corrupted.
 
-use crate::{ProbeResult, ProbeStatus};
+#[cfg(not(target_os = "windows"))]
+use crate::ProbeStatus;
+use crate::ProbeResult;
 
 #[cfg(not(target_os = "windows"))]
 pub fn run_win_target_probes() -> Vec<ProbeResult> {
@@ -30,14 +32,14 @@ mod imp {
     use ohv_ui_overlay::win_layer::{apply_windows_overlay_style, OverlayWindowStyle};
     use ohv_win_io::{FastInjector, InjectStrategy};
     use windows::core::{w, PCWSTR};
-    use windows::Win32::Foundation::{HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Foundation::{
+        GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+    };
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::System::Memory::{
-        GlobalAlloc, GlobalFree, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
-    };
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
     use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,

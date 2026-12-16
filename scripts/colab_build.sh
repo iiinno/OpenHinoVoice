@@ -50,10 +50,11 @@ Options:
       --high-mem         Request a high-RAM machine shape (default; requires Colab Pro/Pro+)
       --no-high-mem      Use standard RAM machine shape (for free tier or fallback)
       --gpu TYPE         Optional GPU accelerator (T4, L4, G4, H100, A100; default: CPU)
-      --mode MODE        Pipeline mode: core | all | windows (default: all)
-                         - core:    fast Linux check/test on platform-independent crates + ohv-smoke
-                         - all:     full workspace check + ohv-smoke + Windows MSVC cross-build
-                         - windows: Windows cross-build only (openhinovoice.exe, ohv-desktop.exe, ohv-smoke.exe)
+      --mode MODE        Pipeline mode: core | all | windows | linux-gui (default: all)
+                         - core:      fast Linux check/test on platform-independent crates + ohv-smoke
+                         - all:       full workspace check + ohv-smoke + Windows MSVC cross-build
+                         - windows:   Windows cross-build only (openhinovoice.exe, ohv-desktop.exe, ohv-smoke.exe)
+                         - linux-gui: Native Linux GPUI release binary (ohv-desktop) for local GUI preview
       --fast-release     Override release profile with LTO=thin & codegen-units=16 for rapid iteration
       --no-preview       Skip building --example overlay_preview
       --git-archive      Package committed HEAD via `git archive` instead of local working tree
@@ -91,9 +92,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$MODE" in
-  core|all|windows|check|test|win-release) ;;
+  core|all|windows|linux-gui|check|test|win-release) ;;
   *)
-    echo "[colab_build] Invalid --mode '$MODE'. Expected: core | all | windows" >&2
+    echo "[colab_build] Invalid --mode '$MODE'. Expected: core | all | windows | linux-gui" >&2
     exit 2
     ;;
 esac
@@ -287,6 +288,7 @@ def bootstrap_toolchain(env: dict[str, str]) -> dict[str, str]:
     subprocess.run("nproc && free -h && df -h /content", shell=True, check=False)
 
     needs_windows = MODE in ("all", "windows", "win-release", "check")
+    needs_linux_gui = MODE in ("linux-gui",)
 
     # 1. System packages (idempotent)
     apt_checks = [
@@ -306,10 +308,26 @@ def bootstrap_toolchain(env: dict[str, str]) -> dict[str, str]:
         for pkg, binary in apt_checks
         if not shutil.which(binary, path=env["PATH"])
     ]
+    if needs_linux_gui:
+        gui_headers = [
+            "/usr/include/xkbcommon/xkbcommon.h",
+            "/usr/include/wayland-client.h",
+            "/usr/include/vulkan/vulkan.h",
+            "/usr/include/fontconfig/fontconfig.h",
+            "/usr/include/xcb/xcb.h",
+        ]
+        if any(not pathlib.Path(h).exists() for h in gui_headers):
+            need_apt.append("linux-gui-deps")
     if need_apt:
         apt_pkgs = "clang lld mold pkg-config libssl-dev libasound2-dev curl tar xz-utils"
         if needs_windows:
             apt_pkgs += " llvm mingw-w64"
+        if needs_linux_gui:
+            apt_pkgs += (
+                " libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev"
+                " libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev"
+                " libfontconfig1-dev libvulkan-dev"
+            )
         run_step(
             "00_apt_deps",
             "DEBIAN_FRONTEND=noninteractive apt-get update -qq && "
@@ -386,11 +404,13 @@ def collect_artifacts(env: dict[str, str]) -> None:
     bin_out.mkdir(parents=True, exist_ok=True)
 
     win_release = TARGET_DIR / "x86_64-pc-windows-msvc" / "release"
+    linux_release = TARGET_DIR / "release"
     candidates = [
         win_release / "openhinovoice.exe",
         win_release / "ohv-desktop.exe",
         win_release / "ohv-smoke.exe",
         win_release / "examples" / "overlay_preview.exe",
+        linux_release / "ohv-desktop",
     ]
     checksum_lines: list[str] = []
     for src in candidates:
@@ -503,6 +523,22 @@ def main() -> int:
                     cwd=WORK_DIR,
                     env=env,
                 )
+
+        if MODE in ("linux-gui",):
+            run_step(
+                "45_build_linux_gui",
+                [
+                    "cargo",
+                    "build",
+                    "--release",
+                    "-p",
+                    "ohv-desktop",
+                    "--bin",
+                    "ohv-desktop",
+                ],
+                cwd=WORK_DIR,
+                env=env,
+            )
     except Exception as exc:
         print(f"\n[colab_remote_build] ERROR: {exc}", file=sys.stderr, flush=True)
         status = 1
