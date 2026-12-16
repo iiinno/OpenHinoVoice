@@ -5,6 +5,6 @@ pub mod views;
 
 pub use shell::{
     AppRoute, DesktopAppShell, DesktopAppState, DesktopCommand, DisplaySettingsState,
-    FormatSettingsState, HistoryFilter, HistoryItem, InputSettingsState, ModelCardState,
-    VadSettingsState,
+    FormatSettingsState, FormatTextField, HistoryFilter, HistoryItem, InputSettingsState,
+    ModelCardState, VadSettingsState,
 };

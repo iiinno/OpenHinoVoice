@@ -9,6 +9,7 @@ use gpui::{
     div, prelude::*, px, size, App, Bounds, Context, Entity, IntoElement, Render, TitlebarOptions,
     Window, WindowBounds, WindowOptions,
 };
+use ohv_desktop::ai_formatter;
 use ohv_desktop::asr_worker::{
     download_model, find_catalog_entry, scan_model_cards, AsrEngineManager,
 };
@@ -304,6 +305,30 @@ fn spawn_backend_thread(
                         DesktopCommand::UpdateFormat(fmt) => {
                             let _ = session.update_format(&fmt);
                         }
+                        DesktopCommand::TestFormatConnection(fmt) => {
+                            let _ = session.update_format(&fmt);
+                            let cfg = session.config().format.clone();
+                            let tx = ui_tx.clone();
+                            let _ = tx.send(BackendUpdate::Notice {
+                                message: "AI 整形エンドポイントへの接続をテストしています..."
+                                    .to_string(),
+                                is_error: false,
+                            });
+                            thread::spawn(move || match ai_formatter::test_connection(&cfg) {
+                                Ok(msg) => {
+                                    let _ = tx.send(BackendUpdate::Notice {
+                                        message: msg,
+                                        is_error: false,
+                                    });
+                                }
+                                Err(err) => {
+                                    let _ = tx.send(BackendUpdate::Notice {
+                                        message: format!("接続テスト失敗: {err}"),
+                                        is_error: true,
+                                    });
+                                }
+                            });
+                        }
                         DesktopCommand::CopyText(text) => {
                             if let Err(err) = copy_to_clipboard(&text) {
                                 let _ = ui_tx.send(BackendUpdate::Notice {
@@ -380,6 +405,12 @@ fn run_recognition_pipeline(
                 format_ms: committed.format_ms,
                 paste_ms,
             });
+            if let Some(warn) = committed.format_warning {
+                let _ = ui_tx.send(BackendUpdate::Notice {
+                    message: warn,
+                    is_error: true,
+                });
+            }
         }
         Err(err) => {
             session.abort_recognition();
@@ -489,8 +520,8 @@ fn main() {
 
         let task = cx.open_window(options, move |_window, cx| {
             let tx = cmd_tx.clone();
-            cx.new(|_cx| {
-                DesktopAppShell::new(app_state).with_desktop_command_handler(move |cmd| {
+            cx.new(|cx| {
+                DesktopAppShell::new(app_state, cx).with_desktop_command_handler(move |cmd| {
                     let _ = tx.send(cmd);
                 })
             })

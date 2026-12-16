@@ -2,7 +2,10 @@
 
 use std::time::Duration;
 
-use gpui::{div, prelude::*, px, ClickEvent, Context, IntoElement, Render, Window};
+use gpui::{
+    div, prelude::*, px, ClickEvent, Context, FocusHandle, IntoElement, KeyDownEvent, Render,
+    Window,
+};
 use ohv_core::UiCommand;
 use ohv_m3e_theme::{
     IconKind, M3Button, M3ButtonVariant, M3ETheme, M3IconButton, M3NavigationRail,
@@ -120,12 +123,23 @@ impl Default for DisplaySettingsState {
     }
 }
 
-/// Original OpenHinoVoice `[format]` + Edit mode + usage_log settings.
+/// Which text input field is currently focused in the AI formatting settings view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormatTextField {
+    BaseUrl,
+    Model,
+    ApiKey,
+}
+
+/// Generic AI formatting `[format]` + Edit mode + logging settings.
 #[derive(Debug, Clone)]
 pub struct FormatSettingsState {
-    /// `"local-tier0"`, `"opencode-go"`, `"openai"`, `"chatgpt"`, `"custom"`
+    /// `"local-tier0"`, `"openai-compat"`, `"anthropic"`, `"chatgpt"`
     pub provider: String,
+    pub base_url: String,
     pub model: String,
+    pub api_key: String,
+    /// ChatGPT login only
     pub fast: bool,
     pub save_history: bool,
     pub edit_mode: bool,
@@ -136,7 +150,9 @@ impl Default for FormatSettingsState {
     fn default() -> Self {
         Self {
             provider: "local-tier0".to_string(),
-            model: "deepseek-v4.1-flash".to_string(),
+            base_url: "https://api.openai.com/v1".to_string(),
+            model: "gpt-4o-mini".to_string(),
+            api_key: String::new(),
             fast: false,
             save_history: false,
             edit_mode: true,
@@ -173,6 +189,7 @@ pub enum DesktopCommand {
     UpdateInput(InputSettingsState),
     UpdateDisplay(DisplaySettingsState),
     UpdateFormat(FormatSettingsState),
+    TestFormatConnection(FormatSettingsState),
     CopyText(String),
     ClearHistory,
 }
@@ -246,6 +263,9 @@ pub struct DesktopAppShell {
     pub state: DesktopAppState,
     pub history_filter: HistoryFilter,
     pub last_copied_index: Option<usize>,
+    pub focus_handle: FocusHandle,
+    pub active_format_field: Option<FormatTextField>,
+    pub show_api_key: bool,
     route_slide_spring: SpringState,
     route_alpha_spring: SpringState,
     route_animating: bool,
@@ -254,16 +274,95 @@ pub struct DesktopAppShell {
 }
 
 impl DesktopAppShell {
-    pub fn new(state: DesktopAppState) -> Self {
+    pub fn new(state: DesktopAppState, cx: &mut Context<Self>) -> Self {
         Self {
             state,
             history_filter: HistoryFilter::All,
             last_copied_index: None,
+            focus_handle: cx.focus_handle(),
+            active_format_field: None,
+            show_api_key: false,
             route_slide_spring: SpringState::new(0.0, SpringPreset::ExpressiveFastSpatial),
             route_alpha_spring: SpringState::new(1.0, SpringPreset::ExpressiveFastEffects),
             route_animating: false,
             on_command: None,
             on_desktop_command: None,
+        }
+    }
+
+    pub fn format_field_mut(&mut self, field: FormatTextField) -> &mut String {
+        match field {
+            FormatTextField::BaseUrl => &mut self.state.format.base_url,
+            FormatTextField::Model => &mut self.state.format.model,
+            FormatTextField::ApiKey => &mut self.state.format.api_key,
+        }
+    }
+
+    pub fn paste_into_format_field(&mut self, field: FormatTextField, cx: &mut Context<Self>) {
+        if let Some(item) = cx.read_from_clipboard() {
+            if let Some(text) = item.text() {
+                let cleaned = text.trim().replace(['\r', '\n'], "");
+                if !cleaned.is_empty() {
+                    *self.format_field_mut(field) = cleaned;
+                    self.dispatch_desktop(DesktopCommand::UpdateFormat(self.state.format.clone()));
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    pub fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.route != AppRoute::AiEdit {
+            return;
+        }
+        let Some(field) = self.active_format_field else {
+            return;
+        };
+
+        let key = event.keystroke.key.as_str();
+        let mods = &event.keystroke.modifiers;
+
+        if key == "escape" || key == "enter" {
+            self.active_format_field = None;
+            self.dispatch_desktop(DesktopCommand::UpdateFormat(self.state.format.clone()));
+            cx.notify();
+            return;
+        }
+
+        if (mods.control || mods.platform) && key.eq_ignore_ascii_case("v") {
+            self.paste_into_format_field(field, cx);
+            return;
+        }
+
+        if (mods.control || mods.platform) && (key == "backspace" || key.eq_ignore_ascii_case("u"))
+        {
+            self.format_field_mut(field).clear();
+            self.dispatch_desktop(DesktopCommand::UpdateFormat(self.state.format.clone()));
+            cx.notify();
+            return;
+        }
+
+        if key == "backspace" {
+            self.format_field_mut(field).pop();
+            self.dispatch_desktop(DesktopCommand::UpdateFormat(self.state.format.clone()));
+            cx.notify();
+            return;
+        }
+
+        if !mods.control && !mods.alt && !mods.platform {
+            if let Some(ref ch) = event.keystroke.key_char {
+                let filtered: String = ch.chars().filter(|c| !c.is_control()).collect();
+                if !filtered.is_empty() {
+                    self.format_field_mut(field).push_str(&filtered);
+                    self.dispatch_desktop(DesktopCommand::UpdateFormat(self.state.format.clone()));
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -415,7 +514,7 @@ impl Render for DesktopAppShell {
             AppRoute::Input => settings::render_settings(&self.state, cx).into_any_element(),
             AppRoute::Display => display::render_display(&self.state, cx).into_any_element(),
             AppRoute::Models => models::render_models(&self.state, cx).into_any_element(),
-            AppRoute::AiEdit => ai_edit::render_ai_edit(&self.state, cx).into_any_element(),
+            AppRoute::AiEdit => ai_edit::render_ai_edit(self, cx).into_any_element(),
             AppRoute::History => history::render_history(self, cx).into_any_element(),
         };
 
@@ -569,6 +668,8 @@ impl Render for DesktopAppShell {
         div()
             .flex()
             .size_full()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
             .bg(c.surface)
             .text_color(c.on_surface)
             .child(
