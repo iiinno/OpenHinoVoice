@@ -127,7 +127,10 @@ impl TernaryMatrix {
     }
 
     /// Computes batched matrix multiplication where `x` is `[t, cols]` and `out` is `[t, rows]`.
-    /// Parallelizes across frames with `rayon` when `t >= 4`.
+    ///
+    /// Uses a row-parallel, group-32 register-blocked SIMD FMA micro-kernel that unpacks each
+    /// 32-trit group from base-3 ONCE and reuses it across all `t` frames, reducing weight
+    /// memory bandwidth by `t`x while keeping the 5-trits/byte compressed footprint.
     pub fn matmul_batch(&self, x: &[f32], t: usize, out: &mut [f32]) {
         assert_eq!(x.len(), t * self.cols, "TernaryMatrix::matmul_batch input length mismatch");
         assert_eq!(out.len(), t * self.rows, "TernaryMatrix::matmul_batch output length mismatch");
@@ -137,6 +140,11 @@ impl TernaryMatrix {
         }
         if self.cols == 0 {
             out.fill(0.0);
+            return;
+        }
+
+        if self.group_width == 32 && self.cols % 32 == 0 && t >= 2 {
+            self.matmul_batch_gw32(x, t, out);
             return;
         }
 
@@ -151,6 +159,63 @@ impl TernaryMatrix {
                 let x_row = &x[frame * self.cols..(frame + 1) * self.cols];
                 let out_row = &mut out[frame * self.rows..(frame + 1) * self.rows];
                 self.matvec(x_row, out_row);
+            }
+        }
+    }
+
+    fn matmul_batch_gw32(&self, x: &[f32], t: usize, out: &mut [f32]) {
+        let rows = self.rows;
+        let cols = self.cols;
+        let groups_per_row = cols / 32;
+        let packed = &self.packed;
+        let scales = &self.scales;
+
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        let use_avx2 =
+            std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma");
+
+        // Compute row-major `[rows, t]` in parallel with zero false sharing, then transpose to `[t, rows]`.
+        let mut out_t = vec![0.0f32; rows * t];
+        out_t
+            .par_chunks_exact_mut(t)
+            .enumerate()
+            .for_each(|(r, acc)| {
+                let row_flat_start = r * cols;
+                let row_scale_base = r * groups_per_row;
+                let mut w_buf = [0.0f32; 32];
+
+                for g in 0..groups_per_row {
+                    let scale = scales[row_scale_base + g];
+                    let flat0 = row_flat_start + g * 32;
+                    unpack_32_scaled(packed, flat0, scale, &mut w_buf);
+
+                    let c0 = g * 32;
+                    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                    if use_avx2 {
+                        // SAFETY: AVX2 + FMA checked above; slices are guaranteed >= 32 elements.
+                        unsafe {
+                            dot32_frames_avx2(&w_buf, x, cols, c0, acc);
+                        }
+                        continue;
+                    }
+                    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+                    {
+                        // SAFETY: NEON is mandatory on aarch64.
+                        unsafe {
+                            dot32_frames_neon(&w_buf, x, cols, c0, acc);
+                        }
+                        continue;
+                    }
+                    #[allow(unreachable_code)]
+                    dot32_frames_scalar(&w_buf, x, cols, c0, acc);
+                }
+            });
+
+        // Transpose `[rows, t]` -> `[t, rows]`
+        for f in 0..t {
+            let dst = &mut out[f * rows..(f + 1) * rows];
+            for r in 0..rows {
+                dst[r] = out_t[r * t + f];
             }
         }
     }
@@ -537,19 +602,21 @@ impl HaasWeights {
     /// Loads a 2D linear layer weight while keeping ternary and int8 weights compressed.
     pub fn get_linear(&self, name: &str) -> Result<LinearWeight, HaasError> {
         if let Some(spec) = self.specs.get(name) {
-            if spec.shape.len() != 2 {
-                return Err(HaasError::InvalidFormat(format!(
-                    "linear tensor `{name}` must be 2D, got shape {:?}",
-                    spec.shape
-                )));
-            }
+            let (rows, cols) = match spec.shape.as_slice() {
+                [r, c] => (*r, *c),
+                [r, c, 1] => (*r, *c),
+                _ => {
+                    return Err(HaasError::InvalidFormat(format!(
+                        "linear tensor `{name}` must be 2D (or [rows, cols, 1]), got shape {:?}",
+                        spec.shape
+                    )));
+                }
+            };
             if spec.width == 0 {
                 return Err(HaasError::InvalidFormat(format!(
                     "tensor `{name}` has zero group width"
                 )));
             }
-            let rows = spec.shape[0];
-            let cols = spec.shape[1];
             let numel = rows * cols;
             let scales = self.read_scales(name, numel, spec.width)?;
 
@@ -613,14 +680,16 @@ impl HaasWeights {
                 .tensors
                 .get(name)
                 .ok_or_else(|| HaasError::MissingTensor(name.to_string()))?;
-            if entry.shape.len() != 2 {
-                return Err(HaasError::InvalidFormat(format!(
-                    "linear tensor `{name}` must be 2D, got shape {:?}",
-                    entry.shape
-                )));
-            }
-            let rows = entry.shape[0];
-            let cols = entry.shape[1];
+            let (rows, cols) = match entry.shape.as_slice() {
+                [r, c] => (*r, *c),
+                [r, c, 1] => (*r, *c),
+                _ => {
+                    return Err(HaasError::InvalidFormat(format!(
+                        "linear tensor `{name}` must be 2D (or [rows, cols, 1]), got shape {:?}",
+                        entry.shape
+                    )));
+                }
+            };
             let data = self.decode_raw_f32(name, entry)?;
             Ok(LinearWeight::F32 { data, rows, cols })
         }
@@ -759,6 +828,121 @@ fn dequantize_ternary_arbitrary(packed: &[u8], scales: &[f32], width: usize, out
     for (idx, dst) in out.iter_mut().enumerate() {
         let trit = TERNARY_LUT[packed[idx / TRITS_PER_BYTE] as usize][idx % TRITS_PER_BYTE];
         *dst = (trit as f32) * scales[idx / width];
+    }
+}
+
+#[inline]
+fn unpack_32_scaled(packed: &[u8], flat0: usize, scale: f32, w_buf: &mut [f32; 32]) {
+    let mut byte_idx = flat0 / TRITS_PER_BYTE;
+    let rem = flat0 % TRITS_PER_BYTE;
+    let mut i = 0usize;
+
+    if rem != 0 {
+        let trits = &TERNARY_LUT[packed[byte_idx] as usize];
+        for k in rem..TRITS_PER_BYTE {
+            w_buf[i] = (trits[k] as f32) * scale;
+            i += 1;
+        }
+        byte_idx += 1;
+    }
+
+    while i + TRITS_PER_BYTE <= 32 {
+        let trits = &TERNARY_LUT[packed[byte_idx] as usize];
+        w_buf[i] = (trits[0] as f32) * scale;
+        w_buf[i + 1] = (trits[1] as f32) * scale;
+        w_buf[i + 2] = (trits[2] as f32) * scale;
+        w_buf[i + 3] = (trits[3] as f32) * scale;
+        w_buf[i + 4] = (trits[4] as f32) * scale;
+        i += TRITS_PER_BYTE;
+        byte_idx += 1;
+    }
+
+    if i < 32 {
+        let trits = &TERNARY_LUT[packed[byte_idx] as usize];
+        let mut k = 0usize;
+        while i < 32 {
+            w_buf[i] = (trits[k] as f32) * scale;
+            i += 1;
+            k += 1;
+        }
+    }
+}
+
+#[inline]
+fn dot32_frames_scalar(w: &[f32; 32], x: &[f32], cols: usize, c0: usize, acc: &mut [f32]) {
+    for (f, dst) in acc.iter_mut().enumerate() {
+        let xr = &x[f * cols + c0..f * cols + c0 + 32];
+        let mut s0 = 0.0f32;
+        let mut s1 = 0.0f32;
+        let mut s2 = 0.0f32;
+        let mut s3 = 0.0f32;
+        for k in (0..32).step_by(4) {
+            s0 += w[k] * xr[k];
+            s1 += w[k + 1] * xr[k + 1];
+            s2 += w[k + 2] * xr[k + 2];
+            s3 += w[k + 3] * xr[k + 3];
+        }
+        *dst += (s0 + s1) + (s2 + s3);
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn dot32_frames_avx2(w: &[f32; 32], x: &[f32], cols: usize, c0: usize, acc: &mut [f32]) {
+    use std::arch::x86_64::*;
+
+    let wp = w.as_ptr();
+    let w0 = _mm256_loadu_ps(wp);
+    let w1 = _mm256_loadu_ps(wp.add(8));
+    let w2 = _mm256_loadu_ps(wp.add(16));
+    let w3 = _mm256_loadu_ps(wp.add(24));
+
+    let x_base = x.as_ptr().add(c0);
+    for (f, dst) in acc.iter_mut().enumerate() {
+        let xp = x_base.add(f * cols);
+        let a0 = _mm256_mul_ps(w0, _mm256_loadu_ps(xp));
+        let a1 = _mm256_mul_ps(w1, _mm256_loadu_ps(xp.add(8)));
+        let a0 = _mm256_fmadd_ps(w2, _mm256_loadu_ps(xp.add(16)), a0);
+        let a1 = _mm256_fmadd_ps(w3, _mm256_loadu_ps(xp.add(24)), a1);
+        let sum = _mm256_add_ps(a0, a1);
+        let hi = _mm256_extractf128_ps(sum, 1);
+        let lo = _mm256_castps256_ps128(sum);
+        let s4 = _mm_add_ps(lo, hi);
+        let shuf = _mm_movehdup_ps(s4);
+        let s2 = _mm_add_ps(s4, shuf);
+        let shuf2 = _mm_movehl_ps(shuf, s2);
+        let s1 = _mm_add_ss(s2, shuf2);
+        *dst += _mm_cvtss_f32(s1);
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+#[target_feature(enable = "neon")]
+unsafe fn dot32_frames_neon(w: &[f32; 32], x: &[f32], cols: usize, c0: usize, acc: &mut [f32]) {
+    use std::arch::aarch64::*;
+
+    let wp = w.as_ptr();
+    let w0 = vld1q_f32(wp);
+    let w1 = vld1q_f32(wp.add(4));
+    let w2 = vld1q_f32(wp.add(8));
+    let w3 = vld1q_f32(wp.add(12));
+    let w4 = vld1q_f32(wp.add(16));
+    let w5 = vld1q_f32(wp.add(20));
+    let w6 = vld1q_f32(wp.add(24));
+    let w7 = vld1q_f32(wp.add(28));
+
+    let x_base = x.as_ptr().add(c0);
+    for (f, dst) in acc.iter_mut().enumerate() {
+        let xp = x_base.add(f * cols);
+        let mut a0 = vmulq_f32(w0, vld1q_f32(xp));
+        let mut a1 = vmulq_f32(w1, vld1q_f32(xp.add(4)));
+        a0 = vfmaq_f32(a0, w2, vld1q_f32(xp.add(8)));
+        a1 = vfmaq_f32(a1, w3, vld1q_f32(xp.add(12)));
+        a0 = vfmaq_f32(a0, w4, vld1q_f32(xp.add(16)));
+        a1 = vfmaq_f32(a1, w5, vld1q_f32(xp.add(20)));
+        a0 = vfmaq_f32(a0, w6, vld1q_f32(xp.add(24)));
+        a1 = vfmaq_f32(a1, w7, vld1q_f32(xp.add(28)));
+        *dst += vaddvq_f32(vaddq_f32(a0, a1));
     }
 }
 

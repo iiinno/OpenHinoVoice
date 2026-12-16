@@ -452,25 +452,9 @@ fn load_ffn(
     })
 }
 
-/// Loads a Conv1d k=1 pointwise weight as a `LinearWeight`.
-/// Handles both 2D `[out, in]` (delegating to `get_linear` to preserve ternary/int8 compression)
-/// and 3D `[out, in, 1]` (squeezing the trailing kernel dimension into `LinearWeight::F32`).
+/// Loads a Conv1d k=1 pointwise weight as a `LinearWeight`, keeping ternary/int8 compression intact.
 fn load_pointwise_linear(weights: &HaasWeights, name: &str) -> Result<LinearWeight, HaasError> {
-    let shape = weights.get_shape(name)?;
-    match shape.as_slice() {
-        [_, _] => weights.get_linear(name),
-        [rows, cols, 1] => {
-            let data = weights.get_f32(name)?;
-            Ok(LinearWeight::F32 {
-                data,
-                rows: *rows,
-                cols: *cols,
-            })
-        }
-        _ => Err(HaasError::InvalidFormat(format!(
-            "pointwise conv `{name}` expected shape [out, in] or [out, in, 1], got {shape:?}"
-        ))),
-    }
+    weights.get_linear(name)
 }
 
 fn conv2d(
