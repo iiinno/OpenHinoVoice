@@ -3,4 +3,7 @@
 pub mod shell;
 pub mod views;
 
-pub use shell::{AppRoute, DesktopAppShell, DesktopAppState};
+pub use shell::{
+    AppRoute, DesktopAppShell, DesktopAppState, DesktopCommand, HistoryFilter, HistoryItem,
+    ModelCardState, VadSettingsState,
+};
