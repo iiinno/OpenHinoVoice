@@ -23,10 +23,10 @@ impl Default for HybridVadConfig {
     fn default() -> Self {
         Self {
             sample_rate: 16_000,
-            preroll_ms: 250,
-            silence_close_ms: 420,
-            min_speech_rms: 0.008,
-            speech_ratio: 2.2,
+            preroll_ms: 240,
+            silence_close_ms: 600,
+            min_speech_rms: 0.003,
+            speech_ratio: 1.8,
         }
     }
 }
@@ -85,7 +85,7 @@ impl HybridVadGate {
             detection,
             preroll: VecDeque::with_capacity(preroll_cap + 512),
             active_pcm: Vec::with_capacity(16_000 * 6),
-            noise_floor: 0.003,
+            noise_floor: 0.0012,
             in_speech: false,
             silence_samples: 0,
             seen_regions: 0,
@@ -115,7 +115,7 @@ impl HybridVadGate {
         self.active_pcm.clear();
         self.in_speech = false;
         self.silence_samples = 0;
-        self.noise_floor = 0.003;
+        self.noise_floor = 0.0012;
     }
 
     /// Feeds a 5–10ms mono `f32` frame and returns any VAD transition events.
@@ -135,7 +135,11 @@ impl HybridVadGate {
         let is_loud = rms >= threshold;
 
         if !self.in_speech {
-            self.noise_floor = (self.noise_floor * 0.96 + rms * 0.04).clamp(0.0, 1.0);
+            // Only learn background noise from genuinely quiet frames (<= 0.015 RMS)
+            // so soft speech or breaths never inflate the noise floor above voice level.
+            if rms <= 0.015 {
+                self.noise_floor = (self.noise_floor * 0.96 + rms * 0.04).clamp(0.0003, 0.015);
+            }
             self.metrics.noise_floor_rms = self.noise_floor;
             let max_preroll =
                 (self.config.sample_rate as usize * self.config.preroll_ms as usize) / 1000;

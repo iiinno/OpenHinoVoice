@@ -289,7 +289,22 @@ pub fn render_display(
                         .justify_between()
                         .gap(px(12.0))
                         .pt(px(4.0))
-                        .child(M3Slider::new("効果音の音量", d.volume as f32, 0.0, 100.0, "%"))
+                        .child({
+                            let vol_view = cx.entity();
+                            M3Slider::new("効果音の音量", d.volume as f32, 0.0, 100.0, "%")
+                                .id("vol-slider-track")
+                                .step(5.0)
+                                .integer(true)
+                                .on_change(move |val, _window, cx| {
+                                    vol_view.update(cx, |this, cx| {
+                                        this.state.display.volume = val.round().clamp(0.0, 100.0) as u8;
+                                        this.dispatch_desktop(DesktopCommand::UpdateDisplay(
+                                            this.state.display.clone(),
+                                        ));
+                                        cx.notify();
+                                    });
+                                })
+                        })
                         .child(
                             div()
                                 .flex()

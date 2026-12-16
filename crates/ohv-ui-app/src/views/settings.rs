@@ -42,6 +42,39 @@ fn setting_toggle_row(
         .child(control)
 }
 
+const SENSITIVITY_RATIO_MAX: f32 = 4.0;
+const SENSITIVITY_RATIO_MIN: f32 = 1.05;
+const NOISE_CUT_RMS_MIN: f32 = 0.0005;
+const NOISE_CUT_RMS_MAX: f32 = 0.030;
+
+/// Converts internal `speech_ratio` (lower = more sensitive) into intuitive
+/// `0..=100%` sensitivity (higher = easier to pick up quiet voices).
+fn speech_ratio_to_sensitivity_pct(ratio: f32) -> f32 {
+    let r = ratio.clamp(SENSITIVITY_RATIO_MIN, SENSITIVITY_RATIO_MAX);
+    ((SENSITIVITY_RATIO_MAX - r) / (SENSITIVITY_RATIO_MAX - SENSITIVITY_RATIO_MIN) * 100.0)
+        .round()
+        .clamp(0.0, 100.0)
+}
+
+fn sensitivity_pct_to_speech_ratio(pct: f32) -> f32 {
+    let p = pct.clamp(0.0, 100.0) / 100.0;
+    let raw = SENSITIVITY_RATIO_MAX - p * (SENSITIVITY_RATIO_MAX - SENSITIVITY_RATIO_MIN);
+    ((raw * 100.0).round() / 100.0).clamp(SENSITIVITY_RATIO_MIN, SENSITIVITY_RATIO_MAX)
+}
+
+fn rms_to_noise_cut_pct(rms: f32) -> f32 {
+    let r = rms.clamp(NOISE_CUT_RMS_MIN, NOISE_CUT_RMS_MAX);
+    ((r - NOISE_CUT_RMS_MIN) / (NOISE_CUT_RMS_MAX - NOISE_CUT_RMS_MIN) * 100.0)
+        .round()
+        .clamp(0.0, 100.0)
+}
+
+fn noise_cut_pct_to_rms(pct: f32) -> f32 {
+    let p = pct.clamp(0.0, 100.0) / 100.0;
+    let raw = NOISE_CUT_RMS_MIN + p * (NOISE_CUT_RMS_MAX - NOISE_CUT_RMS_MIN);
+    ((raw * 10000.0).round() / 10000.0).clamp(NOISE_CUT_RMS_MIN, NOISE_CUT_RMS_MAX)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn vad_slider_row(
     id_prefix: &'static str,
@@ -50,8 +83,10 @@ fn vad_slider_row(
     value: f32,
     min: f32,
     max: f32,
+    step: f32,
     unit: &'static str,
     theme: &M3ETheme,
+    on_change: impl Fn(f32, &mut Window, &mut App) + 'static,
     on_dec: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_inc: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
@@ -66,7 +101,13 @@ fn vad_slider_row(
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(M3Slider::new(label, value, min, max, unit))
+                .child(
+                    M3Slider::new(label, value, min, max, unit)
+                        .id(SharedString::from(format!("{id_prefix}-track")))
+                        .step(step)
+                        .integer(true)
+                        .on_change(on_change),
+                )
                 .child(
                     div()
                         .text_size(theme.typography.label_medium.font_size)
@@ -101,6 +142,12 @@ pub fn render_settings(
     let rec_view = cx.entity();
     let copy_view = cx.entity();
     let paste_view = cx.entity();
+    let preroll_view = cx.entity();
+    let silence_view = cx.entity();
+    let sens_view = cx.entity();
+    let noise_view = cx.entity();
+    let sensitivity_pct = speech_ratio_to_sensitivity_pct(state.vad.speech_ratio);
+    let noise_cut_pct = rms_to_noise_cut_pct(state.vad.min_speech_rms);
 
     let hotkey_chips = div()
         .flex()
@@ -369,8 +416,18 @@ pub fn render_settings(
                     state.vad.preroll_ms,
                     0.0,
                     600.0,
+                    20.0,
                     "ms",
                     &theme,
+                    move |val, _window, cx| {
+                        preroll_view.update(cx, |this, cx| {
+                            this.state.vad.preroll_ms = val.clamp(0.0, 600.0);
+                            this.dispatch_desktop(DesktopCommand::UpdateVad(
+                                this.state.vad.clone(),
+                            ));
+                            cx.notify();
+                        });
+                    },
                     cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                         this.state.vad.preroll_ms =
                             (this.state.vad.preroll_ms - 20.0).clamp(0.0, 600.0);
@@ -391,17 +448,27 @@ pub fn render_settings(
                     state.vad.silence_close_ms,
                     150.0,
                     1200.0,
+                    50.0,
                     "ms",
                     &theme,
+                    move |val, _window, cx| {
+                        silence_view.update(cx, |this, cx| {
+                            this.state.vad.silence_close_ms = val.clamp(150.0, 1200.0);
+                            this.dispatch_desktop(DesktopCommand::UpdateVad(
+                                this.state.vad.clone(),
+                            ));
+                            cx.notify();
+                        });
+                    },
                     cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                         this.state.vad.silence_close_ms =
-                            (this.state.vad.silence_close_ms - 20.0).clamp(150.0, 1200.0);
+                            (this.state.vad.silence_close_ms - 50.0).clamp(150.0, 1200.0);
                         this.dispatch_desktop(DesktopCommand::UpdateVad(this.state.vad.clone()));
                         cx.notify();
                     }),
                     cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                         this.state.vad.silence_close_ms =
-                            (this.state.vad.silence_close_ms + 20.0).clamp(150.0, 1200.0);
+                            (this.state.vad.silence_close_ms + 50.0).clamp(150.0, 1200.0);
                         this.dispatch_desktop(DesktopCommand::UpdateVad(this.state.vad.clone()));
                         cx.notify();
                     }),
@@ -409,21 +476,33 @@ pub fn render_settings(
                 .child(vad_slider_row(
                     "vad-speech-ratio",
                     "声の拾いやすさ",
-                    "値を下げると小さな声でも反応しやすくなります",
-                    state.vad.speech_ratio,
-                    1.2,
+                    "上げるほど小さな声でも反応しやすくなります（既定: 75%）",
+                    sensitivity_pct,
+                    0.0,
+                    100.0,
                     5.0,
-                    "倍",
+                    "%",
                     &theme,
+                    move |pct, _window, cx| {
+                        sens_view.update(cx, |this, cx| {
+                            this.state.vad.speech_ratio = sensitivity_pct_to_speech_ratio(pct);
+                            this.dispatch_desktop(DesktopCommand::UpdateVad(
+                                this.state.vad.clone(),
+                            ));
+                            cx.notify();
+                        });
+                    },
                     cx.listener(|this, _ev: &ClickEvent, _window, cx| {
-                        let next = ((this.state.vad.speech_ratio - 0.1) * 10.0).round() / 10.0;
-                        this.state.vad.speech_ratio = next.clamp(1.2, 5.0);
+                        let cur = speech_ratio_to_sensitivity_pct(this.state.vad.speech_ratio);
+                        this.state.vad.speech_ratio =
+                            sensitivity_pct_to_speech_ratio((cur - 5.0).clamp(0.0, 100.0));
                         this.dispatch_desktop(DesktopCommand::UpdateVad(this.state.vad.clone()));
                         cx.notify();
                     }),
                     cx.listener(|this, _ev: &ClickEvent, _window, cx| {
-                        let next = ((this.state.vad.speech_ratio + 0.1) * 10.0).round() / 10.0;
-                        this.state.vad.speech_ratio = next.clamp(1.2, 5.0);
+                        let cur = speech_ratio_to_sensitivity_pct(this.state.vad.speech_ratio);
+                        this.state.vad.speech_ratio =
+                            sensitivity_pct_to_speech_ratio((cur + 5.0).clamp(0.0, 100.0));
                         this.dispatch_desktop(DesktopCommand::UpdateVad(this.state.vad.clone()));
                         cx.notify();
                     }),
@@ -431,23 +510,33 @@ pub fn render_settings(
                 .child(vad_slider_row(
                     "vad-min-rms",
                     "雑音のカット基準",
-                    "キーボード音など小さなノイズを無視するしきい値です",
-                    state.vad.min_speech_rms * 1000.0,
-                    1.0,
-                    30.0,
-                    "",
+                    "上げるほどキーボード音など小さな雑音を無視します（拾いにくいときは下げてください）",
+                    noise_cut_pct,
+                    0.0,
+                    100.0,
+                    5.0,
+                    "%",
                     &theme,
+                    move |pct, _window, cx| {
+                        noise_view.update(cx, |this, cx| {
+                            this.state.vad.min_speech_rms = noise_cut_pct_to_rms(pct);
+                            this.dispatch_desktop(DesktopCommand::UpdateVad(
+                                this.state.vad.clone(),
+                            ));
+                            cx.notify();
+                        });
+                    },
                     cx.listener(|this, _ev: &ClickEvent, _window, cx| {
-                        let next = ((this.state.vad.min_speech_rms - 0.001) * 1000.0).round()
-                            / 1000.0;
-                        this.state.vad.min_speech_rms = next.clamp(0.001, 0.030);
+                        let cur = rms_to_noise_cut_pct(this.state.vad.min_speech_rms);
+                        this.state.vad.min_speech_rms =
+                            noise_cut_pct_to_rms((cur - 5.0).clamp(0.0, 100.0));
                         this.dispatch_desktop(DesktopCommand::UpdateVad(this.state.vad.clone()));
                         cx.notify();
                     }),
                     cx.listener(|this, _ev: &ClickEvent, _window, cx| {
-                        let next = ((this.state.vad.min_speech_rms + 0.001) * 1000.0).round()
-                            / 1000.0;
-                        this.state.vad.min_speech_rms = next.clamp(0.001, 0.030);
+                        let cur = rms_to_noise_cut_pct(this.state.vad.min_speech_rms);
+                        this.state.vad.min_speech_rms =
+                            noise_cut_pct_to_rms((cur + 5.0).clamp(0.0, 100.0));
                         this.dispatch_desktop(DesktopCommand::UpdateVad(this.state.vad.clone()));
                         cx.notify();
                     }),
