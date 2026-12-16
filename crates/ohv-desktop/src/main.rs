@@ -87,6 +87,13 @@ fn main() {
     create_application().run(move |cx: &mut App| {
         cx.set_global(M3ETheme::dark());
 
+        cx.on_window_closed(|cx, _window_id| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+
         if overlay_demo {
             let bounds = Bounds::centered(None, size(px(620.0), px(180.0)), cx);
             let options = WindowOptions {
@@ -96,9 +103,19 @@ fn main() {
                     ..Default::default()
                 }),
                 window_min_size: Some(size(px(480.0), px(140.0))),
+                app_id: Some("openhinovoice-v1".to_string()),
                 ..Default::default()
             };
-            let _ = cx.open_window(options, |_window, cx| cx.new(OverlayDemoHost::new));
+            let task = cx.open_window(options, |_window, cx| cx.new(OverlayDemoHost::new));
+            cx.spawn(async move |cx| {
+                if let Err(err) = task.await {
+                    eprintln!("[ohv-desktop] open_window (overlay) failed: {err:#}");
+                    let _ = cx.update(|cx| cx.quit());
+                } else {
+                    eprintln!("[ohv-desktop] overlay window opened");
+                }
+            })
+            .detach();
         } else {
             let mut rt = DesktopRuntime::new();
             rt.update_foreground_context("Code.exe", "OpenHinoVoice — GPUI");
@@ -137,11 +154,21 @@ fn main() {
                     ..Default::default()
                 }),
                 window_min_size: Some(size(px(840.0), px(560.0))),
+                app_id: Some("openhinovoice-v1".to_string()),
                 ..Default::default()
             };
-            let _ = cx.open_window(options, |_window, cx| {
+            let task = cx.open_window(options, |_window, cx| {
                 cx.new(|_cx| DesktopAppShell::new(app_state))
             });
+            cx.spawn(async move |cx| {
+                if let Err(err) = task.await {
+                    eprintln!("[ohv-desktop] open_window failed: {err:#}");
+                    let _ = cx.update(|cx| cx.quit());
+                } else {
+                    eprintln!("[ohv-desktop] main window opened");
+                }
+            })
+            .detach();
         }
 
         cx.activate(true);
