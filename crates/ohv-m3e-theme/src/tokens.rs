@@ -43,19 +43,88 @@ pub struct M3EColorScheme {
 }
 
 impl M3EColorScheme {
+    /// OpenHinoVoice brand seed: authentic Hinomaru Red (`#BC002D` / `rgb(188, 0, 45)`).
     pub fn default_seed() -> Hsla {
-        rgb_hex(0x5B4BFF)
+        rgb_hex(0xBC002D)
     }
 
+    /// Light "Hinomaru" (日の丸) theme: crisp warm-white paper surface with Hinomaru Red accents.
     pub fn light() -> Self {
-        Self::from_seed(Self::default_seed(), false)
+        Self {
+            primary: rgb_hex(0xBC002D),
+            on_primary: rgb_hex(0xFFFFFF),
+            primary_container: rgb_hex(0xFFDAD9),
+            on_primary_container: rgb_hex(0x41000B),
+            secondary: rgb_hex(0x6B4C4F),
+            on_secondary: rgb_hex(0xFFFFFF),
+            secondary_container: rgb_hex(0xF5E3E4),
+            on_secondary_container: rgb_hex(0x2B1517),
+            tertiary: rgb_hex(0x288C46),
+            on_tertiary: rgb_hex(0xFFFFFF),
+            tertiary_container: rgb_hex(0xD4F3DC),
+            on_tertiary_container: rgb_hex(0x0B3819),
+            error: rgb_hex(0xBA1A1A),
+            on_error: rgb_hex(0xFFFFFF),
+            error_container: rgb_hex(0xFFDAD6),
+            on_error_container: rgb_hex(0x410002),
+            surface: rgb_hex(0xFCFBFA),
+            on_surface: rgb_hex(0x1B1818),
+            surface_variant: rgb_hex(0xEFEAEB),
+            on_surface_variant: rgb_hex(0x574E4F),
+            surface_container_lowest: rgb_hex(0xFFFFFF),
+            surface_container_low: rgb_hex(0xF7F4F4),
+            surface_container: rgb_hex(0xF1ECEC),
+            surface_container_high: rgb_hex(0xEAE4E4),
+            surface_container_highest: rgb_hex(0xE3DCDD),
+            outline: rgb_hex(0x887C7D),
+            outline_variant: rgb_hex(0xD8CECF),
+            inverse_surface: rgb_hex(0x2F2B2B),
+            inverse_on_surface: rgb_hex(0xF7F1F1),
+        }
     }
 
+    /// Dark "Sumi & Hinomaru" (墨・朱) theme: neutral charcoal surface with luminous Hinomaru accents.
     pub fn dark() -> Self {
-        Self::from_seed(Self::default_seed(), true)
+        Self {
+            primary: rgb_hex(0xFF5468),
+            on_primary: rgb_hex(0x3D000D),
+            primary_container: rgb_hex(0x960024),
+            on_primary_container: rgb_hex(0xFFFFFF),
+            secondary: rgb_hex(0xE0BFC2),
+            on_secondary: rgb_hex(0x3B2528),
+            secondary_container: rgb_hex(0x4A3336),
+            on_secondary_container: rgb_hex(0xFCE8EA),
+            tertiary: rgb_hex(0x6ED68B),
+            on_tertiary: rgb_hex(0x093818),
+            tertiary_container: rgb_hex(0x164D28),
+            on_tertiary_container: rgb_hex(0xCFF5D8),
+            error: rgb_hex(0xFFB4AB),
+            on_error: rgb_hex(0x690005),
+            error_container: rgb_hex(0x93000A),
+            on_error_container: rgb_hex(0xFFDAD6),
+            surface: rgb_hex(0x141213),
+            on_surface: rgb_hex(0xF2ECEC),
+            surface_variant: rgb_hex(0x2C2728),
+            on_surface_variant: rgb_hex(0xC2B6B7),
+            surface_container_lowest: rgb_hex(0x0E0C0D),
+            surface_container_low: rgb_hex(0x1C191A),
+            surface_container: rgb_hex(0x221E20),
+            surface_container_high: rgb_hex(0x2B2628),
+            surface_container_highest: rgb_hex(0x352F31),
+            outline: rgb_hex(0x948688),
+            outline_variant: rgb_hex(0x473F40),
+            inverse_surface: rgb_hex(0xF2ECEC),
+            inverse_on_surface: rgb_hex(0x221E20),
+        }
     }
 
     pub fn from_seed(seed: Hsla, is_dark: bool) -> Self {
+        // When using the default Hinomaru Red seed, return the hand-tuned brand palettes
+        // so neutral surfaces stay crisp warm-white / charcoal-sumi without muddy pink tint.
+        let def = Self::default_seed();
+        if (seed.h - def.h).abs() < 0.01 && (seed.s - def.s).abs() < 0.02 {
+            return if is_dark { Self::dark() } else { Self::light() };
+        }
         let p_h = seed.h;
         let p_s = seed.s.clamp(0.55, 0.88);
         let s_h = (seed.h + 12.0 / 360.0) % 1.0;
@@ -63,72 +132,72 @@ impl M3EColorScheme {
         let t_h = (seed.h + 60.0 / 360.0) % 1.0;
         let t_s = (p_s * 0.78).clamp(0.45, 0.80);
         let n_h = p_h;
-        let n_s = 0.08;
-        let nv_s = 0.12;
+        let n_s = 0.06;
+        let nv_s = 0.08;
 
         if !is_dark {
             Self {
-                primary: hsla(p_h, p_s, 0.44, 1.0),
+                primary: hsla(p_h, p_s, 0.40, 1.0),
                 on_primary: hsla(0.0, 0.0, 1.0, 1.0),
-                primary_container: hsla(p_h, (p_s * 0.92).min(1.0), 0.93, 1.0),
-                on_primary_container: hsla(p_h, p_s, 0.18, 1.0),
+                primary_container: hsla(p_h, (p_s * 0.85).min(1.0), 0.93, 1.0),
+                on_primary_container: hsla(p_h, p_s, 0.16, 1.0),
                 secondary: hsla(s_h, s_s, 0.42, 1.0),
                 on_secondary: hsla(0.0, 0.0, 1.0, 1.0),
-                secondary_container: hsla(s_h, (s_s * 1.15).min(0.65), 0.92, 1.0),
+                secondary_container: hsla(s_h, (s_s * 1.1).min(0.60), 0.92, 1.0),
                 on_secondary_container: hsla(s_h, s_s, 0.16, 1.0),
-                tertiary: hsla(t_h, t_s, 0.41, 1.0),
+                tertiary: hsla(t_h, t_s, 0.38, 1.0),
                 on_tertiary: hsla(0.0, 0.0, 1.0, 1.0),
-                tertiary_container: hsla(t_h, (t_s * 0.95).min(1.0), 0.92, 1.0),
+                tertiary_container: hsla(t_h, (t_s * 0.85).min(1.0), 0.92, 1.0),
                 on_tertiary_container: hsla(t_h, t_s, 0.16, 1.0),
-                error: hsla(0.0, 0.76, 0.42, 1.0),
-                on_error: hsla(0.0, 0.0, 1.0, 1.0),
-                error_container: hsla(0.0, 0.92, 0.92, 1.0),
-                on_error_container: hsla(0.0, 0.95, 0.13, 1.0),
-                surface: hsla(n_h, 0.25, 0.985, 1.0),
-                on_surface: hsla(n_h, n_s, 0.12, 1.0),
-                surface_variant: hsla(n_h, nv_s, 0.90, 1.0),
-                on_surface_variant: hsla(n_h, nv_s, 0.30, 1.0),
+                error: rgb_hex(0xBA1A1A),
+                on_error: rgb_hex(0xFFFFFF),
+                error_container: rgb_hex(0xFFDAD6),
+                on_error_container: rgb_hex(0x410002),
+                surface: hsla(n_h, 0.05, 0.985, 1.0),
+                on_surface: hsla(n_h, n_s, 0.11, 1.0),
+                surface_variant: hsla(n_h, nv_s, 0.91, 1.0),
+                on_surface_variant: hsla(n_h, nv_s, 0.32, 1.0),
                 surface_container_lowest: hsla(0.0, 0.0, 1.0, 1.0),
-                surface_container_low: hsla(n_h, 0.22, 0.965, 1.0),
-                surface_container: hsla(n_h, 0.20, 0.94, 1.0),
-                surface_container_high: hsla(n_h, 0.18, 0.915, 1.0),
-                surface_container_highest: hsla(n_h, 0.16, 0.89, 1.0),
-                outline: hsla(n_h, nv_s, 0.49, 1.0),
-                outline_variant: hsla(n_h, nv_s, 0.80, 1.0),
-                inverse_surface: hsla(n_h, n_s, 0.20, 1.0),
-                inverse_on_surface: hsla(n_h, 0.20, 0.95, 1.0),
+                surface_container_low: hsla(n_h, 0.05, 0.965, 1.0),
+                surface_container: hsla(n_h, 0.05, 0.94, 1.0),
+                surface_container_high: hsla(n_h, 0.05, 0.915, 1.0),
+                surface_container_highest: hsla(n_h, 0.05, 0.89, 1.0),
+                outline: hsla(n_h, nv_s, 0.50, 1.0),
+                outline_variant: hsla(n_h, nv_s, 0.82, 1.0),
+                inverse_surface: hsla(n_h, n_s, 0.19, 1.0),
+                inverse_on_surface: hsla(n_h, 0.08, 0.95, 1.0),
             }
         } else {
             Self {
-                primary: hsla(p_h, (p_s * 0.95).min(1.0), 0.82, 1.0),
-                on_primary: hsla(p_h, p_s, 0.22, 1.0),
-                primary_container: hsla(p_h, (p_s * 0.82).min(1.0), 0.34, 1.0),
-                on_primary_container: hsla(p_h, (p_s * 0.95).min(1.0), 0.93, 1.0),
-                secondary: hsla(s_h, (s_s * 1.15).min(0.60), 0.81, 1.0),
-                on_secondary: hsla(s_h, s_s, 0.22, 1.0),
-                secondary_container: hsla(s_h, s_s, 0.32, 1.0),
-                on_secondary_container: hsla(s_h, (s_s * 1.15).min(0.65), 0.92, 1.0),
-                tertiary: hsla(t_h, (t_s * 0.95).min(1.0), 0.81, 1.0),
-                on_tertiary: hsla(t_h, t_s, 0.21, 1.0),
-                tertiary_container: hsla(t_h, (t_s * 0.85).min(1.0), 0.30, 1.0),
-                on_tertiary_container: hsla(t_h, (t_s * 0.95).min(1.0), 0.92, 1.0),
-                error: hsla(0.0, 0.92, 0.82, 1.0),
-                on_error: hsla(0.0, 0.88, 0.22, 1.0),
-                error_container: hsla(0.0, 0.88, 0.30, 1.0),
-                on_error_container: hsla(0.0, 0.92, 0.92, 1.0),
-                surface: hsla(n_h, 0.14, 0.085, 1.0),
-                on_surface: hsla(n_h, 0.14, 0.90, 1.0),
-                surface_variant: hsla(n_h, nv_s, 0.30, 1.0),
-                on_surface_variant: hsla(n_h, nv_s, 0.78, 1.0),
-                surface_container_lowest: hsla(n_h, 0.16, 0.06, 1.0),
-                surface_container_low: hsla(n_h, 0.14, 0.11, 1.0),
-                surface_container: hsla(n_h, 0.14, 0.135, 1.0),
-                surface_container_high: hsla(n_h, 0.13, 0.175, 1.0),
-                surface_container_highest: hsla(n_h, 0.13, 0.22, 1.0),
-                outline: hsla(n_h, nv_s, 0.58, 1.0),
-                outline_variant: hsla(n_h, nv_s, 0.30, 1.0),
-                inverse_surface: hsla(n_h, 0.14, 0.90, 1.0),
-                inverse_on_surface: hsla(n_h, 0.12, 0.20, 1.0),
+                primary: hsla(p_h, (p_s * 0.95).min(1.0), 0.72, 1.0),
+                on_primary: hsla(p_h, p_s, 0.15, 1.0),
+                primary_container: hsla(p_h, (p_s * 0.85).min(1.0), 0.30, 1.0),
+                on_primary_container: hsla(0.0, 0.0, 1.0, 1.0),
+                secondary: hsla(s_h, (s_s * 1.1).min(0.55), 0.80, 1.0),
+                on_secondary: hsla(s_h, s_s, 0.20, 1.0),
+                secondary_container: hsla(s_h, s_s, 0.30, 1.0),
+                on_secondary_container: hsla(s_h, (s_s * 1.1).min(0.60), 0.92, 1.0),
+                tertiary: hsla(t_h, (t_s * 0.90).min(1.0), 0.75, 1.0),
+                on_tertiary: hsla(t_h, t_s, 0.18, 1.0),
+                tertiary_container: hsla(t_h, (t_s * 0.80).min(1.0), 0.28, 1.0),
+                on_tertiary_container: hsla(t_h, (t_s * 0.90).min(1.0), 0.92, 1.0),
+                error: rgb_hex(0xFFB4AB),
+                on_error: rgb_hex(0x690005),
+                error_container: rgb_hex(0x93000A),
+                on_error_container: rgb_hex(0xFFDAD6),
+                surface: hsla(n_h, 0.06, 0.08, 1.0),
+                on_surface: hsla(n_h, 0.06, 0.92, 1.0),
+                surface_variant: hsla(n_h, nv_s, 0.22, 1.0),
+                on_surface_variant: hsla(n_h, nv_s, 0.76, 1.0),
+                surface_container_lowest: hsla(n_h, 0.06, 0.055, 1.0),
+                surface_container_low: hsla(n_h, 0.06, 0.105, 1.0),
+                surface_container: hsla(n_h, 0.06, 0.13, 1.0),
+                surface_container_high: hsla(n_h, 0.06, 0.165, 1.0),
+                surface_container_highest: hsla(n_h, 0.06, 0.205, 1.0),
+                outline: hsla(n_h, nv_s, 0.56, 1.0),
+                outline_variant: hsla(n_h, nv_s, 0.28, 1.0),
+                inverse_surface: hsla(n_h, 0.06, 0.92, 1.0),
+                inverse_on_surface: hsla(n_h, 0.06, 0.16, 1.0),
             }
         }
     }
