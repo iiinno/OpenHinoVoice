@@ -53,8 +53,8 @@ impl Default for VadSettingsState {
             silero_enabled: true,
             preroll_ms: 240.0,
             silence_close_ms: 600.0,
-            speech_ratio: 3.0,
-            min_speech_rms: 0.006,
+            speech_ratio: 1.8,
+            min_speech_rms: 0.003,
         }
     }
 }

@@ -1,9 +1,11 @@
 //! Reusable Material 3 Expressive GPUI `RenderOnce` UI components.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::*, px, AnyElement, App, ClickEvent, ElementId, IntoElement, SharedString, Window,
+    canvas, div, prelude::*, px, AnyElement, App, Bounds, ClickEvent, ElementId, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, SharedString, Window,
 };
 
 use crate::icons::{IconKind, M3Icon};
@@ -419,11 +421,15 @@ impl RenderOnce for M3Switch {
 
 #[derive(IntoElement)]
 pub struct M3Slider {
+    id: Option<ElementId>,
     label: SharedString,
     value: f32,
     min: f32,
     max: f32,
     unit: SharedString,
+    step: Option<f32>,
+    integer: bool,
+    on_change: Option<Rc<dyn Fn(f32, &mut Window, &mut App) + 'static>>,
 }
 
 impl M3Slider {
@@ -435,12 +441,41 @@ impl M3Slider {
         unit: impl Into<SharedString>,
     ) -> Self {
         Self {
+            id: None,
             label: label.into(),
             value,
             min,
             max,
             unit: unit.into(),
+            step: None,
+            integer: false,
+            on_change: None,
         }
+    }
+
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    pub fn step(mut self, step: f32) -> Self {
+        if step > 0.0 {
+            self.step = Some(step);
+        }
+        self
+    }
+
+    pub fn integer(mut self, integer: bool) -> Self {
+        self.integer = integer;
+        self
+    }
+
+    pub fn on_change(
+        mut self,
+        handler: impl Fn(f32, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_change = Some(Rc::new(handler));
+        self
     }
 }
 
@@ -448,42 +483,130 @@ impl RenderOnce for M3Slider {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = M3ETheme::current(cx);
         let c = theme.colors;
-        let ratio = ((self.value - self.min) / (self.max - self.min).max(1e-5)).clamp(0.0, 1.0);
-        let track_w = 240.0;
-        let active_w = (track_w * ratio).max(4.0);
+        let min = self.min;
+        let max = self.max;
+        let step = self.step;
+        let span = (max - min).max(1e-5);
+        let ratio = ((self.value - min) / span).clamp(0.0, 1.0);
+        let track_w = 248.0_f32;
+        let thumb_d = 20.0_f32;
+        let active_w = (track_w * ratio).clamp(0.0, track_w);
+        let thumb_left = (active_w - thumb_d * 0.5).clamp(0.0, track_w - thumb_d);
+
+        let value_text = if self.integer {
+            format!("{:.0}{}", self.value.round(), self.unit)
+        } else {
+            format!("{:.1}{}", self.value, self.unit)
+        };
+
+        let track_bounds: Rc<Cell<Bounds<Pixels>>> = Rc::new(Cell::new(Bounds::default()));
+        let tb_paint = Rc::clone(&track_bounds);
+
+        let compute_value = move |x: Pixels, bounds: Bounds<Pixels>| -> Option<f32> {
+            let w: f32 = bounds.size.width.into();
+            if w <= 1.0 {
+                return None;
+            }
+            let rel_x: f32 = (x - bounds.origin.x).into();
+            let r = (rel_x / w).clamp(0.0, 1.0);
+            let mut v = min + span * r;
+            if let Some(st) = step {
+                v = ((v - min) / st).round() * st + min;
+            }
+            Some(v.clamp(min, max))
+        };
+
+        let track_id = self
+            .id
+            .unwrap_or_else(|| ElementId::Name(SharedString::from(format!("slider-{}", self.label))));
+
+        let mut track_area = div()
+            .id(track_id)
+            .relative()
+            .flex()
+            .items_center()
+            .w(px(track_w))
+            .h(px(28.0))
+            .cursor_pointer()
+            .child(
+                div()
+                    .w(px(track_w))
+                    .h(px(10.0))
+                    .rounded(theme.shapes.full)
+                    .bg(c.surface_container_highest)
+                    .child(
+                        div()
+                            .w(px(active_w.max(4.0)))
+                            .h(px(10.0))
+                            .rounded(theme.shapes.full)
+                            .bg(c.primary),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(thumb_left))
+                    .top(px(4.0))
+                    .w(px(thumb_d))
+                    .h(px(thumb_d))
+                    .rounded(theme.shapes.full)
+                    .bg(c.primary)
+                    .border_2()
+                    .border_color(c.surface)
+                    .shadow(M3EElevation::Level1.shadows(theme.is_dark())),
+            )
+            .child(
+                canvas(
+                    move |bounds, _window, _cx| {
+                        tb_paint.set(bounds);
+                    },
+                    |_bounds, _state, _window, _cx| {},
+                )
+                .absolute()
+                .size_full(),
+            );
+
+        if let Some(handler) = self.on_change {
+            let tb_down = Rc::clone(&track_bounds);
+            let h_down = Rc::clone(&handler);
+            track_area = track_area.on_mouse_down(
+                MouseButton::Left,
+                move |ev: &MouseDownEvent, window, cx| {
+                    if let Some(v) = compute_value(ev.position.x, tb_down.get()) {
+                        h_down(v, window, cx);
+                    }
+                },
+            );
+
+            let tb_move = Rc::clone(&track_bounds);
+            let h_move = Rc::clone(&handler);
+            track_area = track_area.on_mouse_move(move |ev: &MouseMoveEvent, window, cx| {
+                if ev.pressed_button == Some(MouseButton::Left) {
+                    if let Some(v) = compute_value(ev.position.x, tb_move.get()) {
+                        h_move(v, window, cx);
+                    }
+                }
+            });
+        }
 
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(px(4.0))
             .child(
                 div()
                     .flex()
                     .justify_between()
+                    .w(px(track_w))
                     .child(div().text_color(c.on_surface).child(self.label))
                     .child(
                         div()
                             .text_color(c.primary)
                             .text_size(theme.typography.mono_metric.font_size)
-                            .child(format!("{:.1}{}", self.value, self.unit)),
+                            .child(value_text),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .w(px(track_w))
-                    .h(px(16.0))
-                    .rounded(theme.shapes.full)
-                    .bg(c.surface_container_highest)
-                    .child(
-                        div()
-                            .w(px(active_w))
-                            .h(px(16.0))
-                            .rounded(theme.shapes.full)
-                            .bg(c.primary),
-                    ),
-            )
+            .child(track_area)
     }
 }
 
