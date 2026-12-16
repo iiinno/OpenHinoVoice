@@ -1,0 +1,7 @@
+//! OpenHinoVoice v1.0 desktop backend modules exposed for integration and Tear testing.
+
+pub mod asr_worker;
+pub mod audio_capture;
+pub mod clipboard;
+pub mod session;
+pub mod storage;

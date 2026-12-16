@@ -1,33 +1,24 @@
 //! OpenHinoVoice v1.0 native GPUI 0.3 + Material 3 Expressive production desktop entry point.
 
-mod asr_worker;
-mod audio_capture;
-mod clipboard;
-mod runtime;
-mod storage;
-
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{
     div, prelude::*, px, size, App, Bounds, Context, Entity, IntoElement, Render, TitlebarOptions,
-    Window, WindowBounds, WindowHandle, WindowOptions,
+    Window, WindowBounds, WindowOptions,
 };
-use ohv_format_fast::{FastLexicon, FormatProfile, FormattingPipeline, Tier0Config};
+use ohv_desktop::asr_worker::{
+    download_model, find_catalog_entry, scan_model_cards, AsrEngineManager,
+};
+use ohv_desktop::audio_capture::{list_input_devices, LiveMicCapture};
+use ohv_desktop::clipboard::{copy_to_clipboard, deliver_text};
+use ohv_desktop::session::{DesktopSession, SessionPhase};
+use ohv_desktop::storage::{AppPaths, DEFAULT_MIC_LABEL, DEFAULT_MODEL_ID, MAX_HISTORY_ITEMS};
 use ohv_m3e_theme::{M3ETheme, ThemeMode};
-use ohv_speech_ffi::{HybridVadConfig, HybridVadGate, VadEvent};
-use ohv_ui_app::{
-    DesktopAppShell, DesktopAppState, DesktopCommand, HistoryItem, ModelCardState, VadSettingsState,
-};
+use ohv_ui_app::{DesktopAppShell, DesktopAppState, DesktopCommand, HistoryItem, ModelCardState};
 use ohv_ui_overlay::pill::{OverlayEvent, VoiceOverlayPill};
-use ohv_win_io::PcmRingBuffer;
-
-use crate::asr_worker::{download_model, find_catalog_entry, scan_model_cards, AsrEngineManager};
-use crate::audio_capture::{list_input_devices, LiveMicCapture};
-use crate::clipboard::{copy_to_clipboard, deliver_text};
-use crate::storage::{now_hms, AppPaths, DEFAULT_MIC_LABEL};
 
 /// Updates streamed from the real-time backend worker to the GPUI foreground loop.
 enum BackendUpdate {
@@ -55,35 +46,15 @@ enum BackendUpdate {
         model_id: String,
         pct: u8,
     },
+    DownloadFinished {
+        model_id: String,
+    },
     ActiveModelChanged(String),
     HistoryCleared,
     Notice {
         message: String,
         is_error: bool,
     },
-}
-
-struct LiveOverlayHost {
-    pill: Entity<VoiceOverlayPill>,
-}
-
-impl LiveOverlayHost {
-    fn new(pill: Entity<VoiceOverlayPill>) -> Self {
-        Self { pill }
-    }
-}
-
-impl Render for LiveOverlayHost {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = M3ETheme::current(cx);
-        div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size_full()
-            .bg(theme.colors.surface)
-            .child(self.pill.clone())
-    }
 }
 
 struct OverlayDemoHost {
@@ -153,15 +124,6 @@ fn create_application() -> gpui::Application {
     ))
 }
 
-fn build_vad_config(vad: &VadSettingsState) -> HybridVadConfig {
-    let mut cfg = HybridVadConfig::default();
-    cfg.preroll_ms = vad.preroll_ms as u32;
-    cfg.silence_close_ms = vad.silence_close_ms as u32;
-    cfg.speech_ratio = vad.speech_ratio;
-    cfg.min_speech_rms = vad.min_speech_rms;
-    cfg
-}
-
 fn spawn_backend_thread(
     paths: AppPaths,
     cmd_rx: Receiver<DesktopCommand>,
@@ -170,21 +132,10 @@ fn spawn_backend_thread(
     thread::Builder::new()
         .name("ohv-backend".to_string())
         .spawn(move || {
-            let mut config = paths.load_config();
-            if find_catalog_entry(&config.active_model_id).is_none() {
-                config.active_model_id = "haas-ja-v1.0:q4_k".to_string();
-                let _ = paths.save_config(&config);
-            }
-            let mut history = paths.load_history();
-            let ring = Arc::new(PcmRingBuffer::with_capacity_pow2(32_768));
-            let mut vad_gate = HybridVadGate::new(build_vad_config(&config.vad_state()), None);
-            let formatter = FormattingPipeline::new(FastLexicon::empty(), Tier0Config::default());
+            let mut session = DesktopSession::new(paths.clone());
             let mut asr_mgr = AsrEngineManager::new();
-
             let mut active_capture: Option<LiveMicCapture> = None;
-            let mut recorded_pcm: Vec<f32> = Vec::with_capacity(16_000 * 30);
-            let mut frame_buf = [0.0f32; 160];
-            let mut vad_elapsed_ms: f32 = 0.0;
+            let in_flight_downloads = Arc::new(Mutex::new(std::collections::HashSet::<String>::new()));
 
             loop {
                 // 1. Drain all pending UI commands without blocking audio processing
@@ -197,21 +148,15 @@ fn spawn_backend_thread(
 
                     match cmd {
                         DesktopCommand::StartRecording => {
-                            if active_capture.is_some() {
+                            if active_capture.is_some() || session.phase() != SessionPhase::Idle {
                                 continue;
                             }
-                            recorded_pcm.clear();
-                            vad_elapsed_ms = 0.0;
-                            vad_gate =
-                                HybridVadGate::new(build_vad_config(&config.vad_state()), None);
-                            // Drain any stale samples from the ring buffer
-                            while ring.pop_into(&mut frame_buf) > 0 {}
-
                             match LiveMicCapture::start(
-                                config.microphone.as_deref(),
-                                Arc::clone(&ring),
+                                session.config().microphone.as_deref(),
+                                session.ring(),
                             ) {
                                 Ok(cap) => {
+                                    session.start_recording();
                                     let _ = ui_tx.send(BackendUpdate::RecordingStarted {
                                         device_name: cap.device_name().to_string(),
                                         sample_rate: cap.sample_rate(),
@@ -228,7 +173,7 @@ fn spawn_backend_thread(
                         }
                         DesktopCommand::CancelRecording => {
                             active_capture = None;
-                            recorded_pcm.clear();
+                            session.cancel_recording();
                             let _ = ui_tx.send(BackendUpdate::RecordingStopped);
                             let _ = ui_tx.send(BackendUpdate::Notice {
                                 message: "録音をキャンセルしました".to_string(),
@@ -237,28 +182,19 @@ fn spawn_backend_thread(
                         }
                         DesktopCommand::StopAndRecognize => {
                             active_capture = None;
-                            while ring.pop_into(&mut frame_buf) > 0 {
-                                recorded_pcm.extend_from_slice(&frame_buf);
-                            }
-                            let pcm = std::mem::take(&mut recorded_pcm);
+                            let Some(pcm) = session.stop_and_take_pcm() else {
+                                let _ = ui_tx.send(BackendUpdate::RecordingStopped);
+                                continue;
+                            };
                             run_recognition_pipeline(
+                                &mut session,
                                 &pcm,
-                                vad_elapsed_ms,
-                                &config,
-                                &paths,
-                                &mut history,
-                                &formatter,
                                 &mut asr_mgr,
                                 &ui_tx,
                             );
                         }
                         DesktopCommand::SelectInputDevice(dev) => {
-                            config.microphone = if dev == DEFAULT_MIC_LABEL {
-                                None
-                            } else {
-                                Some(dev.clone())
-                            };
-                            let _ = paths.save_config(&config);
+                            let _ = session.select_input_device(&dev);
                             let _ = ui_tx.send(BackendUpdate::Notice {
                                 message: format!("入力デバイスを「{dev}」に変更しました"),
                                 is_error: false,
@@ -268,82 +204,105 @@ fn spawn_backend_thread(
                             let devices = list_input_devices();
                             let _ = ui_tx.send(BackendUpdate::DevicesRefreshed(devices));
                         }
-                        DesktopCommand::SelectModel(model_id) => {
-                            config.active_model_id = model_id.clone();
-                            let _ = paths.save_config(&config);
-                            let _ = ui_tx.send(BackendUpdate::ActiveModelChanged(model_id.clone()));
-                            let _ = ui_tx.send(BackendUpdate::Notice {
-                                message: format!("アクティブモデルを {model_id} に切り替えました"),
-                                is_error: false,
-                            });
-                        }
-                        DesktopCommand::DownloadModel(model_id) => {
-                            if let Some(entry) = find_catalog_entry(&model_id) {
-                                let dl_paths = paths.clone();
-                                let dl_tx = ui_tx.clone();
-                                let id_owned = model_id.clone();
-                                thread::spawn(move || {
-                                    let _ = dl_tx.send(BackendUpdate::Notice {
-                                        message: format!(
-                                            "{} のダウンロードを開始しました...",
-                                            entry.name
-                                        ),
-                                        is_error: false,
-                                    });
-                                    let res = download_model(entry, &dl_paths.models_dir, |pct| {
-                                        let _ = dl_tx.send(BackendUpdate::DownloadProgress {
-                                            model_id: id_owned.clone(),
-                                            pct,
-                                        });
-                                    });
-                                    let cards = scan_model_cards(&dl_paths.models_dir);
-                                    let _ = dl_tx.send(BackendUpdate::ModelsRefreshed(cards));
-                                    match res {
-                                        Ok(_) => {
-                                            let _ = dl_tx.send(BackendUpdate::Notice {
-                                                message: format!(
-                                                    "{} のダウンロードが完了しました。「使用する」で有効化できます。",
-                                                    entry.name
-                                                ),
-                                                is_error: false,
-                                            });
-                                        }
-                                        Err(err) => {
-                                            let _ = dl_tx.send(BackendUpdate::Notice {
-                                                message: err,
-                                                is_error: true,
-                                            });
-                                        }
-                                    }
+                        DesktopCommand::SelectModel(model_id) => match session.select_model(&model_id) {
+                            Ok(valid_id) => {
+                                let _ = ui_tx.send(BackendUpdate::ActiveModelChanged(valid_id.clone()));
+                                let _ = ui_tx.send(BackendUpdate::Notice {
+                                    message: format!("アクティブモデルを {valid_id} に切り替えました"),
+                                    is_error: false,
                                 });
                             }
+                            Err(err) => {
+                                let _ = ui_tx.send(BackendUpdate::Notice {
+                                    message: err,
+                                    is_error: true,
+                                });
+                            }
+                        },
+                        DesktopCommand::DownloadModel(model_id) => {
+                            let Some(entry) = find_catalog_entry(&model_id) else {
+                                let _ = ui_tx.send(BackendUpdate::Notice {
+                                    message: format!("不明なモデル ID: {model_id}"),
+                                    is_error: true,
+                                });
+                                continue;
+                            };
+                            let already_running = {
+                                let mut guard = in_flight_downloads.lock().unwrap_or_else(|e| e.into_inner());
+                                !guard.insert(model_id.clone())
+                            };
+                            if already_running {
+                                let _ = ui_tx.send(BackendUpdate::Notice {
+                                    message: format!("{} はすでにダウンロード中です", entry.name),
+                                    is_error: false,
+                                });
+                                continue;
+                            }
+
+                            let dl_paths = paths.clone();
+                            let dl_tx = ui_tx.clone();
+                            let id_owned = model_id.clone();
+                            let tracker = Arc::clone(&in_flight_downloads);
+                            thread::spawn(move || {
+                                let _ = dl_tx.send(BackendUpdate::Notice {
+                                    message: format!(
+                                        "{} のダウンロードを開始しました...",
+                                        entry.name
+                                    ),
+                                    is_error: false,
+                                });
+                                let res = download_model(entry, &dl_paths.models_dir, |pct| {
+                                    let _ = dl_tx.send(BackendUpdate::DownloadProgress {
+                                        model_id: id_owned.clone(),
+                                        pct,
+                                    });
+                                });
+                                {
+                                    let mut guard = tracker.lock().unwrap_or_else(|e| e.into_inner());
+                                    guard.remove(&id_owned);
+                                }
+                                let _ = dl_tx.send(BackendUpdate::DownloadFinished {
+                                    model_id: id_owned.clone(),
+                                });
+                                let cards = scan_model_cards(&dl_paths.models_dir);
+                                let _ = dl_tx.send(BackendUpdate::ModelsRefreshed(cards));
+                                match res {
+                                    Ok(_) => {
+                                        let _ = dl_tx.send(BackendUpdate::Notice {
+                                            message: format!(
+                                                "{} のダウンロードが完了しました。「使用する」で有効化できます。",
+                                                entry.name
+                                            ),
+                                            is_error: false,
+                                        });
+                                    }
+                                    Err(err) => {
+                                        let _ = dl_tx.send(BackendUpdate::Notice {
+                                            message: err,
+                                            is_error: true,
+                                        });
+                                    }
+                                }
+                            });
                         }
                         DesktopCommand::UpdateVad(vad) => {
-                            config.apply_vad(&vad);
-                            vad_gate = HybridVadGate::new(build_vad_config(&vad), None);
-                            let _ = paths.save_config(&config);
+                            let _ = session.update_vad(&vad);
                         }
                         DesktopCommand::ResetVad => {
-                            let def = VadSettingsState::default();
-                            config.apply_vad(&def);
-                            vad_gate = HybridVadGate::new(build_vad_config(&def), None);
-                            let _ = paths.save_config(&config);
+                            let _ = session.reset_vad();
                             let _ = ui_tx.send(BackendUpdate::Notice {
                                 message: "VAD 感度を既定値に戻しました".to_string(),
                                 is_error: false,
                             });
                         }
                         DesktopCommand::UpdateInput(input) => {
-                            config.apply_input(&input);
-                            let _ = paths.save_config(&config);
+                            let _ = session.update_input(&input);
                         }
                         DesktopCommand::UpdateDisplay(display) => {
-                            config.apply_display(&display);
-                            let _ = paths.save_config(&config);
+                            let _ = session.update_display(&display);
                         }
                         DesktopCommand::UpdateFormat(fmt) => {
-                            config.apply_format(&fmt);
-                            let _ = paths.save_config(&config);
+                            let _ = session.update_format(&fmt);
                         }
                         DesktopCommand::CopyText(text) => {
                             if let Err(err) = copy_to_clipboard(&text) {
@@ -354,70 +313,27 @@ fn spawn_backend_thread(
                             }
                         }
                         DesktopCommand::ClearHistory => {
-                            history.clear();
-                            let _ = paths.save_history(&history);
+                            let _ = session.clear_history();
                             let _ = ui_tx.send(BackendUpdate::HistoryCleared);
                         }
                     }
                 }
 
                 // 2. Drain real-time audio frames while recording
-                if active_capture.is_some() {
-                    let mut processed_any = false;
-                    loop {
-                        let n = ring.pop_into(&mut frame_buf);
-                        if n == 0 {
-                            break;
-                        }
-                        processed_any = true;
-                        let slice = &frame_buf[..n];
-                        recorded_pcm.extend_from_slice(slice);
-
-                        let (rms, peak) = compute_level(slice);
-                        let t_vad = Instant::now();
-                        let mut is_speech = rms >= config.segment.min_speech_rms;
-                        let mut auto_utterance: Option<Vec<f32>> = None;
-
-                        if let Ok(events) = vad_gate.push_frame(slice) {
-                            vad_elapsed_ms = t_vad.elapsed().as_secs_f32() * 1000.0;
-                            for ev in events {
-                                match ev {
-                                    VadEvent::PreGateOnset | VadEvent::SpeechConfirmed { .. } => {
-                                        is_speech = true;
-                                    }
-                                    VadEvent::PreGateFalseAlarm => {
-                                        is_speech = false;
-                                    }
-                                    VadEvent::UtteranceReady { pcm, .. } => {
-                                        auto_utterance = Some(pcm);
-                                    }
-                                }
-                            }
-                        }
-
+                if active_capture.is_some() && session.phase() == SessionPhase::Recording {
+                    let step = session.drain_audio_step();
+                    let had_audio = !step.telemetry.is_empty();
+                    for sample in step.telemetry {
                         let _ = ui_tx.send(BackendUpdate::AudioTelemetry {
-                            rms,
-                            peak,
-                            is_speech,
+                            rms: sample.rms,
+                            peak: sample.peak,
+                            is_speech: sample.is_speech,
                         });
-
-                        if let Some(utt_pcm) = auto_utterance {
-                            active_capture = None;
-                            recorded_pcm.clear();
-                            run_recognition_pipeline(
-                                &utt_pcm,
-                                vad_elapsed_ms,
-                                &config,
-                                &paths,
-                                &mut history,
-                                &formatter,
-                                &mut asr_mgr,
-                                &ui_tx,
-                            );
-                            break;
-                        }
                     }
-                    if !processed_any {
+                    if let Some(utt_pcm) = step.completed_pcm {
+                        active_capture = None;
+                        run_recognition_pipeline(&mut session, &utt_pcm, &mut asr_mgr, &ui_tx);
+                    } else if !had_audio {
                         thread::sleep(Duration::from_millis(8));
                     }
                 } else {
@@ -428,31 +344,23 @@ fn spawn_backend_thread(
         .expect("failed to spawn ohv-backend thread");
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_recognition_pipeline(
+    session: &mut DesktopSession,
     pcm: &[f32],
-    vad_ms: f32,
-    config: &storage::AppConfig,
-    paths: &AppPaths,
-    history: &mut Vec<HistoryItem>,
-    formatter: &FormattingPipeline,
     asr_mgr: &mut AsrEngineManager,
     ui_tx: &Sender<BackendUpdate>,
 ) {
     let _ = ui_tx.send(BackendUpdate::RecognizingStarted);
+    let vad_ms = session.vad_elapsed_ms();
+    let model_id = session.config().active_model_id.clone();
+    let models_dir = session.paths().models_dir.clone();
+    let auto_copy = session.config().auto_copy;
+    let auto_paste = session.config().auto_paste;
 
-    match asr_mgr.transcribe(&config.active_model_id, &paths.models_dir, pcm) {
+    match asr_mgr.transcribe(&model_id, &models_dir, pcm) {
         Ok(asr) => {
-            let t_fmt = Instant::now();
-            let formatted = formatter.format(&asr.raw_text, FormatProfile::General);
-            let format_ms = t_fmt.elapsed().as_secs_f32() * 1000.0;
-            let text = if formatted.text.trim().is_empty() {
-                asr.raw_text
-            } else {
-                formatted.text
-            };
-
-            let paste_ms = match deliver_text(&text, config.auto_copy, config.auto_paste) {
+            let committed = session.commit_transcription(&asr.raw_text, vad_ms, asr.asr_ms, 0.0);
+            let paste_ms = match deliver_text(&committed.item.text, auto_copy, auto_paste) {
                 Ok(ms) => ms,
                 Err(err) => {
                     let _ = ui_tx.send(BackendUpdate::Notice {
@@ -462,26 +370,19 @@ fn run_recognition_pipeline(
                     0.0
                 }
             };
-
-            let total_ms = vad_ms + asr.asr_ms + format_ms + paste_ms;
-            let item = HistoryItem {
-                timestamp: now_hms(),
-                text,
-                total_ms,
-                model_id: config.active_model_id.clone(),
-            };
-            history.insert(0, item.clone());
-            let _ = paths.save_history(history);
+            let mut item = committed.item;
+            item.total_ms += paste_ms;
 
             let _ = ui_tx.send(BackendUpdate::UtteranceCommitted {
                 item,
                 vad_ms,
                 asr_ms: asr.asr_ms,
-                format_ms,
+                format_ms: committed.format_ms,
                 paste_ms,
             });
         }
         Err(err) => {
+            session.abort_recognition();
             let _ = ui_tx.send(BackendUpdate::RecordingStopped);
             let _ = ui_tx.send(BackendUpdate::Notice {
                 message: err,
@@ -489,22 +390,6 @@ fn run_recognition_pipeline(
             });
         }
     }
-}
-
-fn compute_level(frame: &[f32]) -> (f32, f32) {
-    if frame.is_empty() {
-        return (0.0, 0.0);
-    }
-    let mut sum_sq = 0.0f32;
-    let mut peak = 0.0f32;
-    for &s in frame {
-        let a = s.abs();
-        sum_sq += s * s;
-        if a > peak {
-            peak = a;
-        }
-    }
-    ((sum_sq / frame.len() as f32).sqrt(), peak)
 }
 
 fn main() {
@@ -571,7 +456,7 @@ fn main() {
         let active_model_id = if find_catalog_entry(&config.active_model_id).is_some() {
             config.active_model_id.clone()
         } else {
-            "haas-ja-v1.0:q4_k".to_string()
+            DEFAULT_MODEL_ID.to_string()
         };
 
         let mut app_state = DesktopAppState::default();
@@ -624,6 +509,9 @@ fn main() {
                 }
             };
 
+            let mut active_dl_pct: std::collections::HashMap<String, u8> =
+                std::collections::HashMap::new();
+
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
@@ -651,7 +539,6 @@ fn main() {
                                         st.live_rms = *rms;
                                         st.live_peak = *peak;
                                         st.is_speech_detected = *is_speech;
-                                        // Shift 24-bar rolling waveform left
                                         st.waveform_bars.rotate_left(1);
                                         let norm = (*rms * 14.0).clamp(0.05, 1.0);
                                         st.waveform_bars[23] = norm;
@@ -662,8 +549,7 @@ fn main() {
                                     } => {
                                         st.is_listening = true;
                                         st.is_recognizing = false;
-                                        st.status_label =
-                                            format!("録音中 ({}Hz)", sample_rate);
+                                        st.status_label = format!("録音中 ({}Hz)", sample_rate);
                                         st.partial_transcript =
                                             format!("「{device_name}」から音声を取得しています...");
                                         st.notice_message = None;
@@ -707,6 +593,9 @@ fn main() {
                                         st.last_format_ms = *format_ms;
                                         st.last_paste_ms = *paste_ms;
                                         st.history.insert(0, item.clone());
+                                        if st.history.len() > MAX_HISTORY_ITEMS {
+                                            st.history.truncate(MAX_HISTORY_ITEMS);
+                                        }
                                         st.notice_message = Some(format!(
                                             "認識完了 ({:.1}ms) — クリップボードに反映しました",
                                             item.total_ms
@@ -725,13 +614,28 @@ fn main() {
                                         st.notice_is_error = false;
                                     }
                                     BackendUpdate::ModelsRefreshed(cards) => {
-                                        st.models = cards.clone();
+                                        let mut next_cards = cards.clone();
+                                        for c in &mut next_cards {
+                                            if let Some(&pct) = active_dl_pct.get(&c.id) {
+                                                c.downloading_pct = Some(pct);
+                                            }
+                                        }
+                                        st.models = next_cards;
                                     }
                                     BackendUpdate::DownloadProgress { model_id, pct } => {
+                                        active_dl_pct.insert(model_id.clone(), *pct);
                                         if let Some(m) =
                                             st.models.iter_mut().find(|m| &m.id == model_id)
                                         {
                                             m.downloading_pct = Some(*pct);
+                                        }
+                                    }
+                                    BackendUpdate::DownloadFinished { model_id } => {
+                                        active_dl_pct.remove(model_id);
+                                        if let Some(m) =
+                                            st.models.iter_mut().find(|m| &m.id == model_id)
+                                        {
+                                            m.downloading_pct = None;
                                         }
                                     }
                                     BackendUpdate::ActiveModelChanged(id) => {

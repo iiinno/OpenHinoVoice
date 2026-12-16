@@ -6,10 +6,13 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ohv_speech_ffi::{LoadParams, SpeechLibrary, SpeechModel, TranscribeOptions};
 use ohv_ui_app::ModelCardState;
+
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy)]
 pub struct CatalogEntry {
@@ -203,6 +206,13 @@ pub fn resolve_installed_model_path(models_dir: &Path, entry: &CatalogEntry) -> 
 
 pub fn scan_model_cards(models_dir: &Path) -> Vec<ModelCardState> {
     let cache = query_speech_cache_paths();
+    scan_model_cards_in_dir(models_dir, &cache)
+}
+
+pub fn scan_model_cards_in_dir(
+    models_dir: &Path,
+    cache: &HashMap<String, PathBuf>,
+) -> Vec<ModelCardState> {
     DESKTOP_MODEL_CATALOG
         .iter()
         .map(|entry| {
@@ -232,7 +242,13 @@ pub fn download_model(
 ) -> Result<PathBuf, String> {
     fs::create_dir_all(models_dir).map_err(|e| format!("models フォルダ作成に失敗: {e}"))?;
     let final_path = model_file_path(models_dir, entry);
-    let part_path = final_path.with_extension("part");
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let part_path = models_dir.join(format!(
+        ".{}.{}.{}.part",
+        entry.filename,
+        std::process::id(),
+        seq
+    ));
 
     let agent = ureq::AgentBuilder::new()
         .redirects(10)
@@ -373,7 +389,9 @@ fn transcribe_via_cli(model_path: &Path, pcm_16k: &[f32]) -> Result<AsrTranscrip
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let wav_path = std::env::temp_dir().join(format!("ohv_utt_{stamp}.wav"));
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let wav_path =
+        std::env::temp_dir().join(format!("ohv_utt_{}_{}_{}.wav", std::process::id(), stamp, seq));
     write_wav_16k_mono(&wav_path, pcm_16k)?;
 
     let t0 = Instant::now();
@@ -407,9 +425,9 @@ fn transcribe_via_cli(model_path: &Path, pcm_16k: &[f32]) -> Result<AsrTranscrip
     Err("speech.cpp エンジンが見つかりません（libspeech または speech コマンドが必要です）。".to_string())
 }
 
-fn write_wav_16k_mono(path: &Path, pcm: &[f32]) -> Result<(), String> {
+pub fn write_wav_16k_mono(path: &Path, pcm: &[f32]) -> Result<(), String> {
     let mut f = File::create(path).map_err(|e| format!("一時WAV作成に失敗: {e}"))?;
-    let data_bytes = (pcm.len() * 2) as u32;
+    let data_bytes = (pcm.len().saturating_mul(2)).min(u32::MAX as usize - 36) as u32;
     let riff_size = 36 + data_bytes;
     let sample_rate: u32 = 16_000;
     let byte_rate: u32 = sample_rate * 2;
@@ -433,9 +451,9 @@ fn write_wav_16k_mono(path: &Path, pcm: &[f32]) -> Result<(), String> {
     f.write_all(&data_bytes.to_le_bytes())
         .map_err(|e| e.to_string())?;
 
-    for &s in pcm {
-        let clamped = s.clamp(-1.0, 1.0);
-        let i = (clamped * i16::MAX as f32) as i16;
+    for &s in pcm.iter().take((data_bytes / 2) as usize) {
+        let clean = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 };
+        let i = (clean * i16::MAX as f32) as i16;
         f.write_all(&i.to_le_bytes()).map_err(|e| e.to_string())?;
     }
     Ok(())

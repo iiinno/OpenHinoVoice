@@ -16,3 +16,6 @@ windows = { version = "0.58", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[dev-dependencies]
+tear-pbt = { git = "https://github.com/anomalyco/tear", branch = "dev" }

@@ -13,6 +13,7 @@ members = [
     "crates/ohv-mobile-ffi",
     "crates/ohv-desktop",
     "crates/ohv-e2e-harness",
+    "crates/ohv-tear-tests",
 ]
 
 [package]
