@@ -27,7 +27,7 @@ pub fn render_history(
                 })),
         )
         .child(
-            M3Chip::new("超高速（50ms未満）", filter == HistoryFilter::FastUnder50Ms)
+            M3Chip::new("< 50ms", filter == HistoryFilter::FastUnder50Ms)
                 .id("history-filter-fast")
                 .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                     if this.history_filter != HistoryFilter::FastUnder50Ms {
@@ -39,8 +39,8 @@ pub fn render_history(
 
     if !shell.state.history.is_empty() {
         filter_bar = filter_bar.child(
-            M3Button::new("history-clear-all", "すべて消す")
-                .variant(M3ButtonVariant::Outlined)
+            M3Button::new("history-clear-all", "クリア")
+                .variant(M3ButtonVariant::Text)
                 .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                     this.dispatch_desktop(DesktopCommand::ClearHistory);
                     this.last_copied_index = None;
@@ -61,18 +61,17 @@ pub fn render_history(
                 .child(
                     div()
                         .text_size(theme.typography.title_large.font_size)
-                        .child("入力履歴"),
+                        .child("履歴"),
                 )
                 .child(filter_bar),
         );
 
     if shell.state.history.is_empty() {
         root = root.child(
-            M3Card::new(M3CardVariant::Outlined).child(
-                div()
-                    .text_color(theme.colors.on_surface_variant)
-                    .child("まだ履歴がありません。ホームから音声入力すると、ここに残ります。"),
-            ),
+            div()
+                .py(px(24.0))
+                .text_color(theme.colors.on_surface_variant)
+                .child("履歴はまだありません"),
         );
     } else {
         let filtered: Vec<(usize, _)> = shell
@@ -88,18 +87,17 @@ pub fn render_history(
 
         if filtered.is_empty() {
             root = root.child(
-                M3Card::new(M3CardVariant::Outlined).child(
-                    div()
-                        .text_color(theme.colors.on_surface_variant)
-                        .child("50ms未満で変換できた履歴はまだありません。"),
-                ),
+                div()
+                    .py(px(24.0))
+                    .text_color(theme.colors.on_surface_variant)
+                    .child("該当する履歴がありません"),
             );
         } else {
             root = root.children(filtered.into_iter().map(|(idx, item)| {
                 let text_to_copy = item.text.clone();
                 let is_copied = shell.last_copied_index == Some(idx);
 
-                M3Card::new(M3CardVariant::Elevated)
+                M3Card::new(M3CardVariant::Outlined)
                     .child(
                         div()
                             .flex()
@@ -121,7 +119,7 @@ pub fn render_history(
                                     .child(
                                         M3Button::new(
                                             SharedString::from(format!("history-copy-{idx}")),
-                                            if is_copied { "コピー済み" } else { "コピー" },
+                                            if is_copied { "コピー済" } else { "コピー" },
                                         )
                                         .variant(M3ButtonVariant::Tonal)
                                         .on_click(cx.listener(

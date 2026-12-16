@@ -8,7 +8,6 @@ use crate::shell::{DesktopAppShell, DesktopAppState, DesktopCommand};
 
 fn display_toggle_row(
     title: &'static str,
-    description: &'static str,
     control: impl IntoElement,
     theme: &M3ETheme,
 ) -> impl IntoElement {
@@ -20,21 +19,9 @@ fn display_toggle_row(
         .py(px(4.0))
         .child(
             div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(theme.typography.body_medium.font_size)
-                        .text_color(theme.colors.on_surface)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(theme.typography.label_medium.font_size)
-                        .text_color(theme.colors.on_surface_variant)
-                        .child(description),
-                ),
+                .text_size(theme.typography.body_medium.font_size)
+                .text_color(theme.colors.on_surface)
+                .child(title),
         )
         .child(control)
 }
@@ -113,7 +100,7 @@ pub fn render_display(
         .flex_wrap()
         .gap(px(8.0))
         .children(
-            [("top", "画面の上端"), ("caret", "入力カーソルの近く")]
+            [("top", "画面上端"), ("caret", "カーソル付近")]
                 .into_iter()
                 .map(|(val, label)| {
                     let selected = d.caption_position == val;
@@ -161,52 +148,53 @@ pub fn render_display(
         .child(
             div()
                 .text_size(theme.typography.title_large.font_size)
-                .child("表示と効果音"),
+                .child("表示と音"),
         )
         .child(
             M3Card::new(M3CardVariant::Elevated)
                 .child(
                     div()
                         .text_size(theme.typography.title_medium.font_size)
-                        .child("見た目とミニウィンドウ"),
+                        .child("外観・オーバーレイ"),
                 )
-                .child(
-                    div()
-                        .text_size(theme.typography.label_medium.font_size)
-                        .text_color(theme.colors.on_surface_variant)
-                        .child("カラーテーマ"),
-                )
-                .child(theme_chips)
                 .child(
                     div()
                         .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .pt(px(6.0))
+                        .items_center()
+                        .justify_between()
                         .child(
                             div()
                                 .text_size(theme.typography.body_medium.font_size)
-                                .child("ミニウィンドウの大きさ"),
+                                .child("テーマ"),
                         )
-                        .child(
-                            div()
-                                .text_size(theme.typography.label_medium.font_size)
-                                .text_color(theme.colors.on_surface_variant)
-                                .child("録音中に画面へ浮かぶ小さな表示のサイズを選びます"),
-                        ),
+                        .child(theme_chips),
                 )
-                .child(hud_chips),
-        )
-        .child(
-            M3Card::new(M3CardVariant::Elevated)
                 .child(
                     div()
-                        .text_size(theme.typography.title_medium.font_size)
-                        .child("録音中のリアルタイム字幕"),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(theme.typography.body_medium.font_size)
+                                .child("オーバーレイサイズ"),
+                        )
+                        .child(hud_chips),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(theme.typography.body_medium.font_size)
+                                .child("表示位置"),
+                        )
+                        .child(cap_pos_chips),
                 )
                 .child(display_toggle_row(
-                    "話している文字をリアルタイム表示",
-                    "録音中のミニウィンドウに認識途中の文章を表示します",
+                    "リアルタイム字幕",
                     M3Switch::new("live-caption-switch", d.live_caption).on_toggle(
                         move |checked, _w, cx| {
                             live_cap_view.update(cx, |this, cx| {
@@ -221,8 +209,7 @@ pub fn render_display(
                     &theme,
                 ))
                 .child(display_toggle_row(
-                    "1秒ごとの途中結果を表示",
-                    "話し終える前でもおおよその変換結果を確認できます",
+                    "途中結果の逐次表示（1秒ごと）",
                     M3Switch::new("partial-caption-switch", d.partial_caption).on_toggle(
                         move |checked, _w, cx| {
                             partial_cap_view.update(cx, |this, cx| {
@@ -235,26 +222,17 @@ pub fn render_display(
                         },
                     ),
                     &theme,
-                ))
-                .child(
-                    div()
-                        .text_size(theme.typography.label_medium.font_size)
-                        .text_color(theme.colors.on_surface_variant)
-                        .pt(px(4.0))
-                        .child("表示する場所"),
-                )
-                .child(cap_pos_chips),
+                )),
         )
         .child(
-            M3Card::new(M3CardVariant::Elevated)
+            M3Card::new(M3CardVariant::Outlined)
                 .child(
                     div()
                         .text_size(theme.typography.title_medium.font_size)
                         .child("効果音"),
                 )
                 .child(display_toggle_row(
-                    "操作に合わせて効果音を鳴らす",
-                    "録音開始・確定・エラーを音でお知らせします",
+                    "操作音",
                     M3Switch::new("sounds-switch", d.sounds).on_toggle(move |checked, _w, cx| {
                         sounds_view.update(cx, |this, cx| {
                             this.state.display.sounds = checked;
@@ -267,8 +245,7 @@ pub fn render_display(
                     &theme,
                 ))
                 .child(display_toggle_row(
-                    "アプリ起動時の音",
-                    "OpenHinoVoice が起動したときに短い音を鳴らします",
+                    "起動音",
                     M3Switch::new("startup-sound-switch", d.startup_sound).on_toggle(
                         move |checked, _w, cx| {
                             startup_sound_view.update(cx, |this, cx| {
@@ -291,13 +268,14 @@ pub fn render_display(
                         .pt(px(4.0))
                         .child({
                             let vol_view = cx.entity();
-                            M3Slider::new("効果音の音量", d.volume as f32, 0.0, 100.0, "%")
+                            M3Slider::new("音量", d.volume as f32, 0.0, 100.0, "%")
                                 .id("vol-slider-track")
                                 .step(5.0)
                                 .integer(true)
                                 .on_change(move |val, _window, cx| {
                                     vol_view.update(cx, |this, cx| {
-                                        this.state.display.volume = val.round().clamp(0.0, 100.0) as u8;
+                                        this.state.display.volume =
+                                            val.round().clamp(0.0, 100.0) as u8;
                                         this.dispatch_desktop(DesktopCommand::UpdateDisplay(
                                             this.state.display.clone(),
                                         ));
@@ -337,11 +315,16 @@ pub fn render_display(
                 )
                 .child(
                     div()
-                        .text_size(theme.typography.label_medium.font_size)
-                        .text_color(theme.colors.on_surface_variant)
+                        .flex()
+                        .items_center()
+                        .justify_between()
                         .pt(px(4.0))
-                        .child("音色のタイプ"),
-                )
-                .child(sound_set_chips),
+                        .child(
+                            div()
+                                .text_size(theme.typography.body_medium.font_size)
+                                .child("音色"),
+                        )
+                        .child(sound_set_chips),
+                ),
         )
 }
