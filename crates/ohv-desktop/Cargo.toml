@@ -1,0 +1,17 @@
+[package]
+name = "ohv-desktop"
+version = "1.0.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "OpenHinoVoice v1.0 native GPUI + Material 3 Expressive desktop application binary"
+publish = false
+
+[dependencies]
+gpui = "0.3.0"
+ohv-core = { path = "../ohv-core" }
+ohv-format-fast = { path = "../ohv-format-fast" }
+ohv-m3e-theme = { path = "../ohv-m3e-theme" }
+ohv-speech-ffi = { path = "../ohv-speech-ffi" }
+ohv-ui-app = { path = "../ohv-ui-app" }
+ohv-ui-overlay = { path = "../ohv-ui-overlay" }
+ohv-win-io = { path = "../ohv-win-io" }

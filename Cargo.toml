@@ -1,3 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    ".",
+    "crates/ohv-core",
+    "crates/ohv-haas-ternary",
+    "crates/ohv-speech-ffi",
+    "crates/ohv-format-fast",
+    "crates/ohv-m3e-theme",
+    "crates/ohv-ui-app",
+    "crates/ohv-ui-overlay",
+    "crates/ohv-win-io",
+    "crates/ohv-mobile-ffi",
+    "crates/ohv-desktop",
+    "crates/ohv-e2e-harness",
+]
+
 [package]
 name = "openhinovoice"
 version = "0.5.0"
