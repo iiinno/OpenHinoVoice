@@ -234,11 +234,11 @@ mod imp {
             let sess = self.ensure_session()?;
             let res = (|| {
                 self.send_key(&sess, KEY_LEFTCTRL, 1)?;
-                thread::sleep(Duration::from_millis(8));
+                thread::sleep(Duration::from_millis(16));
                 self.send_key(&sess, KEY_V, 1)?;
-                thread::sleep(Duration::from_millis(10));
+                thread::sleep(Duration::from_millis(24));
                 self.send_key(&sess, KEY_V, 0)?;
-                thread::sleep(Duration::from_millis(8));
+                thread::sleep(Duration::from_millis(16));
                 self.send_key(&sess, KEY_LEFTCTRL, 0)?;
                 Ok(())
             })();
