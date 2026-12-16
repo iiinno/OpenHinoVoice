@@ -1,5 +1,6 @@
-//! Real OpenHinoVoice ASR model catalog (all 8 official speech.cpp models),
-//! Hugging Face streaming downloader, speech.cpp cache detection, and local inference backend.
+//! Real OpenHinoVoice ASR model catalog (native Haas-ja-v1.0 Ternary + all 8 official speech.cpp models),
+//! Hugging Face streaming downloader with SHA-256 verification, speech.cpp cache detection,
+//! and local inference backends.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -9,10 +10,14 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ohv_haas_ternary::HaasTernaryEngine;
 use ohv_speech_ffi::{LoadParams, SpeechLibrary, SpeechModel, TranscribeOptions};
 use ohv_ui_app::ModelCardState;
+use sha2::{Digest, Sha256};
 
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub const HAAS_TERNARY_MODEL_ID: &str = "haas-ja-v1.0-ternary";
 
 #[derive(Debug, Clone, Copy)]
 pub struct CatalogEntry {
@@ -20,22 +25,38 @@ pub struct CatalogEntry {
     pub name: &'static str,
     pub engine_kind: &'static str,
     pub size_label: &'static str,
+    pub size_mb: u32,
     pub description: &'static str,
     pub filename: &'static str,
     pub download_url: &'static str,
+    pub sha256: &'static str,
     pub recommended: bool,
 }
 
-/// Official OpenHinoVoice speech.cpp Japanese ASR model catalog (matching `src/settings.rs`).
+/// Official OpenHinoVoice Japanese ASR model catalog (native Haas Ternary + speech.cpp models).
 pub const DESKTOP_MODEL_CATALOG: &[CatalogEntry] = &[
+    CatalogEntry {
+        id: HAAS_TERNARY_MODEL_ID,
+        name: "Haas-ja-v1.0 Ternary（日本語特化・超高速）",
+        engine_kind: "haas-ternary",
+        size_label: "167 MB",
+        size_mb: 167,
+        description: "ネイティブ超高速・日本語特化モデル。約167MBの軽量サイズで、追加ランタイム不要のまま軽快に動作します。",
+        filename: "haas-ja-ternary.safetensors",
+        download_url: "https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ternary/resolve/main/haas-ja-ternary.safetensors",
+        sha256: "d213d05ce39b86a345ed165eec036d3620b040c0945ca66508297b98d3b5d84f",
+        recommended: true,
+    },
     CatalogEntry {
         id: "haas-ja-v1.0:q4_k",
         name: "Haas v1.0 Q4_K",
         engine_kind: "speech.cpp",
         size_label: "0.35 GB",
+        size_mb: 358,
         description: "既定モデル。速度と日本語精度のバランスが最も良い標準量子化版。",
         filename: "Haas-616M-ja-v1.0-Q4_K.gguf",
         download_url: "https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF/resolve/main/Haas-616M-ja-v1.0-Q4_K.gguf",
+        sha256: "",
         recommended: true,
     },
     CatalogEntry {
@@ -43,9 +64,11 @@ pub const DESKTOP_MODEL_CATALOG: &[CatalogEntry] = &[
         name: "Haas v1.0 Q5_K",
         engine_kind: "speech.cpp",
         size_label: "0.43 GB",
+        size_mb: 440,
         description: "Q4_K より少し高精度なバランス版。",
         filename: "Haas-616M-ja-v1.0-Q5_K.gguf",
         download_url: "https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF/resolve/main/Haas-616M-ja-v1.0-Q5_K.gguf",
+        sha256: "",
         recommended: false,
     },
     CatalogEntry {
@@ -53,9 +76,11 @@ pub const DESKTOP_MODEL_CATALOG: &[CatalogEntry] = &[
         name: "Haas v1.0 Q6_K",
         engine_kind: "speech.cpp",
         size_label: "0.51 GB",
+        size_mb: 522,
         description: "Q8_0 に近い認識精度を保ちつつ容量を抑えたモデル。",
         filename: "Haas-616M-ja-v1.0-Q6_K.gguf",
         download_url: "https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF/resolve/main/Haas-616M-ja-v1.0-Q6_K.gguf",
+        sha256: "",
         recommended: false,
     },
     CatalogEntry {
@@ -63,9 +88,11 @@ pub const DESKTOP_MODEL_CATALOG: &[CatalogEntry] = &[
         name: "Haas v1.0 Q8_0",
         engine_kind: "speech.cpp",
         size_label: "0.66 GB",
+        size_mb: 676,
         description: "高精度版。メモリに余裕がある環境で正確さを重視したい場合向け。",
         filename: "Haas-616M-ja-v1.0-Q8_0.gguf",
         download_url: "https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF/resolve/main/Haas-616M-ja-v1.0-Q8_0.gguf",
+        sha256: "",
         recommended: false,
     },
     CatalogEntry {
@@ -73,9 +100,11 @@ pub const DESKTOP_MODEL_CATALOG: &[CatalogEntry] = &[
         name: "Haas 対話向け Q4_K",
         engine_kind: "speech.cpp",
         size_label: "0.35 GB",
+        size_mb: 358,
         description: "自然な話し言葉・対話の聞き取りに強い軽量モデル。",
         filename: "Haas-616M-ja-dialogue-v1.0-Q4_K.gguf",
         download_url: "https://huggingface.co/sakasegawa/Haas-ja-v1.0-dialogue-GGUF/resolve/main/Haas-616M-ja-dialogue-v1.0-Q4_K.gguf",
+        sha256: "",
         recommended: false,
     },
     CatalogEntry {
@@ -83,9 +112,11 @@ pub const DESKTOP_MODEL_CATALOG: &[CatalogEntry] = &[
         name: "Haas 対話向け Q8_0",
         engine_kind: "speech.cpp",
         size_label: "0.66 GB",
+        size_mb: 676,
         description: "自然な話し言葉・対話向けの高精度モデル。",
         filename: "Haas-616M-ja-dialogue-v1.0-Q8_0.gguf",
         download_url: "https://huggingface.co/sakasegawa/Haas-ja-v1.0-dialogue-GGUF/resolve/main/Haas-616M-ja-dialogue-v1.0-Q8_0.gguf",
+        sha256: "",
         recommended: false,
     },
     CatalogEntry {
@@ -93,9 +124,11 @@ pub const DESKTOP_MODEL_CATALOG: &[CatalogEntry] = &[
         name: "Kanaria v1.0",
         engine_kind: "speech.cpp",
         size_label: "0.28 GB",
+        size_mb: 287,
         description: "軽量・高速。スペックを抑えた PC でも軽快に動作します。",
         filename: "Kanaria-262M-v1.0-Q8_0.gguf",
         download_url: "https://huggingface.co/sakasegawa/kanaria-GGUF/resolve/main/Kanaria-262M-v1.0-Q8_0.gguf",
+        sha256: "",
         recommended: false,
     },
     CatalogEntry {
@@ -103,12 +136,37 @@ pub const DESKTOP_MODEL_CATALOG: &[CatalogEntry] = &[
         name: "ReazonSpeech v2",
         engine_kind: "speech.cpp",
         size_label: "0.63 GB",
+        size_mb: 645,
         description: "長めの発話や日本語放送音声に強い FastConformer モデル。",
         filename: "reazonspeech-nemo-619M-v2-Q8_0.gguf",
         download_url: "https://huggingface.co/sakasegawa/reazonspeech-nemo-v2-GGUF/resolve/main/reazonspeech-nemo-619M-v2-Q8_0.gguf",
+        sha256: "",
         recommended: false,
     },
 ];
+
+fn is_haas_ternary_entry(entry: &CatalogEntry) -> bool {
+    entry.id == HAAS_TERNARY_MODEL_ID || entry.filename.ends_with(".safetensors")
+}
+
+fn is_haas_ternary_model(model_id: &str, path: &Path) -> bool {
+    model_id == HAAS_TERNARY_MODEL_ID
+        || path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.eq_ignore_ascii_case("safetensors"))
+            .unwrap_or(false)
+}
+
+fn format_sha256_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
 
 pub fn find_catalog_entry(model_id: &str) -> Option<&'static CatalogEntry> {
     DESKTOP_MODEL_CATALOG.iter().find(|e| e.id == model_id)
@@ -200,6 +258,9 @@ pub fn resolve_installed_model_path(models_dir: &Path, entry: &CatalogEntry) -> 
     {
         return Some(local);
     }
+    if is_haas_ternary_entry(entry) {
+        return None;
+    }
     let cache = query_speech_cache_paths();
     cache.get(entry.id).cloned()
 }
@@ -220,7 +281,8 @@ pub fn scan_model_cards_in_dir(
                 .metadata()
                 .map(|m| m.is_file() && m.len() > 1024 * 1024)
                 .unwrap_or(false);
-            let installed = local_ok || cache.contains_key(entry.id);
+            let installed =
+                local_ok || (!is_haas_ternary_entry(entry) && cache.contains_key(entry.id));
             ModelCardState {
                 id: entry.id.to_string(),
                 name: entry.name.to_string(),
@@ -270,6 +332,11 @@ pub fn download_model(
     let mut reader = resp.into_reader();
     let mut file =
         File::create(&part_path).map_err(|e| format!("一時ファイル作成に失敗: {e}"))?;
+    let mut hasher = if !entry.sha256.is_empty() {
+        Some(Sha256::new())
+    } else {
+        None
+    };
     let mut buf = [0u8; 64 * 1024];
     let mut downloaded: u64 = 0;
     let mut last_pct: u8 = 0;
@@ -290,6 +357,9 @@ pub fn download_model(
             let _ = fs::remove_file(&part_path);
             return Err(format!("書き込みエラー: {e}"));
         }
+        if let Some(ref mut h) = hasher {
+            h.update(&buf[..n]);
+        }
         downloaded += n as u64;
         if total_bytes > 0 {
             let pct = ((downloaded.saturating_mul(100)) / total_bytes).min(100) as u8;
@@ -299,7 +369,10 @@ pub fn download_model(
             }
         }
     }
-    file.flush().map_err(|e| e.to_string())?;
+    if let Err(e) = file.flush() {
+        let _ = fs::remove_file(&part_path);
+        return Err(format!("書き込み完了処理に失敗: {e}"));
+    }
     drop(file);
 
     if downloaded < 1024 * 1024 {
@@ -310,8 +383,21 @@ pub fn download_model(
         ));
     }
 
-    fs::rename(&part_path, &final_path)
-        .map_err(|e| format!("モデルファイル配置に失敗: {e}"))?;
+    if let Some(hasher) = hasher {
+        let actual_sha256 = format_sha256_hex(&hasher.finalize());
+        if !actual_sha256.eq_ignore_ascii_case(entry.sha256) {
+            let _ = fs::remove_file(&part_path);
+            return Err(format!(
+                "モデル「{}」の SHA-256 検証に失敗しました（ファイル破損または改ざんの可能性があります）。再度ダウンロードしてください。",
+                entry.name
+            ));
+        }
+    }
+
+    if let Err(e) = fs::rename(&part_path, &final_path) {
+        let _ = fs::remove_file(&part_path);
+        return Err(format!("モデルファイル配置に失敗: {e}"));
+    }
     on_progress(100);
     Ok(final_path)
 }
@@ -321,10 +407,15 @@ pub struct AsrTranscription {
     pub asr_ms: f32,
 }
 
+enum LoadedEngine {
+    SpeechCpp(SpeechModel),
+    HaasTernary(HaasTernaryEngine),
+}
+
 pub struct AsrEngineManager {
     speech_lib: Option<SpeechLibrary>,
-    loaded_speech_id: Option<String>,
-    loaded_speech_model: Option<SpeechModel>,
+    loaded_model_id: Option<String>,
+    loaded_engine: Option<LoadedEngine>,
 }
 
 impl AsrEngineManager {
@@ -332,8 +423,8 @@ impl AsrEngineManager {
         let speech_lib = SpeechLibrary::try_load(None).ok();
         Self {
             speech_lib,
-            loaded_speech_id: None,
-            loaded_speech_model: None,
+            loaded_model_id: None,
+            loaded_engine: None,
         }
     }
 
@@ -356,16 +447,49 @@ impl AsrEngineManager {
             ));
         };
 
+        // 0. Native pure-Rust Haas-ja-v1.0-Ternary backend (completely independent of speech.cpp)
+        if is_haas_ternary_model(model_id, &path) {
+            let needs_load = self.loaded_model_id.as_deref() != Some(model_id)
+                || !matches!(self.loaded_engine, Some(LoadedEngine::HaasTernary(_)));
+            if needs_load {
+                self.loaded_engine = None;
+                self.loaded_model_id = None;
+                let engine = HaasTernaryEngine::load(&path)
+                    .map_err(|e| format!("Haas Ternary モデル読込失敗: {e}"))?;
+                self.loaded_engine = Some(LoadedEngine::HaasTernary(engine));
+                self.loaded_model_id = Some(model_id.to_string());
+            }
+            if let Some(LoadedEngine::HaasTernary(ref mut engine)) = self.loaded_engine {
+                let t0 = Instant::now();
+                let res = engine
+                    .transcribe(pcm_16k)
+                    .map_err(|e| format!("Haas Ternary 推論失敗: {e}"))?;
+                let asr_ms = if res.elapsed_ms.is_finite() && res.elapsed_ms > 0.0 {
+                    res.elapsed_ms as f32
+                } else {
+                    t0.elapsed().as_secs_f32() * 1000.0
+                };
+                return Ok(AsrTranscription {
+                    raw_text: res.text.trim().to_string(),
+                    asr_ms,
+                });
+            }
+        }
+
         // 1. Direct in-process speech.cpp C-API 4.x (`libspeech.so.4` / `speech.dll`)
         if let Some(ref lib) = self.speech_lib {
-            if self.loaded_speech_id.as_deref() != Some(model_id) {
+            let needs_load = self.loaded_model_id.as_deref() != Some(model_id)
+                || !matches!(self.loaded_engine, Some(LoadedEngine::SpeechCpp(_)));
+            if needs_load {
+                self.loaded_engine = None;
+                self.loaded_model_id = None;
                 let model = lib
                     .load_model(&path, &LoadParams::default())
                     .map_err(|e| format!("speech.cpp モデル読込失敗: {e}"))?;
-                self.loaded_speech_model = Some(model);
-                self.loaded_speech_id = Some(model_id.to_string());
+                self.loaded_engine = Some(LoadedEngine::SpeechCpp(model));
+                self.loaded_model_id = Some(model_id.to_string());
             }
-            if let Some(ref model) = self.loaded_speech_model {
+            if let Some(LoadedEngine::SpeechCpp(ref model)) = self.loaded_engine {
                 let t0 = Instant::now();
                 let mut opts = TranscribeOptions::default();
                 opts.language = Some("ja".to_string());

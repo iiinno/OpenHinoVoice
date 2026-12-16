@@ -1,9 +1,14 @@
 //! anomalyco/tear model-based test host for OpenHinoVoice v1.0.
 //!
-//! Serves three real stateful/concurrent MBT suites directly against production crates:
+//! Serves five real stateful/concurrent MBT & PBT suites directly against production crates:
 //! 1. `desktop-session`: Real `DesktopSession` + `HybridVadGate` + `PcmRingBuffer` + `FormattingPipeline` + `AppPaths`
 //! 2. `pcm-ring-concurrent`: Real lock-free `PcmRingBuffer` + `StreamingDownsampler16k` under SPSC contention
 //! 3. `storage-persistence`: Real `AppPaths` atomic concurrent writes, corrupt file recovery, and config sanitization
+//! 4. `haas-ternary`: Real `ohv-haas-ternary` base-3 pack/unpack, TL1 & non-div5 GEMV, SentencePiece ModelProto, and `segment_audio`
+//! 5. `mobile-ffi`: Real `ohv-mobile-ffi` C-ABI handle registry, `Idle`/`Listening` lifecycle, `trim_memory(5|15|80)`, and lexicon/config safety
+
+mod haas_ternary;
+mod mobile_ffi;
 
 use std::collections::VecDeque;
 use std::fs;
@@ -957,6 +962,8 @@ fn main() {
         Box::new(DesktopSessionTest),
         Box::new(PcmRingConcurrentTest),
         Box::new(StoragePersistenceTest),
+        Box::new(haas_ternary::HaasTernaryTest),
+        Box::new(mobile_ffi::MobileFfiTest),
     ];
     if let Err(err) = serve_tests(tests) {
         eprintln!("ohv-tear-tests host error: {err}");
