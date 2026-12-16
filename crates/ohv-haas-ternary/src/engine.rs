@@ -278,7 +278,7 @@ impl HaasTernaryEngine {
         let t_total = Instant::now();
         let mut frontend_ms = 0.0f32;
         let mut infer_ms = 0.0f32;
-        let mut all_tokens: Vec<u32> = Vec::new();
+        let all_tokens: Vec<u32> = Vec::new();
 
         for chunk in segment_audio(pcm_16k) {
             let t_fe = Instant::now();

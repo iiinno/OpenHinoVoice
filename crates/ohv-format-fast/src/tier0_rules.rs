@@ -44,9 +44,16 @@ pub fn format_tier0(input: &str, profile: FormatProfile, cfg: &Tier0Config) -> S
     }
 
     if cfg.strip_fillers {
-        for filler in FILLERS {
-            if s.contains(filler) {
-                s = s.replace(filler, "");
+        for _ in 0..8 {
+            let mut changed = false;
+            for filler in FILLERS {
+                if s.contains(filler) {
+                    s = s.replace(filler, "");
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
             }
         }
     }
@@ -74,8 +81,11 @@ pub fn format_tier0(input: &str, profile: FormatProfile, cfg: &Tier0Config) -> S
     }
 
     let mut trimmed = out.trim().to_string();
-    if profile == FormatProfile::Chat && cfg.trim_chat_trailing_period && trimmed.ends_with('。') {
-        trimmed.pop();
+    if profile == FormatProfile::Chat && cfg.trim_chat_trailing_period {
+        while trimmed.ends_with('。') {
+            trimmed.pop();
+        }
+        trimmed = trimmed.trim().to_string();
     }
     trimmed
 }
@@ -101,11 +111,61 @@ fn normalize_fullwidth_alnum(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tear_pbt::{gens, prop_assert, prop_assert_eq};
 
-    #[test]
-    fn strips_fillers_and_normalizes_chat() {
-        let cfg = Tier0Config::default();
-        let res = format_tier0("えーと、ＧＰＵＩで　作る。", FormatProfile::Chat, &cfg);
-        assert_eq!(res, "GPUIで 作る");
+    #[tear_pbt::test]
+    fn tier0_formatting_is_idempotent_and_clean_for_arbitrary_japanese_inputs() {
+        let token_gen = gens::constant_from(vec![
+            "えーっと、",
+            "えーと",
+            "あのー、",
+            "えっと",
+            "ＧＰＵＩ",
+            "１２３",
+            "　",
+            " ",
+            "。",
+            "、",
+            "！",
+            "？",
+            "こんにちは",
+            "音声入力",
+            "えーっ",
+            "と",
+        ]);
+        let input_gen = gens::vec(token_gen, 0..=20).map(|parts| parts.concat());
+        let profile_gen = gens::constant_from(vec![
+            FormatProfile::General,
+            FormatProfile::Chat,
+            FormatProfile::Email,
+            FormatProfile::Code,
+        ]);
+
+        tear_pbt::property(
+            (input_gen, profile_gen),
+            |_cx, (text, profile)| -> Result<(), String> {
+            let cfg = Tier0Config::default();
+            let once = format_tier0(&text, profile, &cfg);
+            let twice = format_tier0(&once, profile, &cfg);
+
+            // Idempotence invariant
+            prop_assert_eq!(&twice, &once);
+            // No double spaces or fullwidth spaces remaining
+            prop_assert!(!once.contains("  "));
+            prop_assert!(!once.contains('\u{3000}'));
+            // No fullwidth ASCII alnum remaining
+            prop_assert!(!once.chars().any(|c| {
+                let code = c as u32;
+                (0xFF10..=0xFF19).contains(&code)
+                    || (0xFF21..=0xFF3A).contains(&code)
+                    || (0xFF41..=0xFF5A).contains(&code)
+            }));
+            // Chat mode never ends with trailing '。'
+            if profile == FormatProfile::Chat {
+                prop_assert!(!once.ends_with('。'));
+            }
+            Ok(())
+        })
+        .check();
     }
 }

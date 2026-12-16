@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ohv_ui_app::{
@@ -9,7 +10,13 @@ use ohv_ui_app::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::asr_worker::find_catalog_entry;
+
 pub const DEFAULT_MIC_LABEL: &str = "システム既定のマイク";
+pub const DEFAULT_MODEL_ID: &str = "haas-ja-v1.0:q4_k";
+pub const MAX_HISTORY_ITEMS: usize = 200;
+
+static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -39,7 +46,6 @@ pub struct FormatConfig {
     pub model: String,
     pub fast: bool,
     pub save_history: bool,
-    pub offline: bool,
     pub usage_log: bool,
 }
 
@@ -51,7 +57,6 @@ impl Default for FormatConfig {
             model: def.model,
             fast: def.fast,
             save_history: def.save_history,
-            offline: def.offline,
             usage_log: def.usage_log,
         }
     }
@@ -70,7 +75,7 @@ pub struct AppConfig {
     pub recovery_history: bool,
     pub auto_copy: bool,
     pub auto_paste: bool,
-    /// `"hinomaru"` (日の丸ライト), `"dark"` (墨・朱ダーク), `"auto"`
+    /// `"light"` / `"dark"` (`"hinomaru"` accepted as light for backward compatibility)
     pub theme: String,
     pub hud_style: String,
     pub feedback_motion: String,
@@ -124,6 +129,42 @@ impl AppConfig {
         self.theme == "dark"
     }
 
+    /// Clamps and normalizes all numeric, enum, and catalog fields so corrupt or
+    /// hand-edited `config.toml` values never put the app in an invalid state.
+    pub fn sanitize(&mut self) {
+        if find_catalog_entry(&self.active_model_id).is_none() {
+            self.active_model_id = DEFAULT_MODEL_ID.to_string();
+        }
+        if self.theme != "dark" && self.theme != "light" && self.theme != "hinomaru" {
+            self.theme = "light".to_string();
+        }
+        self.volume = self.volume.min(100);
+        self.max_recording_minutes = self.max_recording_minutes.clamp(1, 60);
+        self.keep_worker_minutes = self.keep_worker_minutes.min(120);
+
+        let def_seg = SegmentConfig::default();
+        self.segment.preroll_ms = if self.segment.preroll_ms.is_finite() {
+            self.segment.preroll_ms.clamp(0.0, 2_000.0)
+        } else {
+            def_seg.preroll_ms
+        };
+        self.segment.silence_close_ms = if self.segment.silence_close_ms.is_finite() {
+            self.segment.silence_close_ms.clamp(50.0, 5_000.0)
+        } else {
+            def_seg.silence_close_ms
+        };
+        self.segment.speech_ratio = if self.segment.speech_ratio.is_finite() {
+            self.segment.speech_ratio.clamp(1.0, 10.0)
+        } else {
+            def_seg.speech_ratio
+        };
+        self.segment.min_speech_rms = if self.segment.min_speech_rms.is_finite() {
+            self.segment.min_speech_rms.clamp(0.0005, 0.5)
+        } else {
+            def_seg.min_speech_rms
+        };
+    }
+
     pub fn vad_state(&self) -> VadSettingsState {
         VadSettingsState {
             silero_enabled: self.silero_enabled,
@@ -140,6 +181,7 @@ impl AppConfig {
         self.segment.silence_close_ms = vad.silence_close_ms;
         self.segment.speech_ratio = vad.speech_ratio;
         self.segment.min_speech_rms = vad.min_speech_rms;
+        self.sanitize();
     }
 
     pub fn input_state(&self) -> InputSettingsState {
@@ -160,6 +202,7 @@ impl AppConfig {
         self.recovery_history = input.recovery_history;
         self.auto_copy = input.auto_copy;
         self.auto_paste = input.auto_paste;
+        self.sanitize();
     }
 
     pub fn display_state(&self) -> DisplaySettingsState {
@@ -188,6 +231,7 @@ impl AppConfig {
         self.volume = display.volume;
         self.sound_set = display.sound_set.clone();
         self.startup_sound = display.startup_sound;
+        self.sanitize();
     }
 
     pub fn format_state(&self) -> FormatSettingsState {
@@ -196,7 +240,6 @@ impl AppConfig {
             model: self.format.model.clone(),
             fast: self.format.fast,
             save_history: self.format.save_history,
-            offline: self.format.offline,
             edit_mode: self.edit_mode,
             usage_log: self.format.usage_log,
         }
@@ -207,7 +250,6 @@ impl AppConfig {
         self.format.model = fmt.model.clone();
         self.format.fast = fmt.fast;
         self.format.save_history = fmt.save_history;
-        self.format.offline = fmt.offline;
         self.edit_mode = fmt.edit_mode;
         self.format.usage_log = fmt.usage_log;
     }
@@ -271,15 +313,31 @@ impl AppPaths {
         }
     }
 
+    /// Creates an isolated [`AppPaths`] rooted under `root` (for tests or portable runs).
+    pub fn from_root(root: PathBuf) -> Self {
+        let models_dir = root.join("models");
+        let _ = fs::create_dir_all(&root);
+        let _ = fs::create_dir_all(&models_dir);
+        Self {
+            config_file: root.join("config.toml"),
+            history_file: root.join("history.json"),
+            models_dir,
+        }
+    }
+
     pub fn load_config(&self) -> AppConfig {
-        fs::read_to_string(&self.config_file)
+        let mut cfg: AppConfig = fs::read_to_string(&self.config_file)
             .ok()
             .and_then(|raw| toml::from_str(&raw).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        cfg.sanitize();
+        cfg
     }
 
     pub fn save_config(&self, cfg: &AppConfig) -> Result<(), String> {
-        let body = toml::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+        let mut clean = cfg.clone();
+        clean.sanitize();
+        let body = toml::to_string_pretty(&clean).map_err(|e| e.to_string())?;
         atomic_write(&self.config_file, body.as_bytes())
     }
 
@@ -287,13 +345,22 @@ impl AppPaths {
         fs::read_to_string(&self.history_file)
             .ok()
             .and_then(|raw| serde_json::from_str::<Vec<PersistedHistoryItem>>(&raw).ok())
-            .map(|items| items.into_iter().map(HistoryItem::from).collect())
+            .map(|items| {
+                items
+                    .into_iter()
+                    .take(MAX_HISTORY_ITEMS)
+                    .map(HistoryItem::from)
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
     pub fn save_history(&self, items: &[HistoryItem]) -> Result<(), String> {
-        let persisted: Vec<PersistedHistoryItem> =
-            items.iter().take(200).map(PersistedHistoryItem::from).collect();
+        let persisted: Vec<PersistedHistoryItem> = items
+            .iter()
+            .take(MAX_HISTORY_ITEMS)
+            .map(PersistedHistoryItem::from)
+            .collect();
         let body = serde_json::to_string_pretty(&persisted).map_err(|e| e.to_string())?;
         atomic_write(&self.history_file, body.as_bytes())
     }
@@ -303,9 +370,22 @@ fn atomic_write(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, path).map_err(|e| e.to_string())
+    let pid = std::process::id();
+    let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("ohv_state");
+    let tmp = path.with_file_name(format!(".{file_name}.{pid}.{seq}.tmp"));
+    if let Err(e) = fs::write(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    Ok(())
 }
 
 /// Formats local-ish HH:MM:SS timestamp without pulling in `chrono`.

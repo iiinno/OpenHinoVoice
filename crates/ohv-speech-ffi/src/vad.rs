@@ -64,7 +64,21 @@ pub struct HybridVadGate {
 }
 
 impl HybridVadGate {
-    pub fn new(config: HybridVadConfig, detection: Option<SpeechDetection>) -> Self {
+    pub fn new(mut config: HybridVadConfig, detection: Option<SpeechDetection>) -> Self {
+        config.sample_rate = config.sample_rate.max(8_000);
+        config.preroll_ms = config.preroll_ms.min(5_000);
+        config.silence_close_ms = config.silence_close_ms.clamp(20, 10_000);
+        if !config.min_speech_rms.is_finite() {
+            config.min_speech_rms = 0.008;
+        } else {
+            config.min_speech_rms = config.min_speech_rms.clamp(0.0005, 0.5);
+        }
+        if !config.speech_ratio.is_finite() {
+            config.speech_ratio = 2.2;
+        } else {
+            config.speech_ratio = config.speech_ratio.clamp(1.0, 20.0);
+        }
+
         let preroll_cap = (config.sample_rate as usize * config.preroll_ms as usize) / 1000;
         Self {
             config,
@@ -91,9 +105,26 @@ impl HybridVadGate {
         &self.metrics
     }
 
+    pub fn is_in_speech(&self) -> bool {
+        self.in_speech
+    }
+
+    /// Resets transient speech/preroll buffers between recording sessions.
+    pub fn reset(&mut self) {
+        self.preroll.clear();
+        self.active_pcm.clear();
+        self.in_speech = false;
+        self.silence_samples = 0;
+        self.noise_floor = 0.003;
+    }
+
     /// Feeds a 5–10ms mono `f32` frame and returns any VAD transition events.
     pub fn push_frame(&mut self, frame: &[f32]) -> Result<Vec<VadEvent>, FfiError> {
         let mut events = Vec::new();
+        if frame.is_empty() {
+            return Ok(events);
+        }
+
         let rms = frame_rms(frame);
         self.metrics.last_frame_rms = rms;
 
@@ -104,25 +135,40 @@ impl HybridVadGate {
         let is_loud = rms >= threshold;
 
         if !self.in_speech {
-            self.noise_floor = self.noise_floor * 0.96 + rms * 0.04;
+            self.noise_floor = (self.noise_floor * 0.96 + rms * 0.04).clamp(0.0, 1.0);
             self.metrics.noise_floor_rms = self.noise_floor;
             let max_preroll =
                 (self.config.sample_rate as usize * self.config.preroll_ms as usize) / 1000;
-            for &s in frame {
-                if self.preroll.len() >= max_preroll {
-                    self.preroll.pop_front();
+            if max_preroll > 0 {
+                for &s in frame {
+                    let clean = if s.is_finite() { s } else { 0.0 };
+                    if self.preroll.len() >= max_preroll {
+                        self.preroll.pop_front();
+                    }
+                    self.preroll.push_back(clean);
                 }
-                self.preroll.push_back(s);
             }
             if is_loud {
                 self.in_speech = true;
                 self.silence_samples = 0;
                 self.active_pcm.clear();
-                self.active_pcm.extend(self.preroll.iter().copied());
+                if max_preroll > 0 {
+                    self.active_pcm.extend(self.preroll.iter().copied());
+                } else {
+                    self.active_pcm.extend(
+                        frame
+                            .iter()
+                            .map(|&s| if s.is_finite() { s } else { 0.0 }),
+                    );
+                }
                 events.push(VadEvent::PreGateOnset);
             }
         } else {
-            self.active_pcm.extend_from_slice(frame);
+            self.active_pcm.extend(
+                frame
+                    .iter()
+                    .map(|&s| if s.is_finite() { s } else { 0.0 }),
+            );
             if is_loud {
                 self.silence_samples = 0;
             } else {
@@ -156,8 +202,9 @@ impl HybridVadGate {
 
         // Pure RMS fallback when Silero-VAD DLL is unavailable.
         let close_samples =
-            (self.config.sample_rate as usize * self.config.silence_close_ms as usize) / 1000;
-        if self.in_speech && self.silence_samples >= close_samples {
+            ((self.config.sample_rate as usize * self.config.silence_close_ms as usize) / 1000)
+                .max(1);
+        if self.in_speech && !is_loud && self.silence_samples >= close_samples {
             let pcm = std::mem::take(&mut self.active_pcm);
             self.in_speech = false;
             self.silence_samples = 0;
@@ -178,6 +225,65 @@ fn frame_rms(frame: &[f32]) -> f32 {
     if frame.is_empty() {
         return 0.0;
     }
-    let sum_sq: f32 = frame.iter().map(|s| s * s).sum();
-    (sum_sq / frame.len() as f32).sqrt()
+    let mut sum_sq = 0.0f64;
+    for &s in frame {
+        if s.is_finite() {
+            let v = s.clamp(-1.0, 1.0) as f64;
+            sum_sq += v * v;
+        }
+    }
+    (sum_sq / frame.len() as f64).sqrt() as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tear_pbt::{gens, prop_assert};
+
+    #[tear_pbt::test]
+    fn vad_gate_never_poisons_noise_floor_or_emits_non_finite_pcm() {
+        let sr_gen = gens::one_of(vec![
+            gens::constant_from(vec![0u32, 8_000, 16_000, 48_000]),
+            gens::u32_range(0..=48_000),
+        ]);
+        let pre_gen = gens::u32_range(0..=1_000);
+        let sil_gen = gens::u32_range(0..=1_000);
+        let min_rms_gen = gens::f32();
+        let ratio_gen = gens::f32();
+        let frames_gen = gens::vec(gens::vec(gens::f32(), 0..=160), 1..=24);
+
+        tear_pbt::property(
+            (sr_gen, pre_gen, sil_gen, min_rms_gen, ratio_gen, frames_gen),
+            |_cx, (sr, pre, sil, min_rms, ratio, frames)| -> Result<(), String> {
+                let cfg = HybridVadConfig {
+                    sample_rate: sr,
+                    preroll_ms: pre,
+                    silence_close_ms: sil,
+                    min_speech_rms: min_rms,
+                    speech_ratio: ratio,
+                };
+                let mut gate = HybridVadGate::new(cfg, None);
+                for frame in &frames {
+                    let events = gate.push_frame(frame).expect("rms fallback never errors");
+                    prop_assert!(gate.metrics().noise_floor_rms.is_finite());
+                    prop_assert!(gate.metrics().last_frame_rms.is_finite());
+                    for ev in events {
+                        if let VadEvent::UtteranceReady {
+                            start_sec,
+                            end_sec,
+                            pcm,
+                        } = ev
+                        {
+                            prop_assert!(start_sec.is_finite() && end_sec.is_finite());
+                            prop_assert!(end_sec >= start_sec);
+                            prop_assert!(!pcm.is_empty());
+                            prop_assert!(pcm.iter().all(|s| s.is_finite()));
+                        }
+                    }
+                }
+                Ok(())
+            },
+        )
+        .check();
+    }
 }

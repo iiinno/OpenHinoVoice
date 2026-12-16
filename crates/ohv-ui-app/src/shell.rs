@@ -120,7 +120,7 @@ impl Default for DisplaySettingsState {
     }
 }
 
-/// Original OpenHinoVoice `[format]` + Edit mode + offline/usage_log settings.
+/// Original OpenHinoVoice `[format]` + Edit mode + usage_log settings.
 #[derive(Debug, Clone)]
 pub struct FormatSettingsState {
     /// `"local-tier0"`, `"opencode-go"`, `"openai"`, `"chatgpt"`, `"custom"`
@@ -128,7 +128,6 @@ pub struct FormatSettingsState {
     pub model: String,
     pub fast: bool,
     pub save_history: bool,
-    pub offline: bool,
     pub edit_mode: bool,
     pub usage_log: bool,
 }
@@ -140,7 +139,6 @@ impl Default for FormatSettingsState {
             model: "deepseek-v4.1-flash".to_string(),
             fast: false,
             save_history: false,
-            offline: false,
             edit_mode: true,
             usage_log: false,
         }

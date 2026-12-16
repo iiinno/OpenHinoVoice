@@ -624,6 +624,11 @@ pub struct SpeechDetection {
     det: *mut CSpeechDetection,
 }
 
+// SAFETY: `SpeechDetection` exclusively owns its C-API request/detection handles,
+// all mutating operations require `&mut self`, and `Arc<SpeechModelInner>` keeps
+// the underlying speech.cpp library alive until after `Drop`.
+unsafe impl Send for SpeechDetection {}
+
 impl SpeechDetection {
     pub fn push(&mut self, pcm: &[f32]) -> Result<(), FfiError> {
         let api = &self.model.api;
