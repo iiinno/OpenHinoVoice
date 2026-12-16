@@ -1,8 +1,9 @@
 //! Global system-wide hotkey registration & listener.
 //!
 //! On KDE Plasma (Wayland / X11), registers directly with `org.kde.kglobalaccel`
-//! over the session D-Bus via `gdbus` so the configured shortcut works across all
-//! windows and workspaces without requiring root or `input` group privileges.
+//! over a persistent pure-Rust `zbus` session D-Bus connection so the configured
+//! shortcut delivers signals immediately (<1 ms, zero pipe buffering, zero child
+//! processes) across all windows and workspaces.
 
 use std::sync::mpsc::Sender;
 
@@ -10,95 +11,121 @@ use ohv_ui_app::DesktopCommand;
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Child, Command, Stdio};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::Sender;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use std::thread;
+    use std::time::{Duration, Instant};
 
     use ohv_ui_app::DesktopCommand;
+    use zbus::blocking::{Connection, MessageIterator};
+    use zbus::message::Type as MessageType;
+    use zbus::MatchRule;
 
-    const ACTION_ID: &str =
-        "['openhinovoice', 'toggle_recording', 'OpenHinoVoice', '音声入力の開始・確定']";
+    const COMPONENT_UNIQUE: &str = "openhinovoice";
+    const ACTION_UNIQUE: &str = "toggle_recording";
+    const COMPONENT_FRIENDLY: &str = "OpenHinoVoice";
+    const ACTION_FRIENDLY: &str = "音声入力の開始・確定";
+    const COMPONENT_PATH: &str = "/component/openhinovoice";
+
+    fn action_id() -> [&'static str; 4] {
+        [
+            COMPONENT_UNIQUE,
+            ACTION_UNIQUE,
+            COMPONENT_FRIENDLY,
+            ACTION_FRIENDLY,
+        ]
+    }
 
     pub struct GlobalHotkeyManager {
+        conn: Option<Connection>,
         stop_flag: Arc<AtomicBool>,
-        child: Arc<Mutex<Option<Child>>>,
         active_hotkey: String,
     }
 
     impl GlobalHotkeyManager {
         pub fn start(initial_hotkey: &str, cmd_tx: Sender<DesktopCommand>) -> Self {
             let stop_flag = Arc::new(AtomicBool::new(false));
-            let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+            let conn = match Connection::session() {
+                Ok(c) => Some(c),
+                Err(err) => {
+                    eprintln!("[ohv-hotkey] failed to open session D-Bus: {err}");
+                    None
+                }
+            };
 
             let mut mgr = Self {
+                conn,
                 stop_flag: Arc::clone(&stop_flag),
-                child: Arc::clone(&child_slot),
                 active_hotkey: String::new(),
             };
 
-            let _ = mgr.update_hotkey(initial_hotkey);
+            if let Err(err) = mgr.update_hotkey(initial_hotkey) {
+                eprintln!("[ohv-hotkey] initial shortcut registration failed: {err}");
+            }
 
-            thread::Builder::new()
-                .name("ohv-global-hotkey".to_string())
-                .spawn(move || {
-                    let mut child = match Command::new("gdbus")
-                        .args([
-                            "monitor",
-                            "--session",
-                            "--dest",
-                            "org.kde.kglobalaccel",
-                            "--object-path",
-                            "/component/openhinovoice",
-                        ])
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::null())
-                        .spawn()
-                    {
-                        Ok(c) => c,
-                        Err(e) => {
-                            eprintln!("[ohv-hotkey] gdbus monitor unavailable: {e}");
-                            return;
-                        }
-                    };
-
-                    let Some(stdout) = child.stdout.take() else {
-                        let _ = child.kill();
-                        return;
-                    };
-
-                    {
-                        let mut guard = child_slot.lock().unwrap_or_else(|e| e.into_inner());
-                        *guard = Some(child);
-                    }
-
-                    let reader = BufReader::new(stdout);
-                    for line in reader.lines() {
-                        if stop_flag.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let Ok(line) = line else {
-                            break;
-                        };
-                        if line.contains("globalShortcutPressed")
-                            && line.contains("toggle_recording")
+            if let Some(listen_conn) = mgr.conn.clone() {
+                let stop_bg = Arc::clone(&stop_flag);
+                thread::Builder::new()
+                    .name("ohv-global-hotkey".to_string())
+                    .spawn(move || {
+                        let rule = match MatchRule::builder()
+                            .msg_type(MessageType::Signal)
+                            .interface("org.kde.kglobalaccel.Component")
+                            .and_then(|b| b.member("globalShortcutPressed"))
+                            .and_then(|b| b.path(COMPONENT_PATH))
+                            .map(|b| b.build())
                         {
-                            if cmd_tx.send(DesktopCommand::ToggleRecording).is_err() {
+                            Ok(r) => r,
+                            Err(err) => {
+                                eprintln!("[ohv-hotkey] failed to build D-Bus match rule: {err}");
+                                return;
+                            }
+                        };
+
+                        let iter = match MessageIterator::for_match_rule(rule, &listen_conn, None) {
+                            Ok(it) => it,
+                            Err(err) => {
+                                eprintln!(
+                                    "[ohv-hotkey] failed to subscribe to globalShortcutPressed: {err}"
+                                );
+                                return;
+                            }
+                        };
+
+                        eprintln!("[ohv-hotkey] listening on D-Bus {COMPONENT_PATH}");
+                        let mut last_trigger: Option<Instant> = None;
+
+                        for msg_res in iter {
+                            if stop_bg.load(Ordering::Relaxed) {
                                 break;
                             }
+                            let Ok(msg) = msg_res else {
+                                continue;
+                            };
+                            let Ok((comp, shortcut, _ts)) =
+                                msg.body().deserialize::<(String, String, i64)>()
+                            else {
+                                continue;
+                            };
+                            if comp == COMPONENT_UNIQUE && shortcut == ACTION_UNIQUE {
+                                let now = Instant::now();
+                                if last_trigger
+                                    .map(|prev| now.duration_since(prev) < Duration::from_millis(160))
+                                    .unwrap_or(false)
+                                {
+                                    continue;
+                                }
+                                last_trigger = Some(now);
+                                eprintln!("[ohv-hotkey] globalShortcutPressed -> ToggleRecording");
+                                if cmd_tx.send(DesktopCommand::ToggleRecording).is_err() {
+                                    break;
+                                }
+                            }
                         }
-                    }
-
-                    if let Ok(mut guard) = child_slot.lock() {
-                        if let Some(mut c) = guard.take() {
-                            let _ = c.kill();
-                            let _ = c.wait();
-                        }
-                    }
-                })
-                .ok();
+                    })
+                    .ok();
+            }
 
             mgr
         }
@@ -109,84 +136,78 @@ mod imp {
                 return Ok(());
             }
             let Some(qt_code) = parse_hotkey_to_qt_key(trimmed) else {
-                return Err(format!("グローバルショートカットに未対応のキー形式です: {trimmed}"));
+                return Err(format!(
+                    "グローバルショートカットに未対応のキー形式です: {trimmed}"
+                ));
             };
 
-            let reg = Command::new("gdbus")
-                .args([
-                    "call",
-                    "--session",
-                    "--dest",
-                    "org.kde.kglobalaccel",
-                    "--object-path",
-                    "/kglobalaccel",
-                    "--method",
-                    "org.kde.KGlobalAccel.doRegister",
-                    ACTION_ID,
-                ])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            let Some(conn) = &self.conn else {
+                return Err(
+                    "セッション D-Bus に接続できないためグローバルショートカットを登録できません"
+                        .to_string(),
+                );
+            };
 
-            if !matches!(reg, Ok(s) if s.success()) {
-                return Err("kglobalaccel が利用できない環境です（ウィンドウフォーカス時のみショートカット有効）".to_string());
+            let id = action_id();
+            conn.call_method(
+                Some("org.kde.kglobalaccel"),
+                "/kglobalaccel",
+                Some("org.kde.KGlobalAccel"),
+                "doRegister",
+                &(id.as_slice(),),
+            )
+            .map_err(|e| {
+                format!(
+                    "kglobalaccel が利用できない環境です（ウィンドウフォーカス時のみ有効）: {e}"
+                )
+            })?;
+
+            // Plasma 6 native API: setShortcutKeys + setForeignShortcutKeys (a(ai))
+            let keys_v6: Vec<(Vec<i32>,)> = vec![(vec![qt_code, 0, 0, 0],)];
+            let _ = conn.call_method(
+                Some("org.kde.kglobalaccel"),
+                "/kglobalaccel",
+                Some("org.kde.KGlobalAccel"),
+                "setShortcutKeys",
+                &(id.as_slice(), &keys_v6, 2u32),
+            );
+            let set_v6 = conn.call_method(
+                Some("org.kde.kglobalaccel"),
+                "/kglobalaccel",
+                Some("org.kde.KGlobalAccel"),
+                "setForeignShortcutKeys",
+                &(id.as_slice(), &keys_v6),
+            );
+
+            if set_v6.is_err() {
+                // Fallback for Plasma 5 / legacy KGlobalAccel API (ai)
+                let keys_v5: Vec<i32> = vec![qt_code];
+                let _ = conn.call_method(
+                    Some("org.kde.kglobalaccel"),
+                    "/kglobalaccel",
+                    Some("org.kde.KGlobalAccel"),
+                    "setShortcut",
+                    &(id.as_slice(), &keys_v5, 2u32),
+                );
+                conn.call_method(
+                    Some("org.kde.kglobalaccel"),
+                    "/kglobalaccel",
+                    Some("org.kde.KGlobalAccel"),
+                    "setForeignShortcut",
+                    &(id.as_slice(), &keys_v5),
+                )
+                .map_err(|e| format!("ショートカット {trimmed} の登録に失敗しました: {e}"))?;
             }
 
-            let key_arg = format!("[{qt_code}]");
-            let _ = Command::new("gdbus")
-                .args([
-                    "call",
-                    "--session",
-                    "--dest",
-                    "org.kde.kglobalaccel",
-                    "--object-path",
-                    "/kglobalaccel",
-                    "--method",
-                    "org.kde.KGlobalAccel.setShortcut",
-                    ACTION_ID,
-                    &key_arg,
-                    "2",
-                ])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-
-            let set = Command::new("gdbus")
-                .args([
-                    "call",
-                    "--session",
-                    "--dest",
-                    "org.kde.kglobalaccel",
-                    "--object-path",
-                    "/kglobalaccel",
-                    "--method",
-                    "org.kde.KGlobalAccel.setForeignShortcut",
-                    ACTION_ID,
-                    &key_arg,
-                ])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-
-            if matches!(set, Ok(s) if s.success()) {
-                self.active_hotkey = trimmed.to_string();
-                eprintln!("[ohv-hotkey] registered global shortcut: {trimmed} (qt={qt_code:#x})");
-                Ok(())
-            } else {
-                Err(format!("ショートカット {trimmed} の登録に失敗しました"))
-            }
+            self.active_hotkey = trimmed.to_string();
+            eprintln!("[ohv-hotkey] registered global shortcut: {trimmed} (qt={qt_code:#x})");
+            Ok(())
         }
     }
 
     impl Drop for GlobalHotkeyManager {
         fn drop(&mut self) {
             self.stop_flag.store(true, Ordering::Relaxed);
-            if let Ok(mut guard) = self.child.lock() {
-                if let Some(mut c) = guard.take() {
-                    let _ = c.kill();
-                    let _ = c.wait();
-                }
-            }
         }
     }
 
