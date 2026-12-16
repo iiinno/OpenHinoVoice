@@ -5,5 +5,6 @@ pub mod asr_worker;
 pub mod audio_capture;
 pub mod chatgpt_auth;
 pub mod clipboard;
+pub mod global_hotkey;
 pub mod session;
 pub mod storage;

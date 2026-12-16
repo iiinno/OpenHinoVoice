@@ -195,6 +195,7 @@ pub struct ChatGptAuthState {
 pub enum DesktopCommand {
     StartRecording,
     StopAndRecognize,
+    ToggleRecording,
     CancelRecording,
     SelectInputDevice(String),
     RefreshDevices,
@@ -426,6 +427,16 @@ impl DesktopAppShell {
                 cx.notify();
             }
             return;
+        }
+
+        if self.active_format_field.is_none() {
+            if !is_modifier_only_key(key) {
+                let pressed = format_hotkey(key, mods);
+                if !pressed.is_empty() && pressed.eq_ignore_ascii_case(&self.state.input.hotkey) {
+                    self.toggle_listening(cx);
+                    return;
+                }
+            }
         }
 
         if self.state.route != AppRoute::AiEdit {

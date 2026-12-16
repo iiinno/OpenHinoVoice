@@ -16,6 +16,7 @@ use ohv_desktop::asr_worker::{
 use ohv_desktop::audio_capture::{list_input_devices, LiveMicCapture};
 use ohv_desktop::chatgpt_auth;
 use ohv_desktop::clipboard::{copy_to_clipboard, deliver_text};
+use ohv_desktop::global_hotkey::GlobalHotkeyManager;
 use ohv_desktop::session::{DesktopSession, SessionPhase};
 use ohv_desktop::storage::{AppPaths, DEFAULT_MIC_LABEL, DEFAULT_MODEL_ID, MAX_HISTORY_ITEMS};
 use ohv_m3e_theme::{M3ETheme, ThemeMode};
@@ -133,6 +134,7 @@ fn create_application() -> gpui::Application {
 
 fn spawn_backend_thread(
     paths: AppPaths,
+    cmd_tx: Sender<DesktopCommand>,
     cmd_rx: Receiver<DesktopCommand>,
     ui_tx: Sender<BackendUpdate>,
 ) {
@@ -142,6 +144,8 @@ fn spawn_backend_thread(
             let mut session = DesktopSession::new(paths.clone());
             let mut asr_mgr = AsrEngineManager::new();
             let mut active_capture: Option<LiveMicCapture> = None;
+            let mut hotkey_mgr = GlobalHotkeyManager::start(&session.config().hotkey, cmd_tx);
+            let mut last_toggle_at = std::time::Instant::now() - Duration::from_secs(5);
             let in_flight_downloads = Arc::new(Mutex::new(std::collections::HashSet::<String>::new()));
 
             loop {
@@ -155,9 +159,13 @@ fn spawn_backend_thread(
 
                     match cmd {
                         DesktopCommand::StartRecording => {
-                            if active_capture.is_some() || session.phase() != SessionPhase::Idle {
+                            if active_capture.is_some()
+                                || session.phase() != SessionPhase::Idle
+                                || last_toggle_at.elapsed() < Duration::from_millis(300)
+                            {
                                 continue;
                             }
+                            last_toggle_at = std::time::Instant::now();
                             match LiveMicCapture::start(
                                 session.config().microphone.as_deref(),
                                 session.ring(),
@@ -187,7 +195,54 @@ fn spawn_backend_thread(
                                 is_error: false,
                             });
                         }
+                        DesktopCommand::ToggleRecording => {
+                            if last_toggle_at.elapsed() < Duration::from_millis(300) {
+                                continue;
+                            }
+                            last_toggle_at = std::time::Instant::now();
+                            match session.phase() {
+                                SessionPhase::Idle if active_capture.is_none() => {
+                                    match LiveMicCapture::start(
+                                        session.config().microphone.as_deref(),
+                                        session.ring(),
+                                    ) {
+                                        Ok(cap) => {
+                                            session.start_recording();
+                                            let _ = ui_tx.send(BackendUpdate::RecordingStarted {
+                                                device_name: cap.device_name().to_string(),
+                                                sample_rate: cap.sample_rate(),
+                                            });
+                                            active_capture = Some(cap);
+                                        }
+                                        Err(err) => {
+                                            let _ = ui_tx.send(BackendUpdate::Notice {
+                                                message: err,
+                                                is_error: true,
+                                            });
+                                        }
+                                    }
+                                }
+                                SessionPhase::Recording => {
+                                    active_capture = None;
+                                    if let Some(pcm) = session.stop_and_take_pcm() {
+                                        run_recognition_pipeline(
+                                            &mut session,
+                                            &pcm,
+                                            &mut asr_mgr,
+                                            &ui_tx,
+                                        );
+                                    } else {
+                                        let _ = ui_tx.send(BackendUpdate::RecordingStopped);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
                         DesktopCommand::StopAndRecognize => {
+                            if last_toggle_at.elapsed() < Duration::from_millis(300) {
+                                continue;
+                            }
+                            last_toggle_at = std::time::Instant::now();
                             active_capture = None;
                             let Some(pcm) = session.stop_and_take_pcm() else {
                                 let _ = ui_tx.send(BackendUpdate::RecordingStopped);
@@ -303,7 +358,27 @@ fn spawn_backend_thread(
                             });
                         }
                         DesktopCommand::UpdateInput(input) => {
+                            let prev_hotkey = session.config().hotkey.clone();
                             let _ = session.update_input(&input);
+                            if input.hotkey != prev_hotkey {
+                                match hotkey_mgr.update_hotkey(&input.hotkey) {
+                                    Ok(()) => {
+                                        let _ = ui_tx.send(BackendUpdate::Notice {
+                                            message: format!(
+                                                "ショートカットを「{}」に設定しました",
+                                                input.hotkey
+                                            ),
+                                            is_error: false,
+                                        });
+                                    }
+                                    Err(err) => {
+                                        let _ = ui_tx.send(BackendUpdate::Notice {
+                                            message: err,
+                                            is_error: true,
+                                        });
+                                    }
+                                }
+                            }
                         }
                         DesktopCommand::UpdateDisplay(display) => {
                             let _ = session.update_display(&display);
@@ -624,7 +699,7 @@ fn main() {
             let _ = cmd_tx.send(DesktopCommand::FetchFormatModels(initial_fmt_state));
         }
 
-        spawn_backend_thread(paths, cmd_rx, ui_tx);
+        spawn_backend_thread(paths, cmd_tx.clone(), cmd_rx, ui_tx);
 
         let bounds = Bounds::centered(None, size(px(1120.0), px(740.0)), cx);
         let options = WindowOptions {
