@@ -9,11 +9,11 @@
 #   ./scripts/colab_build.sh [OPTIONS]
 #
 # Examples:
-#   ./scripts/colab_build.sh                         # Full pipeline on high-RAM CPU VM
+#   ./scripts/colab_build.sh                         # Full pipeline (all) on high-RAM CPU VM
+#   ./scripts/colab_build.sh --mode core             # Fast Linux check/test + ohv-smoke on core crates
+#   ./scripts/colab_build.sh --mode windows          # Windows x86_64-pc-windows-msvc cross-build only
 #   ./scripts/colab_build.sh --keep -s ohv-warm      # Keep VM alive for fast warm rebuilds
 #   ./scripts/colab_build.sh --reuse -s ohv-warm     # Reuse warm VM (sccache + xwin cached)
-#   ./scripts/colab_build.sh --mode win-release      # Cross-compile Windows .exe only
-#   ./scripts/colab_build.sh --mode check            # fmt + clippy only
 #   ./scripts/colab_build.sh --dry-run               # Package tarball & print commands only
 
 set -euo pipefail
@@ -32,7 +32,7 @@ HIGH_MEM=1
 GPU_TYPE=""
 REUSE_SESSION=0
 KEEP_SESSION=0
-MODE="all"                                  # all | check | test | win-release
+MODE="all"                                  # core | all | windows (legacy: check | test | win-release)
 OUT_DIR="${REPO_ROOT}/dist-colab"
 USE_GIT_ARCHIVE=0
 DRY_RUN=0
@@ -50,7 +50,10 @@ Options:
       --high-mem         Request a high-RAM machine shape (default; requires Colab Pro/Pro+)
       --no-high-mem      Use standard RAM machine shape (for free tier or fallback)
       --gpu TYPE         Optional GPU accelerator (T4, L4, G4, H100, A100; default: CPU)
-      --mode MODE        Pipeline mode: all | check | test | win-release (default: all)
+      --mode MODE        Pipeline mode: core | all | windows (default: all)
+                         - core:    fast Linux check/test on platform-independent crates + ohv-smoke
+                         - all:     full workspace check + ohv-smoke + Windows MSVC cross-build
+                         - windows: Windows cross-build only (openhinovoice.exe, ohv-desktop.exe, ohv-smoke.exe)
       --fast-release     Override release profile with LTO=thin & codegen-units=16 for rapid iteration
       --no-preview       Skip building --example overlay_preview
       --git-archive      Package committed HEAD via `git archive` instead of local working tree
@@ -88,9 +91,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$MODE" in
-  all|check|test|win-release) ;;
+  core|all|windows|check|test|win-release) ;;
   *)
-    echo "[colab_build] Invalid --mode '$MODE'. Expected: all | check | test | win-release" >&2
+    echo "[colab_build] Invalid --mode '$MODE'. Expected: core | all | windows" >&2
     exit 2
     ;;
 esac
@@ -197,6 +200,23 @@ DIST_TARBALL = pathlib.Path("/content/ohv-dist.tar.gz")
 
 CARGO_BIN = pathlib.Path.home() / ".cargo" / "bin"
 
+CORE_CRATES = [
+    "ohv-core",
+    "ohv-haas-ternary",
+    "ohv-speech-ffi",
+    "ohv-format-fast",
+    "ohv-win-io",
+    "ohv-mobile-ffi",
+    "ohv-e2e-harness",
+]
+
+
+def core_pkg_args() -> list[str]:
+    args: list[str] = []
+    for crate in CORE_CRATES:
+        args.extend(["-p", crate])
+    return args
+
 
 def banner(msg: str) -> None:
     print(f"\n==================== {msg} ====================", flush=True)
@@ -266,30 +286,39 @@ def bootstrap_toolchain(env: dict[str, str]) -> dict[str, str]:
     banner("VM Hardware & Disk")
     subprocess.run("nproc && free -h && df -h /content", shell=True, check=False)
 
+    needs_windows = MODE in ("all", "windows", "win-release", "check")
+
     # 1. System packages (idempotent)
-    need_apt = [
-        pkg
-        for pkg, binary in [
-            ("clang", "clang"),
+    apt_checks = [
+        ("clang", "clang"),
+        ("lld", "lld"),
+        ("mold", "mold"),
+        ("pkg-config", "pkg-config"),
+    ]
+    if needs_windows:
+        apt_checks.extend([
             ("lld", "lld-link"),
             ("llvm", "llvm-rc"),
-            ("mold", "mold"),
             ("mingw-w64", "x86_64-w64-mingw32-windres"),
-            ("pkg-config", "pkg-config"),
-        ]
+        ])
+    need_apt = [
+        pkg
+        for pkg, binary in apt_checks
         if not shutil.which(binary, path=env["PATH"])
     ]
     if need_apt:
+        apt_pkgs = "clang lld mold pkg-config libssl-dev libasound2-dev curl tar xz-utils"
+        if needs_windows:
+            apt_pkgs += " llvm mingw-w64"
         run_step(
             "00_apt_deps",
             "DEBIAN_FRONTEND=noninteractive apt-get update -qq && "
-            "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "
-            "clang lld llvm mold mingw-w64 pkg-config libssl-dev libasound2-dev curl tar xz-utils",
+            f"DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends {apt_pkgs}",
             shell=True,
             env=env,
         )
 
-    # 2. Rustup + stable + clippy + rustfmt + Windows MSVC target
+    # 2. Rustup + stable + clippy + rustfmt (+ Windows MSVC target when needed)
     if not shutil.which("rustup", path=env["PATH"]):
         run_step(
             "01_install_rustup",
@@ -299,16 +328,20 @@ def bootstrap_toolchain(env: dict[str, str]) -> dict[str, str]:
             env=env,
         )
     env = build_env()
-    run_step(
-        "02_rustup_target",
-        ["rustup", "target", "add", "x86_64-pc-windows-msvc"],
-        env=env,
-    )
+    if needs_windows:
+        run_step(
+            "02_rustup_target",
+            ["rustup", "target", "add", "x86_64-pc-windows-msvc"],
+            env=env,
+        )
 
-    # 3. Fast prebuilt tools via cargo-binstall (sccache, cargo-xwin, cargo-nextest)
+    # 3. Fast prebuilt tools via cargo-binstall (sccache, cargo-nextest, cargo-xwin)
+    required_tools = ["sccache", "cargo-nextest"]
+    if needs_windows:
+        required_tools.append("cargo-xwin")
     missing_tools = [
         t
-        for t in ("sccache", "cargo-xwin", "cargo-nextest")
+        for t in required_tools
         if not shutil.which(t, path=env["PATH"])
     ]
     if missing_tools:
@@ -355,6 +388,8 @@ def collect_artifacts(env: dict[str, str]) -> None:
     win_release = TARGET_DIR / "x86_64-pc-windows-msvc" / "release"
     candidates = [
         win_release / "openhinovoice.exe",
+        win_release / "ohv-desktop.exe",
+        win_release / "ohv-smoke.exe",
         win_release / "examples" / "overlay_preview.exe",
     ]
     checksum_lines: list[str] = []
@@ -393,6 +428,27 @@ def main() -> int:
         unpack_source()
         env = bootstrap_toolchain(env)
 
+        if MODE in ("core", "all", "test"):
+            pkg_args = core_pkg_args()
+            run_step(
+                "15_check_core_linux",
+                ["cargo", "check", *pkg_args, "--all-targets"],
+                cwd=WORK_DIR,
+                env=env,
+            )
+            run_step(
+                "30_nextest_core",
+                ["cargo", "nextest", "run", *pkg_args, "--no-fail-fast"],
+                cwd=WORK_DIR,
+                env=env,
+            )
+            run_step(
+                "35_smoke_core",
+                ["cargo", "run", "-p", "ohv-e2e-harness", "--bin", "ohv-smoke"],
+                cwd=WORK_DIR,
+                env=env,
+            )
+
         if MODE in ("all", "check"):
             run_step("10_fmt_check", ["cargo", "fmt", "--all", "--", "--check"], cwd=WORK_DIR, env=env)
             run_step(
@@ -413,21 +469,7 @@ def main() -> int:
                 env=env,
             )
 
-        if MODE in ("all", "test"):
-            # Run Linux-host nextest for platform-agnostic workspace crates (e.g., ohv-core).
-            # If the root crate still depends directly on Win32 APIs, report cleanly without
-            # aborting Windows release cross-compilation.
-            rc = run_step(
-                "30_nextest_host",
-                ["cargo", "nextest", "run", "--workspace", "--no-fail-fast"],
-                cwd=WORK_DIR,
-                env=env,
-                allow_fail=(MODE == "all"),
-            )
-            if rc != 0 and MODE == "test":
-                raise RuntimeError(f"cargo nextest run failed (exit {rc})")
-
-        if MODE in ("all", "win-release"):
+        if MODE in ("all", "windows", "win-release"):
             run_step(
                 "40_build_win_release",
                 [
@@ -435,9 +477,10 @@ def main() -> int:
                     "xwin",
                     "build",
                     "--release",
+                    "--workspace",
+                    "--bins",
                     "--target",
                     "x86_64-pc-windows-msvc",
-                    "--locked",
                 ],
                 cwd=WORK_DIR,
                 env=env,
@@ -450,11 +493,12 @@ def main() -> int:
                         "xwin",
                         "build",
                         "--release",
+                        "-p",
+                        "openhinovoice",
                         "--example",
                         "overlay_preview",
                         "--target",
                         "x86_64-pc-windows-msvc",
-                        "--locked",
                     ],
                     cwd=WORK_DIR,
                     env=env,

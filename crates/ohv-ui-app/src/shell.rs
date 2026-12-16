@@ -1,6 +1,7 @@
 //! Main GPUI Desktop Window Shell with M3E Navigation Rail and view routing.
 
 use gpui::{div, prelude::*, px, Context, IntoElement, Render, Window};
+use ohv_core::UiCommand;
 use ohv_m3e_theme::{
     M3Button, M3ButtonVariant, M3ETheme, M3NavigationRail, M3RailDestination, ThemeMode,
 };
@@ -14,6 +15,13 @@ pub enum AppRoute {
     History,
     Models,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HistoryFilter {
+    #[default]
+    All,
+    FastUnder50Ms,
 }
 
 #[derive(Debug, Clone)]
@@ -76,11 +84,41 @@ impl Default for DesktopAppState {
 
 pub struct DesktopAppShell {
     pub state: DesktopAppState,
+    pub history_filter: HistoryFilter,
+    pub last_copied_index: Option<usize>,
+    on_command: Option<Box<dyn Fn(UiCommand) + 'static>>,
 }
 
 impl DesktopAppShell {
     pub fn new(state: DesktopAppState) -> Self {
-        Self { state }
+        Self {
+            state,
+            history_filter: HistoryFilter::All,
+            last_copied_index: None,
+            on_command: None,
+        }
+    }
+
+    pub fn with_command_handler(mut self, handler: impl Fn(UiCommand) + 'static) -> Self {
+        self.on_command = Some(Box::new(handler));
+        self
+    }
+
+    pub fn dispatch_command(&self, cmd: UiCommand) {
+        if let Some(ref handler) = self.on_command {
+            handler(cmd);
+        }
+    }
+
+    pub fn toggle_listening(&mut self, cx: &mut Context<Self>) {
+        self.state.is_listening = !self.state.is_listening;
+        let cmd = if self.state.is_listening {
+            UiCommand::StartRecording
+        } else {
+            UiCommand::ConfirmUtterance
+        };
+        self.dispatch_command(cmd);
+        cx.notify();
     }
 }
 
@@ -121,19 +159,39 @@ impl Render for DesktopAppShell {
 
         let body = match self.state.route {
             AppRoute::Dashboard => dashboard::render_dashboard(&self.state, cx).into_any_element(),
-            AppRoute::History => history::render_history(&self.state, cx).into_any_element(),
+            AppRoute::History => history::render_history(self, cx).into_any_element(),
             AppRoute::Models => models::render_models(&self.state, cx).into_any_element(),
             AppRoute::Settings => settings::render_settings(&self.state, cx).into_any_element(),
         };
 
         let is_dark = theme.is_dark();
+        let nav_view = cx.entity();
+        let theme_view = cx.entity();
 
         div()
             .flex()
             .size_full()
             .bg(c.surface)
             .text_color(c.on_surface)
-            .child(M3NavigationRail::new(destinations, selected_idx))
+            .child(
+                M3NavigationRail::new(destinations, selected_idx).on_select(
+                    move |idx, _window, cx| {
+                        let next_route = match idx {
+                            0 => AppRoute::Dashboard,
+                            1 => AppRoute::History,
+                            2 => AppRoute::Models,
+                            3 => AppRoute::Settings,
+                            _ => AppRoute::Dashboard,
+                        };
+                        nav_view.update(cx, |this, cx| {
+                            if this.state.route != next_route {
+                                this.state.route = next_route;
+                                cx.notify();
+                            }
+                        });
+                    },
+                ),
+            )
             .child(
                 div()
                     .flex()
@@ -165,6 +223,7 @@ impl Render for DesktopAppShell {
                                     };
                                     let seed = M3ETheme::current(cx).seed;
                                     cx.set_global(M3ETheme::from_seed(seed, next));
+                                    theme_view.update(cx, |_, cx| cx.notify());
                                 }),
                             ),
                     )

@@ -1,9 +1,12 @@
-use gpui::{div, prelude::*, px, App, IntoElement};
+use gpui::{div, prelude::*, px, ClickEvent, Context, IntoElement};
 use ohv_m3e_theme::{M3Button, M3ButtonVariant, M3Card, M3CardVariant, M3ETheme, M3LatencyBadge};
 
-use crate::shell::DesktopAppState;
+use crate::shell::{DesktopAppShell, DesktopAppState};
 
-pub fn render_dashboard(state: &DesktopAppState, cx: &App) -> impl IntoElement {
+pub fn render_dashboard(
+    state: &DesktopAppState,
+    cx: &mut Context<DesktopAppShell>,
+) -> impl IntoElement {
     let theme = M3ETheme::current(cx);
     let total = state.last_vad_ms + state.last_asr_ms + state.last_format_ms + state.last_paste_ms;
 
@@ -45,7 +48,10 @@ pub fn render_dashboard(state: &DesktopAppState, cx: &App) -> impl IntoElement {
                             )
                             .variant(M3ButtonVariant::ExpressiveFab {
                                 active_morph: state.is_listening,
-                            }),
+                            })
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
+                                this.toggle_listening(cx);
+                            })),
                         ),
                 )
                 .child(

@@ -1,10 +1,12 @@
 //! Reusable Material 3 Expressive GPUI `RenderOnce` UI components.
 
+use std::rc::Rc;
+
 use gpui::{
     div, prelude::*, px, AnyElement, App, ClickEvent, ElementId, IntoElement, SharedString, Window,
 };
 
-use crate::tokens::{M3EElevation, M3ETheme};
+use crate::tokens::{M3EColorScheme, M3EElevation, M3ETheme};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum M3ButtonVariant {
@@ -74,6 +76,8 @@ impl RenderOnce for M3Button {
             ),
         };
 
+        let hover_bg = M3EColorScheme::hover_layer(bg, fg);
+
         let mut el = div()
             .id(self.id)
             .flex()
@@ -82,6 +86,7 @@ impl RenderOnce for M3Button {
             .px(px(20.0))
             .py(px(10.0))
             .bg(bg)
+            .hover(move |s| s.bg(hover_bg))
             .text_color(fg)
             .rounded(radius)
             .text_size(theme.typography.label_large.font_size)
@@ -107,20 +112,37 @@ pub enum M3CardVariant {
 
 #[derive(IntoElement)]
 pub struct M3Card {
+    id: Option<ElementId>,
     variant: M3CardVariant,
     children: Vec<AnyElement>,
+    on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
 }
 
 impl M3Card {
     pub fn new(variant: M3CardVariant) -> Self {
         Self {
+            id: None,
             variant,
             children: Vec::new(),
+            on_click: None,
         }
+    }
+
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
     }
 
     pub fn child(mut self, child: impl IntoElement) -> Self {
         self.children.push(child.into_any_element());
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(handler));
         self
     }
 }
@@ -129,6 +151,16 @@ impl RenderOnce for M3Card {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = M3ETheme::current(cx);
         let c = theme.colors;
+        let hover_bg = match self.variant {
+            M3CardVariant::Elevated => {
+                M3EColorScheme::hover_layer(c.surface_container_low, c.on_surface)
+            }
+            M3CardVariant::Filled => {
+                M3EColorScheme::hover_layer(c.surface_container_highest, c.on_surface)
+            }
+            M3CardVariant::Outlined => M3EColorScheme::hover_layer(c.surface, c.on_surface),
+        };
+
         let mut el = div()
             .flex()
             .flex_col()
@@ -147,7 +179,20 @@ impl RenderOnce for M3Card {
                 .border_color(c.outline_variant),
         };
 
-        el.children(self.children)
+        let el = el.children(self.children);
+
+        if let Some(id) = self.id {
+            let mut interactive = el.id(id);
+            if let Some(handler) = self.on_click {
+                interactive = interactive
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(move |ev, w, cx| handler(ev, w, cx));
+            }
+            interactive.into_any_element()
+        } else {
+            el.into_any_element()
+        }
     }
 }
 
@@ -316,16 +361,33 @@ impl RenderOnce for M3SegmentedButton {
 
 #[derive(IntoElement)]
 pub struct M3Chip {
+    id: Option<ElementId>,
     label: SharedString,
     selected: bool,
+    on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
 }
 
 impl M3Chip {
     pub fn new(label: impl Into<SharedString>, selected: bool) -> Self {
         Self {
+            id: None,
             label: label.into(),
             selected,
+            on_click: None,
         }
+    }
+
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
     }
 }
 
@@ -333,16 +395,45 @@ impl RenderOnce for M3Chip {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = M3ETheme::current(cx);
         let c = theme.colors;
-        div()
+        let bg = if self.selected {
+            c.secondary_container
+        } else {
+            c.surface_container_low
+        };
+        let fg = if self.selected {
+            c.on_secondary_container
+        } else {
+            c.on_surface_variant
+        };
+        let hover_bg = M3EColorScheme::hover_layer(bg, fg);
+
+        let el = div()
             .px(px(12.0))
             .py(px(6.0))
             .rounded(theme.shapes.small)
-            .bg(if self.selected { c.secondary_container } else { c.surface_container_low })
-            .text_color(if self.selected { c.on_secondary_container } else { c.on_surface_variant })
+            .bg(bg)
+            .text_color(fg)
             .border_1()
-            .border_color(if self.selected { c.secondary_container } else { c.outline_variant })
+            .border_color(if self.selected {
+                c.secondary_container
+            } else {
+                c.outline_variant
+            })
             .text_size(theme.typography.label_medium.font_size)
-            .child(self.label)
+            .child(self.label);
+
+        if let Some(id) = self.id {
+            let mut interactive = el.id(id);
+            if let Some(handler) = self.on_click {
+                interactive = interactive
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(move |ev, w, cx| handler(ev, w, cx));
+            }
+            interactive.into_any_element()
+        } else {
+            el.into_any_element()
+        }
     }
 }
 
@@ -397,6 +488,7 @@ pub struct M3RailDestination {
 pub struct M3NavigationRail {
     destinations: Vec<M3RailDestination>,
     selected_index: usize,
+    on_select: Option<Rc<dyn Fn(usize, &mut Window, &mut App) + 'static>>,
 }
 
 impl M3NavigationRail {
@@ -404,7 +496,16 @@ impl M3NavigationRail {
         Self {
             destinations,
             selected_index,
+            on_select: None,
         }
+    }
+
+    pub fn on_select(
+        mut self,
+        handler: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_select = Some(Rc::new(handler));
+        self
     }
 }
 
@@ -412,6 +513,8 @@ impl RenderOnce for M3NavigationRail {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = M3ETheme::current(cx);
         let c = theme.colors;
+        let on_select = self.on_select;
+
         div()
             .flex()
             .flex_col()
@@ -424,7 +527,24 @@ impl RenderOnce for M3NavigationRail {
             .border_color(c.outline_variant)
             .children(self.destinations.into_iter().enumerate().map(|(i, d)| {
                 let active = i == self.selected_index;
-                div()
+                let pill_bg = if active {
+                    c.secondary_container
+                } else {
+                    c.surface.opacity(0.0)
+                };
+                let pill_fg = if active {
+                    c.on_secondary_container
+                } else {
+                    c.on_surface_variant
+                };
+                let hover_bg = if active {
+                    M3EColorScheme::hover_layer(c.secondary_container, c.on_secondary_container)
+                } else {
+                    M3EColorScheme::hover_layer(c.surface_container_low, c.on_surface)
+                };
+
+                let mut item = div()
+                    .id(d.id)
                     .flex()
                     .flex_col()
                     .items_center()
@@ -438,17 +558,29 @@ impl RenderOnce for M3NavigationRail {
                             .w(px(56.0))
                             .h(px(32.0))
                             .rounded(theme.shapes.full)
-                            .bg(if active { c.secondary_container } else { c.surface.opacity(0.0) })
-                            .text_color(if active { c.on_secondary_container } else { c.on_surface_variant })
+                            .bg(pill_bg)
+                            .hover(move |s| s.bg(hover_bg))
+                            .text_color(pill_fg)
                             .text_size(theme.typography.label_medium.font_size)
                             .child(d.badge.unwrap_or_else(|| "•".into())),
                     )
                     .child(
                         div()
                             .text_size(theme.typography.label_medium.font_size)
-                            .text_color(if active { c.on_surface } else { c.on_surface_variant })
+                            .text_color(if active {
+                                c.on_surface
+                            } else {
+                                c.on_surface_variant
+                            })
                             .child(d.label),
-                    )
+                    );
+
+                if let Some(ref handler) = on_select {
+                    let handler = Rc::clone(handler);
+                    item = item.on_click(move |_, w, cx| handler(i, w, cx));
+                }
+
+                item
             }))
     }
 }
