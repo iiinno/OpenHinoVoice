@@ -23,17 +23,40 @@ mod imp {
     use zbus::MatchRule;
 
     const COMPONENT_UNIQUE: &str = "openhinovoice";
-    const ACTION_UNIQUE: &str = "toggle_recording";
+    const ACTION_TOGGLE: &str = "toggle_recording";
+    const ACTION_FINISH: &str = "finish_recording";
+    const ACTION_CANCEL: &str = "cancel_recording";
     const COMPONENT_FRIENDLY: &str = "OpenHinoVoice";
-    const ACTION_FRIENDLY: &str = "音声入力の開始・確定";
     const COMPONENT_PATH: &str = "/component/openhinovoice";
 
-    fn action_id() -> [&'static str; 4] {
+    const QT_KEY_ESCAPE: i32 = 0x0100_0000;
+    const QT_KEY_RETURN: i32 = 0x0100_0004;
+    const QT_KEY_ENTER: i32 = 0x0100_0005;
+
+    fn toggle_action_id() -> [&'static str; 4] {
         [
             COMPONENT_UNIQUE,
-            ACTION_UNIQUE,
+            ACTION_TOGGLE,
             COMPONENT_FRIENDLY,
-            ACTION_FRIENDLY,
+            "音声入力の開始・確定",
+        ]
+    }
+
+    fn finish_action_id() -> [&'static str; 4] {
+        [
+            COMPONENT_UNIQUE,
+            ACTION_FINISH,
+            COMPONENT_FRIENDLY,
+            "録音を確定",
+        ]
+    }
+
+    fn cancel_action_id() -> [&'static str; 4] {
+        [
+            COMPONENT_UNIQUE,
+            ACTION_CANCEL,
+            COMPONENT_FRIENDLY,
+            "録音を中止",
         ]
     }
 
@@ -41,6 +64,7 @@ mod imp {
         conn: Option<Connection>,
         stop_flag: Arc<AtomicBool>,
         active_hotkey: String,
+        recording_hotkeys_active: bool,
     }
 
     impl GlobalHotkeyManager {
@@ -58,11 +82,14 @@ mod imp {
                 conn,
                 stop_flag: Arc::clone(&stop_flag),
                 active_hotkey: String::new(),
+                recording_hotkeys_active: false,
             };
 
             if let Err(err) = mgr.update_hotkey(initial_hotkey) {
                 eprintln!("[ohv-hotkey] initial shortcut registration failed: {err}");
             }
+            // Ensure temporary recording keys (Enter / Escape) start unbound.
+            mgr.set_recording_hotkeys_active(false);
 
             if let Some(listen_conn) = mgr.conn.clone() {
                 let stop_bg = Arc::clone(&stop_flag);
@@ -108,17 +135,26 @@ mod imp {
                             else {
                                 continue;
                             };
-                            if comp == COMPONENT_UNIQUE && shortcut == ACTION_UNIQUE {
+                            if comp != COMPONENT_UNIQUE {
+                                continue;
+                            }
+                            let cmd = match shortcut.as_str() {
+                                ACTION_TOGGLE => Some(DesktopCommand::ToggleRecording),
+                                ACTION_FINISH => Some(DesktopCommand::StopAndRecognize),
+                                ACTION_CANCEL => Some(DesktopCommand::CancelRecording),
+                                _ => None,
+                            };
+                            if let Some(cmd) = cmd {
                                 let now = Instant::now();
                                 if last_trigger
-                                    .map(|prev| now.duration_since(prev) < Duration::from_millis(160))
+                                    .map(|prev| now.duration_since(prev) < Duration::from_millis(140))
                                     .unwrap_or(false)
                                 {
                                     continue;
                                 }
                                 last_trigger = Some(now);
-                                eprintln!("[ohv-hotkey] globalShortcutPressed -> ToggleRecording");
-                                if cmd_tx.send(DesktopCommand::ToggleRecording).is_err() {
+                                eprintln!("[ohv-hotkey] globalShortcutPressed ({shortcut})");
+                                if cmd_tx.send(cmd).is_err() {
                                     break;
                                 }
                             }
@@ -128,6 +164,89 @@ mod imp {
             }
 
             mgr
+        }
+
+        fn bind_action_keys(
+            conn: &Connection,
+            id: &[&str; 4],
+            qt_codes: &[i32],
+        ) -> Result<(), String> {
+            conn.call_method(
+                Some("org.kde.kglobalaccel"),
+                "/kglobalaccel",
+                Some("org.kde.KGlobalAccel"),
+                "doRegister",
+                &(id.as_slice(),),
+            )
+            .map_err(|e| {
+                format!(
+                    "kglobalaccel が利用できない環境です（ウィンドウフォーカス時のみ有効）: {e}"
+                )
+            })?;
+
+            // Plasma 6 native API: setShortcutKeys + setForeignShortcutKeys (a(ai))
+            let keys_v6: Vec<(Vec<i32>,)> =
+                qt_codes.iter().map(|&c| (vec![c, 0, 0, 0],)).collect();
+            let _ = conn.call_method(
+                Some("org.kde.kglobalaccel"),
+                "/kglobalaccel",
+                Some("org.kde.KGlobalAccel"),
+                "setShortcutKeys",
+                &(id.as_slice(), &keys_v6, 2u32),
+            );
+            let set_v6 = conn.call_method(
+                Some("org.kde.kglobalaccel"),
+                "/kglobalaccel",
+                Some("org.kde.KGlobalAccel"),
+                "setForeignShortcutKeys",
+                &(id.as_slice(), &keys_v6),
+            );
+
+            if set_v6.is_err() {
+                let keys_v5: Vec<i32> = qt_codes.to_vec();
+                let _ = conn.call_method(
+                    Some("org.kde.kglobalaccel"),
+                    "/kglobalaccel",
+                    Some("org.kde.KGlobalAccel"),
+                    "setShortcut",
+                    &(id.as_slice(), &keys_v5, 2u32),
+                );
+                conn.call_method(
+                    Some("org.kde.kglobalaccel"),
+                    "/kglobalaccel",
+                    Some("org.kde.KGlobalAccel"),
+                    "setForeignShortcut",
+                    &(id.as_slice(), &keys_v5),
+                )
+                .map_err(|e| format!("ショートカット登録失敗: {e}"))?;
+            }
+            Ok(())
+        }
+
+        /// Dynamically binds `Enter` (finish & paste) and `Escape` (cancel) ONLY while recording,
+        /// and clears them immediately when idle so normal typing is never affected.
+        pub fn set_recording_hotkeys_active(&mut self, active: bool) {
+            if self.recording_hotkeys_active == active && active {
+                return;
+            }
+            let Some(conn) = &self.conn else {
+                return;
+            };
+            let finish_id = finish_action_id();
+            let cancel_id = cancel_action_id();
+            if active {
+                let _ = Self::bind_action_keys(conn, &finish_id, &[QT_KEY_RETURN, QT_KEY_ENTER]);
+                let _ = Self::bind_action_keys(conn, &cancel_id, &[QT_KEY_ESCAPE]);
+                self.recording_hotkeys_active = true;
+                eprintln!("[ohv-hotkey] bound recording keys: Enter (commit) / Escape (cancel)");
+            } else {
+                let _ = Self::bind_action_keys(conn, &finish_id, &[]);
+                let _ = Self::bind_action_keys(conn, &cancel_id, &[]);
+                if self.recording_hotkeys_active {
+                    eprintln!("[ohv-hotkey] unbound recording keys (Enter / Escape)");
+                }
+                self.recording_hotkeys_active = false;
+            }
         }
 
         pub fn update_hotkey(&mut self, hotkey: &str) -> Result<(), String> {
@@ -148,56 +267,9 @@ mod imp {
                 );
             };
 
-            let id = action_id();
-            conn.call_method(
-                Some("org.kde.kglobalaccel"),
-                "/kglobalaccel",
-                Some("org.kde.KGlobalAccel"),
-                "doRegister",
-                &(id.as_slice(),),
-            )
-            .map_err(|e| {
-                format!(
-                    "kglobalaccel が利用できない環境です（ウィンドウフォーカス時のみ有効）: {e}"
-                )
-            })?;
-
-            // Plasma 6 native API: setShortcutKeys + setForeignShortcutKeys (a(ai))
-            let keys_v6: Vec<(Vec<i32>,)> = vec![(vec![qt_code, 0, 0, 0],)];
-            let _ = conn.call_method(
-                Some("org.kde.kglobalaccel"),
-                "/kglobalaccel",
-                Some("org.kde.KGlobalAccel"),
-                "setShortcutKeys",
-                &(id.as_slice(), &keys_v6, 2u32),
-            );
-            let set_v6 = conn.call_method(
-                Some("org.kde.kglobalaccel"),
-                "/kglobalaccel",
-                Some("org.kde.KGlobalAccel"),
-                "setForeignShortcutKeys",
-                &(id.as_slice(), &keys_v6),
-            );
-
-            if set_v6.is_err() {
-                // Fallback for Plasma 5 / legacy KGlobalAccel API (ai)
-                let keys_v5: Vec<i32> = vec![qt_code];
-                let _ = conn.call_method(
-                    Some("org.kde.kglobalaccel"),
-                    "/kglobalaccel",
-                    Some("org.kde.KGlobalAccel"),
-                    "setShortcut",
-                    &(id.as_slice(), &keys_v5, 2u32),
-                );
-                conn.call_method(
-                    Some("org.kde.kglobalaccel"),
-                    "/kglobalaccel",
-                    Some("org.kde.KGlobalAccel"),
-                    "setForeignShortcut",
-                    &(id.as_slice(), &keys_v5),
-                )
+            let id = toggle_action_id();
+            Self::bind_action_keys(conn, &id, &[qt_code])
                 .map_err(|e| format!("ショートカット {trimmed} の登録に失敗しました: {e}"))?;
-            }
 
             self.active_hotkey = trimmed.to_string();
             eprintln!("[ohv-hotkey] registered global shortcut: {trimmed} (qt={qt_code:#x})");
@@ -207,6 +279,7 @@ mod imp {
 
     impl Drop for GlobalHotkeyManager {
         fn drop(&mut self) {
+            self.set_recording_hotkeys_active(false);
             self.stop_flag.store(true, Ordering::Relaxed);
         }
     }
@@ -307,6 +380,8 @@ mod imp {
         pub fn update_hotkey(&mut self, _hotkey: &str) -> Result<(), String> {
             Ok(())
         }
+
+        pub fn set_recording_hotkeys_active(&mut self, _active: bool) {}
     }
 }
 

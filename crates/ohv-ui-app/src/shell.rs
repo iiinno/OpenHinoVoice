@@ -440,6 +440,10 @@ impl DesktopAppShell {
                 self.cancel_listening(cx);
                 return;
             }
+            if key == "enter" && self.state.is_listening {
+                self.dispatch_desktop(DesktopCommand::StopAndRecognize);
+                return;
+            }
             if !is_modifier_only_key(key) {
                 let pressed = format_hotkey(key, mods);
                 if !pressed.is_empty() && pressed.eq_ignore_ascii_case(&self.state.input.hotkey) {

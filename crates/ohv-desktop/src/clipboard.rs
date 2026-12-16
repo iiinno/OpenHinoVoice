@@ -86,8 +86,22 @@ fn try_auto_paste_linux() -> bool {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    // Brief yield so the clipboard owner propagates before Ctrl+V is injected.
-    std::thread::sleep(Duration::from_millis(25));
+    // Yield briefly so Klipper / Wayland clipboard owner settles before Ctrl+V is injected.
+    std::thread::sleep(Duration::from_millis(55));
+
+    // On Wayland, prefer native XDG RemoteDesktop Portal first (works on KDE Plasma 6 & GNOME
+    // without external binaries and avoids XWayland-only tools returning false success).
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        match crate::wayland_paste::paste_ctrl_v() {
+            Ok(()) => {
+                eprintln!("[ohv-paste] Ctrl+V sent via RemoteDesktop portal");
+                return true;
+            }
+            Err(err) => {
+                eprintln!("[ohv-paste] RemoteDesktop portal unavailable: {err}");
+            }
+        }
+    }
 
     let direct_cmds: &[(&str, &[&str])] = &[
         ("wtype", &["-M", "ctrl", "-k", "v", "-m", "ctrl"]),
@@ -124,8 +138,9 @@ fn try_auto_paste_linux() -> bool {
         }
     }
 
-    // Native Wayland XDG RemoteDesktop Portal (KDE Plasma 6 / GNOME)
-    if crate::wayland_paste::paste_ctrl_v().is_ok() {
+    if std::env::var_os("WAYLAND_DISPLAY").is_none()
+        && crate::wayland_paste::paste_ctrl_v().is_ok()
+    {
         return true;
     }
 

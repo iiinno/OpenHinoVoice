@@ -265,6 +265,7 @@ async fn open_live_overlay(
 #[cfg(target_os = "linux")]
 fn create_application() -> gpui::Application {
     gpui::Application::with_platform(gpui_platform_linux::current_platform(false))
+        .with_quit_mode(gpui::QuitMode::Explicit)
 }
 
 #[cfg(target_os = "windows")]
@@ -273,6 +274,7 @@ fn create_application() -> gpui::Application {
         gpui_platform_windows::WindowsPlatform::new(false)
             .expect("failed to initialize Windows platform"),
     ))
+    .with_quit_mode(gpui::QuitMode::Explicit)
 }
 
 fn spawn_backend_thread(
@@ -324,6 +326,7 @@ fn spawn_backend_thread(
                                     );
                                     session.start_recording();
                                     session.append_usage_log("recording_start");
+                                    hotkey_mgr.set_recording_hotkeys_active(true);
                                     last_partial_at = std::time::Instant::now();
                                     last_partial_samples = 0;
                                     tray.set_status("録音中...", true);
@@ -344,6 +347,7 @@ fn spawn_backend_thread(
                         }
                         DesktopCommand::CancelRecording => {
                             active_capture = None;
+                            hotkey_mgr.set_recording_hotkeys_active(false);
                             session.cancel_recording();
                             session.append_usage_log("recording_cancelled");
                             sound::play_for_config(session.config(), SoundCue::Cancel);
@@ -375,6 +379,7 @@ fn spawn_backend_thread(
                                             );
                                             session.start_recording();
                                             session.append_usage_log("recording_start");
+                                            hotkey_mgr.set_recording_hotkeys_active(true);
                                             last_partial_at = std::time::Instant::now();
                                             last_partial_samples = 0;
                                             tray.set_status("録音中...", true);
@@ -398,6 +403,7 @@ fn spawn_backend_thread(
                                 }
                                 SessionPhase::Recording => {
                                     active_capture = None;
+                                    hotkey_mgr.set_recording_hotkeys_active(false);
                                     if let Some(pcm) = session.stop_and_take_pcm() {
                                         tray.set_status("認識・整形中...", false);
                                         run_recognition_pipeline(
@@ -422,11 +428,15 @@ fn spawn_backend_thread(
                             }
                         }
                         DesktopCommand::StopAndRecognize => {
-                            if last_toggle_at.elapsed() < Duration::from_millis(300) {
+                            if session.phase() != SessionPhase::Recording {
+                                continue;
+                            }
+                            if last_toggle_at.elapsed() < Duration::from_millis(200) {
                                 continue;
                             }
                             last_toggle_at = std::time::Instant::now();
                             active_capture = None;
+                            hotkey_mgr.set_recording_hotkeys_active(false);
                             let Some(pcm) = session.stop_and_take_pcm() else {
                                 let _ = ui_tx.send(BackendUpdate::RecordingStopped);
                                 continue;
@@ -733,7 +743,8 @@ fn spawn_backend_thread(
                             let _ = ui_tx.send(BackendUpdate::ShowMainWindow);
                         }
                         DesktopCommand::QuitApp => {
-                            active_capture = None;
+                            drop(active_capture.take());
+                            hotkey_mgr.set_recording_hotkeys_active(false);
                             let _ = ui_tx.send(BackendUpdate::QuitApp);
                             return;
                         }
@@ -753,6 +764,7 @@ fn spawn_backend_thread(
                     }
                     if let Some(utt_pcm) = step.completed_pcm {
                         active_capture = None;
+                        hotkey_mgr.set_recording_hotkeys_active(false);
                         tray.set_status("認識・整形中...", false);
                         run_recognition_pipeline(&mut session, &utt_pcm, &mut asr_mgr, &ui_tx);
                         last_asr_used = Some(std::time::Instant::now());
@@ -1099,6 +1111,7 @@ async fn open_main_window_async(
 
 fn main() {
     let overlay_demo = std::env::args().any(|arg| arg == "--overlay-demo");
+    let start_background = std::env::args().any(|arg| arg == "--background");
     if !overlay_demo && single_instance::notify_existing_instance() {
         eprintln!("[ohv-desktop] existing instance activated");
         return;
@@ -1240,14 +1253,18 @@ fn main() {
         };
 
         let cmd_tx_main = cmd_tx.clone();
-        let task = cx.open_window(options, move |_window, cx| {
-            let tx = cmd_tx_main.clone();
-            cx.new(|cx| {
-                DesktopAppShell::new(app_state, cx).with_desktop_command_handler(move |cmd| {
-                    let _ = tx.send(cmd);
+        let initial_window_task = if start_background && tray_active {
+            None
+        } else {
+            Some(cx.open_window(options, move |_window, cx| {
+                let tx = cmd_tx_main.clone();
+                cx.new(|cx| {
+                    DesktopAppShell::new(app_state, cx).with_desktop_command_handler(move |cmd| {
+                        let _ = tx.send(cmd);
+                    })
                 })
-            })
-        });
+            }))
+        };
 
         let initial_overlay_enabled = config.live_caption && config.hud_style != "off";
         let initial_caption_pos = config.caption_position.clone();
@@ -1257,18 +1274,24 @@ fn main() {
 
         cx.spawn(async move |cx| {
             let _keep_single_instance = _single_instance;
-            let mut main_handle: Option<WindowHandle<DesktopAppShell>> = match task.await {
-                Ok(h) => {
-                    if let Ok(mut guard) = main_window_id_set.lock() {
-                        *guard = Some(h.window_id());
+            let mut main_handle: Option<WindowHandle<DesktopAppShell>> = match initial_window_task {
+                Some(task) => match task.await {
+                    Ok(h) => {
+                        if let Ok(mut guard) = main_window_id_set.lock() {
+                            *guard = Some(h.window_id());
+                        }
+                        eprintln!("[ohv-desktop] main window opened");
+                        Some(h)
                     }
-                    eprintln!("[ohv-desktop] main window opened");
-                    Some(h)
-                }
-                Err(err) => {
-                    eprintln!("[ohv-desktop] open_window failed: {err:#}");
-                    let _ = cx.update(|cx| cx.quit());
-                    return;
+                    Err(err) => {
+                        eprintln!("[ohv-desktop] open_window failed: {err:#}");
+                        let _ = cx.update(|cx| cx.quit());
+                        return;
+                    }
+                },
+                None => {
+                    eprintln!("[ohv-desktop] started resident in system tray (--background)");
+                    None
                 }
             };
 
