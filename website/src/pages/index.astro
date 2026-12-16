@@ -47,12 +47,12 @@ const hfModelUrl = 'https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ter
 
         <div class="kpi-grid">
           <div class="kpi-card">
-            <div class="kpi-value">147.6 ms</div>
-            <div class="kpi-label">モデル起動時間（PyTorch 比 32× 高速）</div>
+            <div class="kpi-value">0.058× RTF</div>
+            <div class="kpi-label">純 Rust T-MAC LUT 推論（実時間の 17.2× 速）</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-value">0.296× RTF</div>
-            <div class="kpi-label">純 Rust AVX2/NEON 推論（実時間の 3.3× 速）</div>
+            <div class="kpi-value">4.16× 高速</div>
+            <div class="kpi-label">PyTorch CPU 比（431 ms vs 1,793 ms）</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-value">166.5 MB</div>
@@ -130,7 +130,7 @@ const hfModelUrl = 'https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ter
           <table>
             <thead>
               <tr>
-                <th>推論エンジン（2 vCPU / AVX2+FMA）</th>
+                <th>推論エンジン（AMD EPYC 4C/8T・AVX2+FMA）</th>
                 <th>モデル読込</th>
                 <th>短文（7.44 秒）</th>
                 <th>RTF</th>
@@ -140,19 +140,11 @@ const hfModelUrl = 'https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ter
             </thead>
             <tbody>
               <tr class="highlight-row">
-                <td>純 Rust <code>ohv-haas-ternary</code>（AVX2 group-32）</td>
-                <td class="mono">147.6 ms</td>
-                <td class="mono">2,204.5 ms</td>
-                <td class="mono">0.296×</td>
-                <td class="mono">6,488.0 ms</td>
-                <td>100.0% 完全一致</td>
-              </tr>
-              <tr>
-                <td>純 Rust（最適化前スカラー）</td>
-                <td class="mono">164.3 ms</td>
-                <td class="mono">14,890.8 ms</td>
-                <td class="mono">2.002×</td>
-                <td class="mono">37,493.3 ms</td>
+                <td>純 Rust <code>ohv-haas-ternary</code>（T-MAC 32×3 LUT + AVX2）</td>
+                <td class="mono">382.1 ms</td>
+                <td class="mono">431.2 ms</td>
+                <td class="mono">0.058×</td>
+                <td class="mono">1,210.3 ms</td>
                 <td>100.0% 完全一致</td>
               </tr>
               <tr>
@@ -162,6 +154,14 @@ const hfModelUrl = 'https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ter
                 <td class="mono">0.241×</td>
                 <td class="mono">3,000.0 ms</td>
                 <td>基準（100%）</td>
+              </tr>
+              <tr>
+                <td>純 Rust（最適化前スカラー）</td>
+                <td class="mono">164.3 ms</td>
+                <td class="mono">14,890.8 ms</td>
+                <td class="mono">2.002×</td>
+                <td class="mono">37,493.3 ms</td>
+                <td>100.0% 完全一致</td>
               </tr>
             </tbody>
           </table>
