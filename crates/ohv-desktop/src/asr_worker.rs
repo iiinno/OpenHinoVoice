@@ -428,6 +428,15 @@ impl AsrEngineManager {
         }
     }
 
+    pub fn is_loaded(&self) -> bool {
+        self.loaded_engine.is_some()
+    }
+
+    pub fn unload(&mut self) {
+        self.loaded_engine = None;
+        self.loaded_model_id = None;
+    }
+
     pub fn transcribe(
         &mut self,
         model_id: &str,

@@ -100,10 +100,14 @@ pub fn render_display(
         .flex_wrap()
         .gap(px(8.0))
         .children(
-            [("top", "画面上端"), ("caret", "カーソル付近")]
+            [("top", "画面上端"), ("bottom", "画面下端")]
                 .into_iter()
                 .map(|(val, label)| {
-                    let selected = d.caption_position == val;
+                    let selected = if val == "bottom" {
+                        d.caption_position == "bottom"
+                    } else {
+                        d.caption_position != "bottom"
+                    };
                     M3Chip::new(label, selected)
                         .id(SharedString::from(format!("cappos-{val}")))
                         .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {

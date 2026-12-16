@@ -21,7 +21,7 @@ use crate::asr_worker::find_catalog_entry;
 use crate::storage::{now_hms, AppConfig, AppPaths, DEFAULT_MIC_LABEL, MAX_HISTORY_ITEMS};
 
 pub const VAD_FRAME_SAMPLES: usize = 160;
-pub const DEFAULT_RING_CAPACITY: usize = 32_768;
+pub const DEFAULT_RING_CAPACITY: usize = 65_536;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionPhase {
@@ -155,6 +155,30 @@ impl DesktopSession {
 
     pub fn recorded_len(&self) -> usize {
         self.recorded_pcm.len()
+    }
+
+    /// Returns a snapshot of the most recent `max_samples` recorded PCM for live partial ASR.
+    pub fn recorded_pcm_snapshot(&self, max_samples: usize) -> Vec<f32> {
+        let len = self.recorded_pcm.len();
+        let start = len.saturating_sub(max_samples);
+        self.recorded_pcm[start..].to_vec()
+    }
+
+    /// Appends a timestamped runtime event to `usage.log` when `format.usage_log` is enabled.
+    pub fn append_usage_log(&self, event: &str) {
+        if !self.config.format.usage_log {
+            return;
+        }
+        if let Some(dir) = self.paths.history_file.parent() {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("usage.log"))
+            {
+                let _ = writeln!(f, "[{}] {}", now_hms(), event);
+            }
+        }
     }
 
     pub fn vad_elapsed_ms(&self) -> f32 {
@@ -338,6 +362,35 @@ impl DesktopSession {
             self.history.truncate(MAX_HISTORY_ITEMS);
         }
         let _ = self.paths.save_history(&self.history);
+        if self.config.format.save_history {
+            if let Some(dir) = self.paths.history_file.parent() {
+                use std::io::Write;
+                let entry = serde_json::json!({
+                    "timestamp": item.timestamp,
+                    "model_id": item.model_id,
+                    "provider": self.config.format.provider,
+                    "format_model": self.config.format.model,
+                    "raw_text": raw_text,
+                    "formatted_text": item.text,
+                    "asr_ms": safe_asr,
+                    "format_ms": format_ms,
+                });
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(dir.join("transcripts.jsonl"))
+                {
+                    let _ = writeln!(f, "{entry}");
+                }
+            }
+        }
+        self.append_usage_log(&format!(
+            "utterance_committed model={} asr_ms={:.1} format_ms={:.1} chars={}",
+            item.model_id,
+            safe_asr,
+            format_ms,
+            item.text.chars().count()
+        ));
         self.phase = SessionPhase::Idle;
 
         CommittedUtterance {

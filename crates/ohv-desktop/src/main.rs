@@ -16,17 +16,19 @@ use ohv_desktop::asr_worker::{
 };
 use ohv_desktop::audio_capture::{list_input_devices, LiveMicCapture};
 use ohv_desktop::chatgpt_auth;
-use ohv_desktop::clipboard::{copy_to_clipboard, deliver_text};
+use ohv_desktop::clipboard::{copy_to_clipboard, deliver_text, save_recovery_text};
 use ohv_desktop::global_hotkey::GlobalHotkeyManager;
 use ohv_desktop::session::{DesktopSession, SessionPhase};
+use ohv_desktop::single_instance;
 use ohv_desktop::sound::{self, SoundCue};
 use ohv_desktop::storage::{AppPaths, DEFAULT_MIC_LABEL, DEFAULT_MODEL_ID, MAX_HISTORY_ITEMS};
+use ohv_desktop::tray::{self, TrayHandle};
 use ohv_m3e_theme::{M3ETheme, ThemeMode};
 use ohv_ui_app::{
     AvailableModel, ChatGptAuthState, DesktopAppShell, DesktopAppState, DesktopCommand,
     HistoryItem, ModelCardState,
 };
-use ohv_ui_overlay::pill::{OverlayEvent, VoiceOverlayPill};
+use ohv_ui_overlay::pill::{HudStyle, OverlayEvent, VoiceOverlayPill};
 
 /// Updates streamed from the real-time backend worker to the GPUI foreground loop.
 enum BackendUpdate {
@@ -38,6 +40,10 @@ enum BackendUpdate {
     RecordingStarted {
         device_name: String,
         sample_rate: u32,
+    },
+    PartialTranscript {
+        text: String,
+        infer_ms: f32,
     },
     RecognizingStarted,
     RecordingStopped,
@@ -70,6 +76,8 @@ enum BackendUpdate {
     FormatModelsLoaded(Result<Vec<AvailableModel>, String>),
     ChatGptAuthUpdated(ChatGptAuthState),
     HistoryCleared,
+    ShowMainWindow,
+    QuitApp,
     Notice {
         message: String,
         is_error: bool,
@@ -136,9 +144,20 @@ struct LiveOverlayHost {
 }
 
 impl LiveOverlayHost {
-    fn new(cx: &mut Context<Self>) -> Self {
-        let pill = cx.new(|_| VoiceOverlayPill::new());
+    fn new(hud_style: HudStyle, cx: &mut Context<Self>) -> Self {
+        let pill = cx.new(|_| {
+            let mut p = VoiceOverlayPill::new();
+            p.set_hud_style(hud_style);
+            p
+        });
         Self { pill }
+    }
+
+    fn set_hud_style(&self, style: HudStyle, cx: &mut Context<Self>) {
+        self.pill.update(cx, |p, cx| {
+            p.set_hud_style(style);
+            cx.notify();
+        });
     }
 
     fn apply_event(&self, event: OverlayEvent, cx: &mut Context<Self>) {
@@ -171,6 +190,7 @@ impl Render for LiveOverlayHost {
 async fn open_live_overlay(
     cx: &mut AsyncApp,
     caption_position: &str,
+    hud_style: HudStyle,
 ) -> Option<WindowHandle<LiveOverlayHost>> {
     #[cfg(target_os = "linux")]
     {
@@ -205,7 +225,9 @@ async fn open_live_overlay(
             ..Default::default()
         };
         if let Ok(handle) = cx
-            .open_window(layer_opts, |_window, cx| cx.new(LiveOverlayHost::new))
+            .open_window(layer_opts, move |_window, cx| {
+                cx.new(|cx| LiveOverlayHost::new(hud_style, cx))
+            })
             .await
         {
             return Some(handle);
@@ -233,9 +255,11 @@ async fn open_live_overlay(
         kind: WindowKind::PopUp,
         ..Default::default()
     };
-    cx.open_window(popup_opts, |_window, cx| cx.new(LiveOverlayHost::new))
-        .await
-        .ok()
+    cx.open_window(popup_opts, move |_window, cx| {
+        cx.new(|cx| LiveOverlayHost::new(hud_style, cx))
+    })
+    .await
+    .ok()
 }
 
 #[cfg(target_os = "linux")]
@@ -256,6 +280,7 @@ fn spawn_backend_thread(
     cmd_tx: Sender<DesktopCommand>,
     cmd_rx: Receiver<DesktopCommand>,
     ui_tx: Sender<BackendUpdate>,
+    tray: Arc<TrayHandle>,
 ) {
     thread::Builder::new()
         .name("ohv-backend".to_string())
@@ -265,6 +290,9 @@ fn spawn_backend_thread(
             let mut active_capture: Option<LiveMicCapture> = None;
             let mut hotkey_mgr = GlobalHotkeyManager::start(&session.config().hotkey, cmd_tx);
             let mut last_toggle_at = std::time::Instant::now() - Duration::from_secs(5);
+            let mut last_partial_at = std::time::Instant::now();
+            let mut last_partial_samples: usize = 0;
+            let mut last_asr_used: Option<std::time::Instant> = None;
             let in_flight_downloads = Arc::new(Mutex::new(std::collections::HashSet::<String>::new()));
 
             loop {
@@ -295,6 +323,10 @@ fn spawn_backend_thread(
                                         SoundCue::RecordingStart,
                                     );
                                     session.start_recording();
+                                    session.append_usage_log("recording_start");
+                                    last_partial_at = std::time::Instant::now();
+                                    last_partial_samples = 0;
+                                    tray.set_status("録音中...", true);
                                     let _ = ui_tx.send(BackendUpdate::RecordingStarted {
                                         device_name: cap.device_name().to_string(),
                                         sample_rate: cap.sample_rate(),
@@ -313,7 +345,12 @@ fn spawn_backend_thread(
                         DesktopCommand::CancelRecording => {
                             active_capture = None;
                             session.cancel_recording();
+                            session.append_usage_log("recording_cancelled");
                             sound::play_for_config(session.config(), SoundCue::Cancel);
+                            tray.set_status(
+                                &format!("待機中 · キー {}", session.config().hotkey),
+                                false,
+                            );
                             let _ = ui_tx.send(BackendUpdate::RecordingStopped);
                             let _ = ui_tx.send(BackendUpdate::Notice {
                                 message: "録音をキャンセルしました".to_string(),
@@ -337,6 +374,10 @@ fn spawn_backend_thread(
                                                 SoundCue::RecordingStart,
                                             );
                                             session.start_recording();
+                                            session.append_usage_log("recording_start");
+                                            last_partial_at = std::time::Instant::now();
+                                            last_partial_samples = 0;
+                                            tray.set_status("録音中...", true);
                                             let _ = ui_tx.send(BackendUpdate::RecordingStarted {
                                                 device_name: cap.device_name().to_string(),
                                                 sample_rate: cap.sample_rate(),
@@ -358,11 +399,20 @@ fn spawn_backend_thread(
                                 SessionPhase::Recording => {
                                     active_capture = None;
                                     if let Some(pcm) = session.stop_and_take_pcm() {
+                                        tray.set_status("認識・整形中...", false);
                                         run_recognition_pipeline(
                                             &mut session,
                                             &pcm,
                                             &mut asr_mgr,
                                             &ui_tx,
+                                        );
+                                        last_asr_used = Some(std::time::Instant::now());
+                                        if session.config().keep_worker_minutes == 0 {
+                                            asr_mgr.unload();
+                                        }
+                                        tray.set_status(
+                                            &format!("待機中 · キー {}", session.config().hotkey),
+                                            false,
                                         );
                                     } else {
                                         let _ = ui_tx.send(BackendUpdate::RecordingStopped);
@@ -381,11 +431,20 @@ fn spawn_backend_thread(
                                 let _ = ui_tx.send(BackendUpdate::RecordingStopped);
                                 continue;
                             };
+                            tray.set_status("認識・整形中...", false);
                             run_recognition_pipeline(
                                 &mut session,
                                 &pcm,
                                 &mut asr_mgr,
                                 &ui_tx,
+                            );
+                            last_asr_used = Some(std::time::Instant::now());
+                            if session.config().keep_worker_minutes == 0 {
+                                asr_mgr.unload();
+                            }
+                            tray.set_status(
+                                &format!("待機中 · キー {}", session.config().hotkey),
+                                false,
                             );
                         }
                         DesktopCommand::SelectInputDevice(dev) => {
@@ -496,6 +555,10 @@ fn spawn_backend_thread(
                             if input.hotkey != prev_hotkey {
                                 match hotkey_mgr.update_hotkey(&input.hotkey) {
                                     Ok(()) => {
+                                        tray.set_status(
+                                            &format!("待機中 · キー {}", input.hotkey),
+                                            false,
+                                        );
                                         let _ = ui_tx.send(BackendUpdate::Notice {
                                             message: format!(
                                                 "ショートカットを「{}」に設定しました",
@@ -666,6 +729,14 @@ fn spawn_backend_thread(
                             let _ = session.clear_history();
                             let _ = ui_tx.send(BackendUpdate::HistoryCleared);
                         }
+                        DesktopCommand::ShowMainWindow => {
+                            let _ = ui_tx.send(BackendUpdate::ShowMainWindow);
+                        }
+                        DesktopCommand::QuitApp => {
+                            active_capture = None;
+                            let _ = ui_tx.send(BackendUpdate::QuitApp);
+                            return;
+                        }
                     }
                 }
 
@@ -682,11 +753,60 @@ fn spawn_backend_thread(
                     }
                     if let Some(utt_pcm) = step.completed_pcm {
                         active_capture = None;
+                        tray.set_status("認識・整形中...", false);
                         run_recognition_pipeline(&mut session, &utt_pcm, &mut asr_mgr, &ui_tx);
-                    } else if !had_audio {
-                        thread::sleep(Duration::from_millis(8));
+                        last_asr_used = Some(std::time::Instant::now());
+                        if session.config().keep_worker_minutes == 0 {
+                            asr_mgr.unload();
+                        }
+                        tray.set_status(
+                            &format!("待機中 · キー {}", session.config().hotkey),
+                            false,
+                        );
+                    } else {
+                        // Streaming partial caption (~1s interval) when enabled
+                        let cur_len = session.recorded_len();
+                        if session.config().partial_caption
+                            && cur_len >= 12_000
+                            && cur_len.saturating_sub(last_partial_samples) >= 8_000
+                            && last_partial_at.elapsed() >= Duration::from_millis(900)
+                        {
+                            last_partial_at = std::time::Instant::now();
+                            last_partial_samples = cur_len;
+                            let snap = session.recorded_pcm_snapshot(16_000 * 10);
+                            let model_id = session.config().active_model_id.clone();
+                            let models_dir = session.paths().models_dir.clone();
+                            if let Ok(partial) = asr_mgr.transcribe(&model_id, &models_dir, &snap) {
+                                last_asr_used = Some(std::time::Instant::now());
+                                let txt = partial.raw_text.trim().to_string();
+                                if !txt.is_empty() {
+                                    let _ = ui_tx.send(BackendUpdate::PartialTranscript {
+                                        text: txt,
+                                        infer_ms: partial.asr_ms,
+                                    });
+                                }
+                            }
+                        }
+                        if !had_audio {
+                            thread::sleep(Duration::from_millis(8));
+                        }
                     }
                 } else {
+                    // Respect keep_worker_minutes idle unload timeout
+                    let keep_mins = session.config().keep_worker_minutes;
+                    if asr_mgr.is_loaded() {
+                        if let Some(last) = last_asr_used {
+                            let ttl = if keep_mins == 0 {
+                                Duration::from_secs(5)
+                            } else {
+                                Duration::from_secs(u64::from(keep_mins) * 60)
+                            };
+                            if last.elapsed() >= ttl {
+                                asr_mgr.unload();
+                                last_asr_used = None;
+                            }
+                        }
+                    }
                     thread::sleep(Duration::from_millis(20));
                 }
             }
@@ -737,6 +857,9 @@ fn run_recognition_pipeline(
                     ohv_desktop::clipboard::DeliveryOutcome::default()
                 }
             };
+            if auto_paste && !delivery.pasted && session.config().recovery_history {
+                save_recovery_text(&committed.item.text);
+            }
             sound::play_for_config(session.config(), SoundCue::Commit);
             let mut item = committed.item;
             item.total_ms += delivery.latency_ms;
@@ -766,8 +889,220 @@ fn run_recognition_pipeline(
     }
 }
 
+fn apply_updates_to_state(
+    st: &mut DesktopAppState,
+    updates: &[BackendUpdate],
+    active_dl_pct: &mut std::collections::HashMap<String, u8>,
+) {
+    for upd in updates {
+        match upd {
+            BackendUpdate::AudioTelemetry {
+                rms,
+                peak,
+                is_speech,
+            } => {
+                st.live_rms = *rms;
+                st.live_peak = *peak;
+                st.is_speech_detected = *is_speech;
+                st.waveform_bars.rotate_left(1);
+                let norm = (*rms * 14.0).clamp(0.05, 1.0);
+                st.waveform_bars[23] = norm;
+            }
+            BackendUpdate::RecordingStarted {
+                device_name,
+                sample_rate,
+            } => {
+                st.is_listening = true;
+                st.is_recognizing = false;
+                st.status_label = format!("録音中 ({}Hz)", sample_rate);
+                st.partial_transcript = format!("「{device_name}」から音声を取得しています...");
+                st.notice_message = None;
+            }
+            BackendUpdate::PartialTranscript { text, .. } => {
+                st.partial_transcript = text.clone();
+            }
+            BackendUpdate::RecognizingStarted => {
+                st.is_listening = false;
+                st.is_recognizing = true;
+                st.is_speech_detected = false;
+                st.status_label = "認識・整形中...".to_string();
+                st.partial_transcript = "ローカル認識を実行中...".to_string();
+            }
+            BackendUpdate::RecordingStopped => {
+                st.is_listening = false;
+                st.is_recognizing = false;
+                st.is_speech_detected = false;
+                st.live_rms = 0.0;
+                st.live_peak = 0.0;
+                st.waveform_bars = [0.0; 24];
+                st.status_label = "待機中".to_string();
+                st.partial_transcript.clear();
+            }
+            BackendUpdate::UtteranceCommitted {
+                item,
+                vad_ms,
+                asr_ms,
+                format_ms,
+                paste_ms,
+                pasted,
+                auto_paste_requested,
+                ..
+            } => {
+                st.is_listening = false;
+                st.is_recognizing = false;
+                st.is_speech_detected = false;
+                st.live_rms = 0.0;
+                st.live_peak = 0.0;
+                st.waveform_bars = [0.0; 24];
+                st.status_label = "待機中".to_string();
+                st.partial_transcript.clear();
+                st.last_transcript = item.text.clone();
+                st.has_latency_sample = true;
+                st.last_vad_ms = *vad_ms;
+                st.last_asr_ms = *asr_ms;
+                st.last_format_ms = *format_ms;
+                st.last_paste_ms = *paste_ms;
+                st.history.insert(0, item.clone());
+                if st.history.len() > MAX_HISTORY_ITEMS {
+                    st.history.truncate(MAX_HISTORY_ITEMS);
+                }
+                st.notice_message = Some(if *pasted {
+                    format!("認識完了 ({:.0}ms) — 貼り付けました", item.total_ms)
+                } else if *auto_paste_requested {
+                    format!(
+                        "認識完了 ({:.0}ms) — クリップボードにコピーしました（Ctrl+V で貼付）",
+                        item.total_ms
+                    )
+                } else {
+                    format!(
+                        "認識完了 ({:.0}ms) — クリップボードにコピーしました",
+                        item.total_ms
+                    )
+                });
+                st.notice_is_error = false;
+            }
+            BackendUpdate::RecognitionFailed(msg) => {
+                st.is_listening = false;
+                st.is_recognizing = false;
+                st.is_speech_detected = false;
+                st.live_rms = 0.0;
+                st.live_peak = 0.0;
+                st.waveform_bars = [0.0; 24];
+                st.status_label = "待機中".to_string();
+                st.partial_transcript.clear();
+                st.notice_message = Some(msg.clone());
+                st.notice_is_error = true;
+            }
+            BackendUpdate::DisplayConfigChanged {
+                live_caption,
+                caption_position,
+                hud_style,
+            } => {
+                st.display.live_caption = *live_caption;
+                st.display.caption_position = caption_position.clone();
+                st.display.hud_style = hud_style.clone();
+            }
+            BackendUpdate::DevicesRefreshed(devs) => {
+                st.available_devices = devs.clone();
+                if !st.available_devices.contains(&st.selected_device) {
+                    st.selected_device = DEFAULT_MIC_LABEL.to_string();
+                }
+                st.notice_message = Some(format!(
+                    "マイクデバイスを再検出しました（{}件）",
+                    devs.len()
+                ));
+                st.notice_is_error = false;
+            }
+            BackendUpdate::ModelsRefreshed(cards) => {
+                let mut next_cards = cards.clone();
+                for c in &mut next_cards {
+                    if let Some(&pct) = active_dl_pct.get(&c.id) {
+                        c.downloading_pct = Some(pct);
+                    }
+                }
+                st.models = next_cards;
+            }
+            BackendUpdate::DownloadProgress { model_id, pct } => {
+                active_dl_pct.insert(model_id.clone(), *pct);
+                if let Some(m) = st.models.iter_mut().find(|m| &m.id == model_id) {
+                    m.downloading_pct = Some(*pct);
+                }
+            }
+            BackendUpdate::DownloadFinished { model_id } => {
+                active_dl_pct.remove(model_id);
+                if let Some(m) = st.models.iter_mut().find(|m| &m.id == model_id) {
+                    m.downloading_pct = None;
+                }
+            }
+            BackendUpdate::ActiveModelChanged(id) => {
+                st.active_model_id = id.clone();
+            }
+            BackendUpdate::FormatModelsLoaded(res) => {
+                st.format_models_loading = false;
+                match res {
+                    Ok(models) => {
+                        st.format_models = models.clone();
+                        st.format_models_error = None;
+                    }
+                    Err(err) => {
+                        st.format_models.clear();
+                        st.format_models_error = Some(err.clone());
+                    }
+                }
+            }
+            BackendUpdate::ChatGptAuthUpdated(auth) => {
+                st.chatgpt_auth = auth.clone();
+            }
+            BackendUpdate::HistoryCleared => {
+                st.history.clear();
+                st.last_transcript.clear();
+                st.notice_message = Some("履歴をクリアしました".to_string());
+                st.notice_is_error = false;
+            }
+            BackendUpdate::ShowMainWindow | BackendUpdate::QuitApp => {}
+            BackendUpdate::Notice { message, is_error } => {
+                st.notice_message = Some(message.clone());
+                st.notice_is_error = *is_error;
+            }
+        }
+    }
+}
+
+async fn open_main_window_async(
+    cx: &mut AsyncApp,
+    state: DesktopAppState,
+    cmd_tx: Sender<DesktopCommand>,
+) -> Option<WindowHandle<DesktopAppShell>> {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds {
+            origin: point(px(140.0), px(90.0)),
+            size: size(px(1120.0), px(740.0)),
+        })),
+        titlebar: Some(TitlebarOptions {
+            title: Some("OpenHinoVoice v1.0".into()),
+            ..Default::default()
+        }),
+        window_min_size: Some(size(px(860.0), px(580.0))),
+        app_id: Some("openhinovoice-v1".to_string()),
+        ..Default::default()
+    };
+    cx.open_window(options, move |_window, cx| {
+        cx.new(|cx| {
+            DesktopAppShell::new(state, cx).with_desktop_command_handler(move |cmd| {
+                let _ = cmd_tx.send(cmd);
+            })
+        })
+    })
+    .await
+    .ok()
+}
+
 fn main() {
     let overlay_demo = std::env::args().any(|arg| arg == "--overlay-demo");
+    if !overlay_demo && single_instance::notify_existing_instance() {
+        eprintln!("[ohv-desktop] existing instance activated");
+        return;
+    }
 
     create_application().run(move |cx: &mut App| {
         let paths = AppPaths::resolve();
@@ -785,22 +1120,13 @@ fn main() {
             initial_mode,
         ));
 
-        let main_window_id: Arc<Mutex<Option<WindowId>>> = Arc::new(Mutex::new(None));
-        let main_window_id_close = Arc::clone(&main_window_id);
-        cx.on_window_closed(move |cx, closed_id| {
-            let is_main = main_window_id_close
-                .lock()
-                .ok()
-                .and_then(|g| *g)
-                .map(|id| id == closed_id)
-                .unwrap_or(false);
-            if is_main || cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-
         if overlay_demo {
+            cx.on_window_closed(|cx, _window_id| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
             let bounds = Bounds::centered(None, size(px(620.0), px(180.0)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -828,6 +1154,27 @@ fn main() {
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<DesktopCommand>();
         let (ui_tx, ui_rx) = mpsc::channel::<BackendUpdate>();
+
+        let _single_instance = single_instance::start_single_instance(cmd_tx.clone());
+        let tray = Arc::new(tray::start_tray(cmd_tx.clone(), &config.hotkey));
+        let tray_active = tray.is_active();
+
+        let main_window_id: Arc<Mutex<Option<WindowId>>> = Arc::new(Mutex::new(None));
+        let main_window_id_close = Arc::clone(&main_window_id);
+        cx.on_window_closed(move |cx, closed_id| {
+            let mut is_main = false;
+            if let Ok(mut guard) = main_window_id_close.lock() {
+                if *guard == Some(closed_id) {
+                    *guard = None;
+                    is_main = true;
+                }
+            }
+            // When system tray is active, closing the main window keeps voice input resident.
+            if !tray_active && (is_main || cx.windows().is_empty()) {
+                cx.quit();
+            }
+        })
+        .detach();
 
         let initial_devices = list_input_devices();
         let initial_models = scan_model_cards(&paths.models_dir);
@@ -877,8 +1224,9 @@ fn main() {
             let _ = cmd_tx.send(DesktopCommand::FetchFormatModels(initial_fmt_state));
         }
 
-        spawn_backend_thread(paths, cmd_tx.clone(), cmd_rx, ui_tx);
+        spawn_backend_thread(paths, cmd_tx.clone(), cmd_rx, ui_tx, Arc::clone(&tray));
 
+        let mut shadow_state = app_state.clone();
         let bounds = Bounds::centered(None, size(px(1120.0), px(740.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -891,8 +1239,9 @@ fn main() {
             ..Default::default()
         };
 
+        let cmd_tx_main = cmd_tx.clone();
         let task = cx.open_window(options, move |_window, cx| {
-            let tx = cmd_tx.clone();
+            let tx = cmd_tx_main.clone();
             cx.new(|cx| {
                 DesktopAppShell::new(app_state, cx).with_desktop_command_handler(move |cmd| {
                     let _ = tx.send(cmd);
@@ -902,16 +1251,19 @@ fn main() {
 
         let initial_overlay_enabled = config.live_caption && config.hud_style != "off";
         let initial_caption_pos = config.caption_position.clone();
+        let initial_hud_style = HudStyle::from_config(&config.hud_style);
         let main_window_id_set = Arc::clone(&main_window_id);
+        let cmd_tx_reopen = cmd_tx.clone();
 
         cx.spawn(async move |cx| {
-            let main_handle = match task.await {
+            let _keep_single_instance = _single_instance;
+            let mut main_handle: Option<WindowHandle<DesktopAppShell>> = match task.await {
                 Ok(h) => {
                     if let Ok(mut guard) = main_window_id_set.lock() {
                         *guard = Some(h.window_id());
                     }
                     eprintln!("[ohv-desktop] main window opened");
-                    h
+                    Some(h)
                 }
                 Err(err) => {
                     eprintln!("[ohv-desktop] open_window failed: {err:#}");
@@ -924,6 +1276,7 @@ fn main() {
                 std::collections::HashMap::new();
             let mut overlay_enabled = initial_overlay_enabled;
             let mut caption_position = initial_caption_pos;
+            let mut hud_style = initial_hud_style;
             let mut overlay_handle: Option<WindowHandle<LiveOverlayHost>> = None;
             let mut overlay_close_at: Option<std::time::Instant> = None;
             let mut latest_rms: f32 = 0.0;
@@ -943,21 +1296,35 @@ fn main() {
                     updates.push(u);
                 }
 
-                // Drive live top-of-screen overlay window lifecycle and events
+                // Drive live top-of-screen overlay window, tray window reopen, and clean quit
+                let mut should_show_main = false;
+                let mut should_quit = false;
+
                 for upd in &updates {
                     match upd {
+                        BackendUpdate::ShowMainWindow => {
+                            should_show_main = true;
+                        }
+                        BackendUpdate::QuitApp => {
+                            should_quit = true;
+                        }
                         BackendUpdate::DisplayConfigChanged {
                             live_caption,
                             caption_position: pos,
-                            hud_style,
+                            hud_style: style_str,
                         } => {
-                            overlay_enabled = *live_caption && hud_style != "off";
+                            overlay_enabled = *live_caption && style_str != "off";
                             caption_position = pos.clone();
+                            hud_style = HudStyle::from_config(style_str);
                             if !overlay_enabled {
                                 if let Some(h) = overlay_handle.take() {
                                     let _ = h.update(cx, |_, window, _| window.remove_window());
                                 }
                                 overlay_close_at = None;
+                            } else if let Some(h) = &overlay_handle {
+                                let _ = h.update(cx, |host, _window, cx| {
+                                    host.set_hud_style(hud_style, cx);
+                                });
                             }
                         }
                         BackendUpdate::AudioTelemetry { rms, .. } => {
@@ -969,13 +1336,25 @@ fn main() {
                             if overlay_enabled {
                                 if overlay_handle.is_none() {
                                     overlay_handle =
-                                        open_live_overlay(cx, &caption_position).await;
+                                        open_live_overlay(cx, &caption_position, hud_style).await;
                                 }
                                 if let Some(h) = &overlay_handle {
                                     let _ = h.update(cx, |host, _window, cx| {
+                                        host.set_hud_style(hud_style, cx);
                                         host.apply_event(OverlayEvent::RecordingStarted, cx);
                                     });
                                 }
+                            }
+                        }
+                        BackendUpdate::PartialTranscript { text, infer_ms } => {
+                            if let Some(h) = &overlay_handle {
+                                let ev = OverlayEvent::PartialUpdated {
+                                    text: text.clone(),
+                                    infer_ms: Some(*infer_ms),
+                                };
+                                let _ = h.update(cx, |host, _window, cx| {
+                                    host.apply_event(ev, cx);
+                                });
                             }
                         }
                         BackendUpdate::RecognizingStarted => {
@@ -1010,7 +1389,7 @@ fn main() {
                             if overlay_enabled {
                                 if overlay_handle.is_none() {
                                     overlay_handle =
-                                        open_live_overlay(cx, &caption_position).await;
+                                        open_live_overlay(cx, &caption_position, hud_style).await;
                                 }
                                 if let Some(h) = &overlay_handle {
                                     let ev = OverlayEvent::Committed {
@@ -1018,6 +1397,7 @@ fn main() {
                                         total_ms: item.total_ms,
                                     };
                                     let _ = h.update(cx, |host, _window, cx| {
+                                        host.set_hud_style(hud_style, cx);
                                         host.apply_event(ev, cx);
                                     });
                                     overlay_close_at =
@@ -1030,7 +1410,7 @@ fn main() {
                             if overlay_enabled {
                                 if overlay_handle.is_none() {
                                     overlay_handle =
-                                        open_live_overlay(cx, &caption_position).await;
+                                        open_live_overlay(cx, &caption_position, hud_style).await;
                                 }
                                 if let Some(h) = &overlay_handle {
                                     let ev = OverlayEvent::Error {
@@ -1046,6 +1426,14 @@ fn main() {
                         }
                         _ => {}
                     }
+                }
+
+                if should_quit {
+                    if let Some(h) = overlay_handle.take() {
+                        let _ = h.update(cx, |_, window, _| window.remove_window());
+                    }
+                    let _ = cx.update(|cx| cx.quit());
+                    return;
                 }
 
                 // Auto-dismiss overlay after commit/error timeout
@@ -1070,186 +1458,47 @@ fn main() {
                     }
                 }
 
-                if updates.is_empty() {
-                    continue;
+                if !updates.is_empty() {
+                    apply_updates_to_state(&mut shadow_state, &updates, &mut active_dl_pct);
+                    if let Some(h) = &main_handle {
+                        let mut dl_clone = active_dl_pct.clone();
+                        let res = h.update(cx, |shell, _window, cx| {
+                            shell.apply_state_update(
+                                |st| apply_updates_to_state(st, &updates, &mut dl_clone),
+                                cx,
+                            );
+                        });
+                        if res.is_err() {
+                            main_handle = None;
+                        }
+                    }
                 }
 
-                let _ = main_handle.update(cx, |shell, _window, cx| {
-                    shell.apply_state_update(
-                        |st| {
-                            for upd in &updates {
-                                match upd {
-                                    BackendUpdate::AudioTelemetry {
-                                        rms,
-                                        peak,
-                                        is_speech,
-                                    } => {
-                                        st.live_rms = *rms;
-                                        st.live_peak = *peak;
-                                        st.is_speech_detected = *is_speech;
-                                        st.waveform_bars.rotate_left(1);
-                                        let norm = (*rms * 14.0).clamp(0.05, 1.0);
-                                        st.waveform_bars[23] = norm;
-                                    }
-                                    BackendUpdate::RecordingStarted {
-                                        device_name,
-                                        sample_rate,
-                                    } => {
-                                        st.is_listening = true;
-                                        st.is_recognizing = false;
-                                        st.status_label = format!("録音中 ({}Hz)", sample_rate);
-                                        st.partial_transcript =
-                                            format!("「{device_name}」から音声を取得しています...");
-                                        st.notice_message = None;
-                                    }
-                                    BackendUpdate::RecognizingStarted => {
-                                        st.is_listening = false;
-                                        st.is_recognizing = true;
-                                        st.is_speech_detected = false;
-                                        st.status_label = "認識・整形中...".to_string();
-                                        st.partial_transcript = "ローカル認識を実行中...".to_string();
-                                    }
-                                    BackendUpdate::RecordingStopped => {
-                                        st.is_listening = false;
-                                        st.is_recognizing = false;
-                                        st.is_speech_detected = false;
-                                        st.live_rms = 0.0;
-                                        st.live_peak = 0.0;
-                                        st.waveform_bars = [0.0; 24];
-                                        st.status_label = "待機中".to_string();
-                                        st.partial_transcript.clear();
-                                    }
-                                    BackendUpdate::UtteranceCommitted {
-                                        item,
-                                        vad_ms,
-                                        asr_ms,
-                                        format_ms,
-                                        paste_ms,
-                                        pasted,
-                                        auto_paste_requested,
-                                        ..
-                                    } => {
-                                        st.is_listening = false;
-                                        st.is_recognizing = false;
-                                        st.is_speech_detected = false;
-                                        st.live_rms = 0.0;
-                                        st.live_peak = 0.0;
-                                        st.waveform_bars = [0.0; 24];
-                                        st.status_label = "待機中".to_string();
-                                        st.partial_transcript.clear();
-                                        st.last_transcript = item.text.clone();
-                                        st.has_latency_sample = true;
-                                        st.last_vad_ms = *vad_ms;
-                                        st.last_asr_ms = *asr_ms;
-                                        st.last_format_ms = *format_ms;
-                                        st.last_paste_ms = *paste_ms;
-                                        st.history.insert(0, item.clone());
-                                        if st.history.len() > MAX_HISTORY_ITEMS {
-                                            st.history.truncate(MAX_HISTORY_ITEMS);
-                                        }
-                                        st.notice_message = Some(if *pasted {
-                                            format!(
-                                                "認識完了 ({:.0}ms) — 貼り付けました",
-                                                item.total_ms
-                                            )
-                                        } else if *auto_paste_requested {
-                                            format!(
-                                                "認識完了 ({:.0}ms) — コピー済み（Ctrl+V で貼付 / 自動貼付には ydotool 等が必要）",
-                                                item.total_ms
-                                            )
-                                        } else {
-                                            format!(
-                                                "認識完了 ({:.0}ms) — クリップボードにコピーしました",
-                                                item.total_ms
-                                            )
-                                        });
-                                        st.notice_is_error = false;
-                                    }
-                                    BackendUpdate::RecognitionFailed(msg) => {
-                                        st.is_listening = false;
-                                        st.is_recognizing = false;
-                                        st.is_speech_detected = false;
-                                        st.live_rms = 0.0;
-                                        st.live_peak = 0.0;
-                                        st.waveform_bars = [0.0; 24];
-                                        st.status_label = "待機中".to_string();
-                                        st.partial_transcript.clear();
-                                        st.notice_message = Some(msg.clone());
-                                        st.notice_is_error = true;
-                                    }
-                                    BackendUpdate::DisplayConfigChanged { .. } => {}
-                                    BackendUpdate::DevicesRefreshed(devs) => {
-                                        st.available_devices = devs.clone();
-                                        if !st.available_devices.contains(&st.selected_device) {
-                                            st.selected_device = DEFAULT_MIC_LABEL.to_string();
-                                        }
-                                        st.notice_message = Some(format!(
-                                            "マイクデバイスを再検出しました（{}件）",
-                                            devs.len()
-                                        ));
-                                        st.notice_is_error = false;
-                                    }
-                                    BackendUpdate::ModelsRefreshed(cards) => {
-                                        let mut next_cards = cards.clone();
-                                        for c in &mut next_cards {
-                                            if let Some(&pct) = active_dl_pct.get(&c.id) {
-                                                c.downloading_pct = Some(pct);
-                                            }
-                                        }
-                                        st.models = next_cards;
-                                    }
-                                    BackendUpdate::DownloadProgress { model_id, pct } => {
-                                        active_dl_pct.insert(model_id.clone(), *pct);
-                                        if let Some(m) =
-                                            st.models.iter_mut().find(|m| &m.id == model_id)
-                                        {
-                                            m.downloading_pct = Some(*pct);
-                                        }
-                                    }
-                                    BackendUpdate::DownloadFinished { model_id } => {
-                                        active_dl_pct.remove(model_id);
-                                        if let Some(m) =
-                                            st.models.iter_mut().find(|m| &m.id == model_id)
-                                        {
-                                            m.downloading_pct = None;
-                                        }
-                                    }
-                                    BackendUpdate::ActiveModelChanged(id) => {
-                                        st.active_model_id = id.clone();
-                                    }
-                                    BackendUpdate::FormatModelsLoaded(res) => {
-                                        st.format_models_loading = false;
-                                        match res {
-                                            Ok(models) => {
-                                                st.format_models = models.clone();
-                                                st.format_models_error = None;
-                                            }
-                                            Err(err) => {
-                                                st.format_models.clear();
-                                                st.format_models_error = Some(err.clone());
-                                            }
-                                        }
-                                    }
-                                    BackendUpdate::ChatGptAuthUpdated(auth) => {
-                                        st.chatgpt_auth = auth.clone();
-                                    }
-                                    BackendUpdate::HistoryCleared => {
-                                        st.history.clear();
-                                        st.last_transcript.clear();
-                                        st.notice_message =
-                                            Some("履歴をクリアしました".to_string());
-                                        st.notice_is_error = false;
-                                    }
-                                    BackendUpdate::Notice { message, is_error } => {
-                                        st.notice_message = Some(message.clone());
-                                        st.notice_is_error = *is_error;
-                                    }
-                                }
+                if should_show_main {
+                    let focused_existing = if let Some(h) = &main_handle {
+                        h.update(cx, |_, window, cx| {
+                            window.activate_window();
+                            cx.activate(true);
+                        })
+                        .is_ok()
+                    } else {
+                        false
+                    };
+                    if !focused_existing {
+                        main_handle = open_main_window_async(
+                            cx,
+                            shadow_state.clone(),
+                            cmd_tx_reopen.clone(),
+                        )
+                        .await;
+                        if let Some(ref h) = main_handle {
+                            if let Ok(mut guard) = main_window_id_set.lock() {
+                                *guard = Some(h.window_id());
                             }
-                        },
-                        cx,
-                    );
-                });
+                            let _ = cx.update(|cx| cx.activate(true));
+                        }
+                    }
+                }
             }
         })
         .detach();
