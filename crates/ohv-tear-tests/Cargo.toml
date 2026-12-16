@@ -7,6 +7,8 @@ description = "anomalyco/tear model-based testing host for OpenHinoVoice v1.0"
 
 [dependencies]
 ohv-desktop = { path = "../ohv-desktop" }
+ohv-haas-ternary = { path = "../ohv-haas-ternary" }
+ohv-mobile-ffi = { path = "../ohv-mobile-ffi" }
 ohv-speech-ffi = { path = "../ohv-speech-ffi" }
 ohv-ui-app = { path = "../ohv-ui-app" }
 ohv-win-io = { path = "../ohv-win-io" }

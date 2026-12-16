@@ -1,22 +1,34 @@
 //! OpenHinoVoice Mobile FFI (`ohv-mobile-ffi`)
 //!
-//! Thread-safe C-ABI and UniFFI-ready façade for running OpenHinoVoice's shared
-//! Japanese voice pipeline (`ohv-core`, `ohv-haas-ternary`, `ohv-format-fast`)
-//! inside native Android IMEs (`InputMethodService` + Jetpack Compose M3E) and
-//! other cross-platform hosts.
+//! Production thread-safe Rust core library powering the Android Beta app via
+//! both C-ABI and Android JNI (`dev.openhinovoice.ffi.NativeVoiceBridge`), as
+//! well as direct Rust consumption (`rlib`) for `ohv-tear-tests`.
 //!
 //! Architectural guarantees:
 //! - Strictly native: zero WebView, zero Push-to-Talk assumption, zero `llama-server`.
-//! - Opaque `u64` handle registry: prevents raw-pointer UAF/double-free across JNI boundaries.
+//! - Tap-to-Toggle + energy/VAD auto-commit state machine (`Idle` -> `Listening` -> `Processing`).
+//! - Real `ohv-haas-ternary::HaasTernaryEngine` zero-copy `mmap` ASR + `ohv-format-fast::FormattingPipeline`.
+//! - Opaque non-zero `u64` handle registry: invalid or freed handles never cause UB or panics.
 //! - Shared Material 3 Expressive (M3E) design tokens embedded verbatim from `tokens/m3e_tokens.json`.
 
-use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
+
+use ohv_haas_ternary::{HaasConfig, HaasTernaryEngine};
+use serde::{Deserialize, Serialize};
+
+pub use ohv_format_fast::{
+    FastLexicon, FormatOutput, FormatProfile, FormattingPipeline, LexiconEntry, Tier0Config,
+};
+
+#[cfg(target_os = "android")]
+pub mod jni_bridge;
 
 /// Canonical Material 3 Expressive (M3E) design tokens shared by Windows GPUI
 /// and Android Jetpack Compose M3E.
@@ -25,8 +37,20 @@ pub const M3E_TOKENS_JSON: &str = include_str!("../tokens/m3e_tokens.json");
 /// Expected audio sample rate for `Haas-ja-v1.0-Ternary` (16 kHz mono PCM).
 pub const DEFAULT_SAMPLE_RATE_HZ: u32 = 16_000;
 
-/// Maximum buffered utterance length (120 seconds at 16 kHz) to bound IME RSS.
+/// Default RMS threshold for energy-based VAD speech detection.
+pub const DEFAULT_VAD_THRESHOLD: f32 = 0.015;
+
+/// Default trailing silence duration (ms) after speech before VAD auto-commits.
+pub const DEFAULT_VAD_SILENCE_MS: u32 = 900;
+
+/// Maximum buffered utterance length (120 seconds at 16 kHz) to bound mobile RSS.
 pub const MAX_UTTERANCE_SAMPLES: usize = DEFAULT_SAMPLE_RATE_HZ as usize * 120;
+
+/// Android `ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE` threshold.
+pub const TRIM_LEVEL_SHRINK_BUFFERS: i32 = 5;
+
+/// Android `ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL` threshold.
+pub const TRIM_LEVEL_DROP_MODEL: i32 = 15;
 
 /// Deterministic C-ABI status codes.
 #[repr(i32)]
@@ -38,10 +62,22 @@ pub enum OhvStatus {
     InvalidUtf8 = 3,
     InvalidJson = 4,
     BufferLimitExceeded = 5,
-    InternalError = 6,
+    ModelNotLoaded = 6,
+    InternalError = 7,
 }
 
-/// Structured error returned by the Rust and UniFFI APIs.
+/// Tap-to-Toggle voice engine state machine (strictly NO Push-to-Talk).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EngineState {
+    #[default]
+    Idle,
+    Listening,
+    Processing,
+    Error,
+}
+
+/// Structured error returned by the Rust API.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MobileFfiError {
     InvalidHandle(u64),
@@ -49,6 +85,9 @@ pub enum MobileFfiError {
     InvalidUtf8(String),
     InvalidJson(String),
     BufferLimitExceeded { max_samples: usize },
+    ModelNotLoaded,
+    ModelLoadFailed(String),
+    TranscribeFailed(String),
     Internal(String),
 }
 
@@ -60,7 +99,10 @@ impl MobileFfiError {
             Self::InvalidUtf8(_) => OhvStatus::InvalidUtf8,
             Self::InvalidJson(_) => OhvStatus::InvalidJson,
             Self::BufferLimitExceeded { .. } => OhvStatus::BufferLimitExceeded,
-            Self::Internal(_) => OhvStatus::InternalError,
+            Self::ModelNotLoaded => OhvStatus::ModelNotLoaded,
+            Self::ModelLoadFailed(_) | Self::TranscribeFailed(_) | Self::Internal(_) => {
+                OhvStatus::InternalError
+            }
         }
     }
 }
@@ -75,6 +117,11 @@ impl std::fmt::Display for MobileFfiError {
             Self::BufferLimitExceeded { max_samples } => {
                 write!(f, "utterance buffer exceeded limit of {max_samples} samples")
             }
+            Self::ModelNotLoaded => {
+                write!(f, "no ASR model loaded; call load_model before transcribing")
+            }
+            Self::ModelLoadFailed(msg) => write!(f, "failed to load ASR model: {msg}"),
+            Self::TranscribeFailed(msg) => write!(f, "ASR transcription failed: {msg}"),
             Self::Internal(msg) => write!(f, "internal engine error: {msg}"),
         }
     }
@@ -82,24 +129,45 @@ impl std::fmt::Display for MobileFfiError {
 
 impl std::error::Error for MobileFfiError {}
 
-/// Runtime configuration passed when creating a `MobileVoiceEngine`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct EngineConfig {
+/// Runtime configuration passed when creating or updating a [`MobileVoiceEngine`].
+///
+/// Accepts both camelCase (Android Kotlin/JSON) and snake_case (Rust/tests) keys.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileConfig {
     /// Input PCM sample rate in Hz (default: 16000).
-    #[serde(default = "default_sample_rate_hz")]
+    #[serde(default = "default_sample_rate_hz", alias = "sample_rate_hz")]
     pub sample_rate_hz: u32,
-    /// Optional path to `Haas-ja-v1.0-Ternary` weights on device storage.
-    #[serde(default)]
+    /// Optional path to `Haas-ja-v1.0-Ternary` safetensors weights on device storage.
+    #[serde(default, alias = "model_path")]
     pub model_path: Option<String>,
-    /// Worker thread count for ARM NEON LUT-GEMV inference (0 = auto big-core count).
-    #[serde(default)]
-    pub threads: u32,
+    /// Worker thread count for inference (default: 4; 0 resolves to 4).
+    #[serde(default = "default_num_threads", alias = "num_threads", alias = "threads")]
+    pub num_threads: usize,
+    /// Maximum scratchpad bucket duration in seconds (default: 30).
+    #[serde(default = "default_max_bucket_seconds", alias = "max_bucket_seconds")]
+    pub max_bucket_seconds: usize,
+    /// Energy/VAD RMS speech threshold (default: 0.015).
+    #[serde(default = "default_vad_threshold", alias = "vad_threshold")]
+    pub vad_threshold: f32,
+    /// Trailing silence duration in milliseconds after speech before VAD auto-commits (default: 900).
+    #[serde(default = "default_vad_silence_ms", alias = "vad_silence_ms")]
+    pub vad_silence_ms: u32,
     /// Enable deterministic millisecond Japanese formatting (`ohv-format-fast`).
-    #[serde(default = "default_true")]
+    #[serde(default = "default_true", alias = "enable_fast_format")]
     pub enable_fast_format: bool,
-    /// Enable ARM NEON LUT-GEMV acceleration on `aarch64-linux-android`.
-    #[serde(default = "default_true")]
-    pub enable_neon_lut: bool,
+    /// Target formatting profile (`General`, `Code`, `Chat`, `Email`).
+    #[serde(default, alias = "format_profile")]
+    pub format_profile: FormatProfile,
+    /// Strip common Japanese filler disfluencies in Tier-0 formatting.
+    #[serde(default = "default_true", alias = "strip_fillers")]
+    pub strip_fillers: bool,
+    /// Normalize full-width ASCII alphanumerics to half-width in Tier-0 formatting.
+    #[serde(default = "default_true", alias = "normalize_fullwidth_ascii")]
+    pub normalize_fullwidth_ascii: bool,
+    /// Trim trailing `。` in `FormatProfile::Chat`.
+    #[serde(default = "default_true", alias = "trim_chat_trailing_period")]
+    pub trim_chat_trailing_period: bool,
     /// BCP-47 language tag (default: `"ja-JP"`).
     #[serde(default = "default_language")]
     pub language: String,
@@ -107,6 +175,22 @@ pub struct EngineConfig {
 
 fn default_sample_rate_hz() -> u32 {
     DEFAULT_SAMPLE_RATE_HZ
+}
+
+fn default_num_threads() -> usize {
+    4
+}
+
+fn default_max_bucket_seconds() -> usize {
+    30
+}
+
+fn default_vad_threshold() -> f32 {
+    DEFAULT_VAD_THRESHOLD
+}
+
+fn default_vad_silence_ms() -> u32 {
+    DEFAULT_VAD_SILENCE_MS
 }
 
 fn default_true() -> bool {
@@ -117,236 +201,624 @@ fn default_language() -> String {
     "ja-JP".to_owned()
 }
 
-impl Default for EngineConfig {
+impl Default for MobileConfig {
     fn default() -> Self {
         Self {
             sample_rate_hz: DEFAULT_SAMPLE_RATE_HZ,
             model_path: None,
-            threads: 0,
+            num_threads: default_num_threads(),
+            max_bucket_seconds: default_max_bucket_seconds(),
+            vad_threshold: DEFAULT_VAD_THRESHOLD,
+            vad_silence_ms: DEFAULT_VAD_SILENCE_MS,
             enable_fast_format: true,
-            enable_neon_lut: true,
+            format_profile: FormatProfile::General,
+            strip_fillers: true,
+            normalize_fullwidth_ascii: true,
+            trim_chat_trailing_period: true,
             language: default_language(),
         }
     }
 }
 
-/// User-authored terminology entry matching desktop `src/lexicon.rs::Term`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct LexiconTerm {
-    pub canonical: String,
-    #[serde(default)]
-    pub replace_from: Vec<String>,
-    #[serde(default)]
-    pub hint: String,
+impl MobileConfig {
+    fn validate(&self) -> Result<(), MobileFfiError> {
+        if self.sample_rate_hz == 0 {
+            return Err(MobileFfiError::InvalidArgument(
+                "sample_rate_hz must be greater than 0".to_owned(),
+            ));
+        }
+        if !self.vad_threshold.is_finite() || self.vad_threshold < 0.0 {
+            return Err(MobileFfiError::InvalidArgument(
+                "vad_threshold must be finite and non-negative".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn tier0_config(&self) -> Tier0Config {
+        Tier0Config {
+            strip_fillers: self.strip_fillers,
+            normalize_fullwidth_ascii: self.normalize_fullwidth_ascii,
+            trim_chat_trailing_period: self.trim_chat_trailing_period,
+        }
+    }
+
+    #[allow(dead_code)]
+    fn haas_config(&self) -> HaasConfig {
+        HaasConfig {
+            num_threads: if self.num_threads == 0 {
+                default_num_threads()
+            } else {
+                self.num_threads
+            },
+            max_bucket_seconds: self.max_bucket_seconds.clamp(1, 120),
+            prewarm: true,
+        }
+    }
 }
 
-/// Result returned by `finish_utterance`.
+/// Legacy desktop-style lexicon payload supported as an alternate JSON input format.
+#[derive(Debug, Clone, Deserialize)]
+struct LegacyLexiconTerm {
+    canonical: String,
+    #[serde(default)]
+    replace_from: Vec<String>,
+}
+
+/// Result returned by [`MobileVoiceEngine::load_model`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct UtteranceResult {
+#[serde(rename_all = "camelCase")]
+pub struct ModelLoadResult {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub load_ms: Option<f64>,
+}
+
+impl ModelLoadResult {
+    pub fn ok(load_ms: f64) -> Self {
+        Self {
+            ok: true,
+            error: None,
+            load_ms: Some(load_ms),
+        }
+    }
+
+    pub fn err(message: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            error: Some(message.into()),
+            load_ms: None,
+        }
+    }
+}
+
+/// Result returned by [`MobileVoiceEngine::push_pcm16`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PushAudioResult {
+    pub state: EngineState,
+    pub rms: f32,
+    pub speech_active: bool,
+    pub vad_committed: bool,
+    pub partial_text: String,
+    pub committed_text: String,
     pub raw_text: String,
-    pub formatted_text: String,
-    pub audio_duration_ms: u64,
-    pub asr_latency_ms: f64,
-    pub format_latency_ms: f64,
-    pub total_latency_ms: f64,
-    pub speech_rms: f32,
-    pub is_final: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
-/// Cumulative and most-recent latency/throughput telemetry.
+impl PushAudioResult {
+    pub fn error(state: EngineState, message: impl Into<String>) -> Self {
+        Self {
+            state,
+            rms: 0.0,
+            speech_active: false,
+            vad_committed: false,
+            partial_text: String::new(),
+            committed_text: String::new(),
+            raw_text: String::new(),
+            error: Some(message.into()),
+        }
+    }
+}
+
+/// Result returned by [`MobileVoiceEngine::finish_session`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct LatencyStats {
-    pub utterances_completed: u64,
-    pub chunks_received: u64,
-    pub samples_processed: u64,
-    pub buffered_samples: usize,
-    pub last_asr_latency_ms: f64,
-    pub last_format_latency_ms: f64,
-    pub last_total_latency_ms: f64,
-    pub avg_total_latency_ms: f64,
-    pub peak_total_latency_ms: f64,
-    pub active_backend: String,
-    pub lexicon_terms: usize,
+#[serde(rename_all = "camelCase")]
+pub struct FinishSessionResult {
+    pub committed_text: String,
+    pub raw_text: String,
+    pub elapsed_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
-#[derive(Debug)]
+impl FinishSessionResult {
+    pub fn err(message: impl Into<String>, elapsed_ms: f64) -> Self {
+        Self {
+            committed_text: String::new(),
+            raw_text: String::new(),
+            elapsed_ms,
+            error: Some(message.into()),
+        }
+    }
+}
+
 struct EngineInner {
-    config: EngineConfig,
+    config: MobileConfig,
+    state: EngineState,
+    haas_engine: Option<HaasTernaryEngine>,
+    model_path: Option<PathBuf>,
+    lexicon_entries: Vec<LexiconEntry>,
+    formatter: FormattingPipeline,
     pcm_buffer: Vec<f32>,
-    lexicon: Vec<LexiconTerm>,
-    utterances_completed: u64,
-    chunks_received: u64,
-    samples_processed: u64,
-    last_asr_latency_ms: f64,
-    last_format_latency_ms: f64,
-    last_total_latency_ms: f64,
-    cumulative_total_latency_ms: f64,
-    peak_total_latency_ms: f64,
+    speech_detected: bool,
+    silence_samples: usize,
+}
+
+impl EngineInner {
+    fn rebuild_formatter(&mut self) {
+        let lexicon = FastLexicon::compile(&self.lexicon_entries);
+        self.formatter = FormattingPipeline::new(lexicon, self.config.tier0_config());
+    }
+
+    fn reset_utterance_buffers(&mut self) {
+        self.pcm_buffer.clear();
+        self.speech_detected = false;
+        self.silence_samples = 0;
+    }
+
+    fn ensure_model_loaded(&mut self) -> Result<(), MobileFfiError> {
+        if self.haas_engine.is_some() {
+            return Ok(());
+        }
+        let Some(path) = self.model_path.clone() else {
+            return Err(MobileFfiError::ModelNotLoaded);
+        };
+        let engine = HaasTernaryEngine::load(&path)
+            .map_err(|e| MobileFfiError::ModelLoadFailed(e.to_string()))?;
+        self.haas_engine = Some(engine);
+        Ok(())
+    }
+
+    fn format_transcript(&self, raw_text: &str) -> String {
+        if self.config.enable_fast_format {
+            self.formatter
+                .format(raw_text, self.config.format_profile)
+                .text
+        } else {
+            FastLexicon::compile(&self.lexicon_entries).apply(raw_text)
+        }
+    }
+
+    fn transcribe_and_format(&mut self, pcm: &[f32]) -> Result<(String, String), MobileFfiError> {
+        if pcm.is_empty() {
+            return Ok((String::new(), String::new()));
+        }
+        self.ensure_model_loaded()?;
+        let engine = self
+            .haas_engine
+            .as_mut()
+            .ok_or(MobileFfiError::ModelNotLoaded)?;
+        let result = engine
+            .transcribe(pcm)
+            .map_err(|e| MobileFfiError::TranscribeFailed(e.to_string()))?;
+        let raw_text = result.text;
+        let committed_text = self.format_transcript(&raw_text);
+        Ok((raw_text, committed_text))
+    }
 }
 
 /// Thread-safe mobile voice engine façade.
 ///
 /// Designed to be shared safely across the Android `AudioRecord` capture thread
-/// (`push_pcm_chunk`) and the IME UI / coroutine dispatcher (`finish_utterance`,
-/// `set_lexicon_json`, `get_latency_stats_json`).
-#[derive(Debug)]
+/// (`push_pcm16`) and the IME UI / coroutine dispatcher (`start_session`,
+/// `finish_session`, `cancel_session`, `load_model`, `trim_memory`).
 pub struct MobileVoiceEngine {
     inner: Mutex<EngineInner>,
 }
 
+impl std::fmt::Debug for MobileVoiceEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.inner.lock() {
+            Ok(guard) => f
+                .debug_struct("MobileVoiceEngine")
+                .field("state", &guard.state)
+                .field("model_loaded", &guard.haas_engine.is_some())
+                .field("model_path", &guard.model_path)
+                .field("buffered_samples", &guard.pcm_buffer.len())
+                .field("lexicon_entries", &guard.lexicon_entries.len())
+                .finish(),
+            Err(_) => f
+                .debug_struct("MobileVoiceEngine")
+                .field("poisoned", &true)
+                .finish(),
+        }
+    }
+}
+
 impl MobileVoiceEngine {
     /// Creates a new `MobileVoiceEngine` with validated configuration.
-    pub fn new(config: EngineConfig) -> Result<Self, MobileFfiError> {
-        if config.sample_rate_hz == 0 {
-            return Err(MobileFfiError::InvalidArgument(
-                "sample_rate_hz must be greater than 0".to_owned(),
-            ));
-        }
+    ///
+    /// If `config.model_path` is provided, it is stored for lazy loading on
+    /// `start_session()` or explicit `load_model()`.
+    pub fn new(config: MobileConfig) -> Result<Self, MobileFfiError> {
+        config.validate()?;
+        let model_path = config
+            .model_path
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        let formatter = FormattingPipeline::new(FastLexicon::empty(), config.tier0_config());
+
         Ok(Self {
             inner: Mutex::new(EngineInner {
                 config,
+                state: EngineState::Idle,
+                haas_engine: None,
+                model_path,
+                lexicon_entries: Vec::new(),
+                formatter,
                 pcm_buffer: Vec::with_capacity(DEFAULT_SAMPLE_RATE_HZ as usize * 4),
-                lexicon: Vec::new(),
-                utterances_completed: 0,
-                chunks_received: 0,
-                samples_processed: 0,
-                last_asr_latency_ms: 0.0,
-                last_format_latency_ms: 0.0,
-                last_total_latency_ms: 0.0,
-                cumulative_total_latency_ms: 0.0,
-                peak_total_latency_ms: 0.0,
+                speech_detected: false,
+                silence_samples: 0,
             }),
         })
     }
 
-    /// Appends a 16-bit signed linear PCM audio chunk (mono, 16 kHz) into the
-    /// active utterance buffer and returns the total buffered sample count.
-    pub fn push_pcm_chunk(&self, pcm_i16: &[i16]) -> Result<usize, MobileFfiError> {
+    /// Returns the current state of the Tap-to-Toggle state machine.
+    pub fn state(&self) -> EngineState {
+        self.inner
+            .lock()
+            .map(|g| g.state)
+            .unwrap_or(EngineState::Error)
+    }
+
+    /// Returns a snapshot of the active [`MobileConfig`].
+    pub fn config(&self) -> Result<MobileConfig, MobileFfiError> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| MobileFfiError::Internal("engine mutex poisoned".to_owned()))?;
+        Ok(guard.config.clone())
+    }
+
+    /// Loads `Haas-ja-v1.0-Ternary` safetensors weights from `model_path` via zero-copy `mmap`.
+    pub fn load_model(&self, model_path: impl AsRef<Path>) -> ModelLoadResult {
+        let t0 = Instant::now();
+        let path_buf = model_path.as_ref().to_path_buf();
+        if path_buf.as_os_str().is_empty() {
+            return ModelLoadResult::err("model_path must not be empty");
+        }
+
+        match HaasTernaryEngine::load(&path_buf) {
+            Ok(engine) => {
+                let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                match self.inner.lock() {
+                    Ok(mut guard) => {
+                        guard.haas_engine = Some(engine);
+                        guard.model_path = Some(path_buf.clone());
+                        guard.config.model_path = Some(path_buf.to_string_lossy().into_owned());
+                        if guard.state == EngineState::Error {
+                            guard.state = EngineState::Idle;
+                        }
+                        ModelLoadResult::ok(load_ms)
+                    }
+                    Err(_) => ModelLoadResult::err("engine mutex poisoned"),
+                }
+            }
+            Err(err) => ModelLoadResult {
+                ok: false,
+                error: Some(err.to_string()),
+                load_ms: Some(t0.elapsed().as_secs_f64() * 1000.0),
+            },
+        }
+    }
+
+    /// Returns `true` if `HaasTernaryEngine` weights are currently resident in memory.
+    pub fn is_model_loaded(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|g| g.haas_engine.is_some())
+            .unwrap_or(false)
+    }
+
+    /// Starts a Tap-to-Toggle listening session.
+    ///
+    /// If the model was previously unloaded by `trim_memory(level >= 15)` while
+    /// retaining `model_path`, this lazily reloads the weights before listening.
+    pub fn start_session(&self) -> Result<(), MobileFfiError> {
         let mut guard = self
             .inner
             .lock()
             .map_err(|_| MobileFfiError::Internal("engine mutex poisoned".to_owned()))?;
 
-        if guard.pcm_buffer.len().saturating_add(pcm_i16.len()) > MAX_UTTERANCE_SAMPLES {
+        if guard.haas_engine.is_none() && guard.model_path.is_some() {
+            if let Err(err) = guard.ensure_model_loaded() {
+                guard.state = EngineState::Error;
+                return Err(err);
+            }
+        }
+
+        guard.reset_utterance_buffers();
+        guard.state = EngineState::Listening;
+        Ok(())
+    }
+
+    /// Feeds 16 kHz mono 16-bit PCM samples into the Tap-to-Toggle + energy/VAD
+    /// auto-commit state machine.
+    ///
+    /// Samples are normalized via `s as f32 / 32768.0`. When speech has been
+    /// detected and trailing silence reaches `vad_silence_ms`, the engine
+    /// automatically transcribes via `HaasTernaryEngine` and formats via
+    /// `FormattingPipeline`, setting `vad_committed = true`.
+    pub fn push_pcm16(&self, pcm16: &[i16]) -> Result<PushAudioResult, MobileFfiError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| MobileFfiError::Internal("engine mutex poisoned".to_owned()))?;
+
+        if guard.state != EngineState::Listening {
+            return Ok(PushAudioResult {
+                state: guard.state,
+                rms: 0.0,
+                speech_active: false,
+                vad_committed: false,
+                partial_text: String::new(),
+                committed_text: String::new(),
+                raw_text: String::new(),
+                error: None,
+            });
+        }
+
+        if guard.pcm_buffer.len().saturating_add(pcm16.len()) > MAX_UTTERANCE_SAMPLES {
+            guard.state = EngineState::Error;
             return Err(MobileFfiError::BufferLimitExceeded {
                 max_samples: MAX_UTTERANCE_SAMPLES,
             });
         }
 
-        guard.pcm_buffer.reserve(pcm_i16.len());
-        for &sample in pcm_i16 {
-            guard.pcm_buffer.push(f32::from(sample) / 32768.0);
+        let start_idx = guard.pcm_buffer.len();
+        guard.pcm_buffer.reserve(pcm16.len());
+        for &s in pcm16 {
+            guard.pcm_buffer.push(s as f32 / 32768.0);
         }
-        guard.chunks_received = guard.chunks_received.saturating_add(1);
-        guard.samples_processed = guard
-            .samples_processed
-            .saturating_add(pcm_i16.len() as u64);
 
-        Ok(guard.pcm_buffer.len())
+        let rms = compute_rms(&guard.pcm_buffer[start_idx..]);
+        let threshold = guard.config.vad_threshold;
+        let is_loud = !pcm16.is_empty() && rms >= threshold;
+
+        if is_loud {
+            guard.speech_detected = true;
+            guard.silence_samples = 0;
+        } else if guard.speech_detected {
+            guard.silence_samples = guard.silence_samples.saturating_add(pcm16.len());
+        }
+
+        let close_samples = ((guard.config.sample_rate_hz as usize)
+            .saturating_mul(guard.config.vad_silence_ms as usize))
+            / 1000;
+
+        let should_auto_commit =
+            guard.speech_detected && !is_loud && close_samples > 0 && guard.silence_samples >= close_samples;
+
+        if !should_auto_commit {
+            return Ok(PushAudioResult {
+                state: EngineState::Listening,
+                rms,
+                speech_active: is_loud,
+                vad_committed: false,
+                partial_text: String::new(),
+                committed_text: String::new(),
+                raw_text: String::new(),
+                error: None,
+            });
+        }
+
+        // VAD end-of-utterance detected: commit via ASR + FormattingPipeline.
+        guard.state = EngineState::Processing;
+        let pcm = std::mem::take(&mut guard.pcm_buffer);
+        guard.speech_detected = false;
+        guard.silence_samples = 0;
+
+        match guard.transcribe_and_format(&pcm) {
+            Ok((raw_text, committed_text)) => {
+                guard.state = EngineState::Idle;
+                Ok(PushAudioResult {
+                    state: EngineState::Idle,
+                    rms,
+                    speech_active: false,
+                    vad_committed: true,
+                    partial_text: String::new(),
+                    committed_text,
+                    raw_text,
+                    error: None,
+                })
+            }
+            Err(err) => {
+                guard.state = EngineState::Error;
+                Ok(PushAudioResult {
+                    state: EngineState::Error,
+                    rms,
+                    speech_active: false,
+                    vad_committed: false,
+                    partial_text: String::new(),
+                    committed_text: String::new(),
+                    raw_text: String::new(),
+                    error: Some(err.to_string()),
+                })
+            }
+        }
     }
 
-    /// Finalizes the currently buffered utterance, runs the ASR + fast-format +
-    /// explicit lexicon pipeline, updates latency telemetry, and clears the buffer.
-    pub fn finish_utterance(&self) -> Result<UtteranceResult, MobileFfiError> {
+    /// Manually finishes the active Tap-to-Toggle session, running ASR +
+    /// `FormattingPipeline` on any buffered audio and returning to `Idle`.
+    ///
+    /// If audio is buffered but no model is loaded, returns `Err(MobileFfiError::ModelNotLoaded)`
+    /// cleanly without panicking.
+    pub fn finish_session(&self) -> Result<FinishSessionResult, MobileFfiError> {
+        let t0 = Instant::now();
         let mut guard = self
             .inner
             .lock()
             .map_err(|_| MobileFfiError::Internal("engine mutex poisoned".to_owned()))?;
 
-        let samples = std::mem::take(&mut guard.pcm_buffer);
-        let sample_rate = u64::from(guard.config.sample_rate_hz.max(1));
-        let audio_duration_ms = (samples.len() as u64).saturating_mul(1000) / sample_rate;
-        let speech_rms = compute_rms(&samples);
+        let pcm = std::mem::take(&mut guard.pcm_buffer);
+        guard.speech_detected = false;
+        guard.silence_samples = 0;
 
-        let asr_start = Instant::now();
-        let raw_text = run_asr_backend(&guard.config, &samples, speech_rms);
-        let asr_latency_ms = asr_start.elapsed().as_secs_f64() * 1000.0;
+        if pcm.is_empty() {
+            guard.state = EngineState::Idle;
+            return Ok(FinishSessionResult {
+                committed_text: String::new(),
+                raw_text: String::new(),
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                error: None,
+            });
+        }
 
-        let fmt_start = Instant::now();
-        let formatted_text = if guard.config.enable_fast_format {
-            format_fast_and_lexicon(&raw_text, &guard.lexicon)
-        } else {
-            replace_explicit(&raw_text, &guard.lexicon)
+        guard.state = EngineState::Processing;
+        match guard.transcribe_and_format(&pcm) {
+            Ok((raw_text, committed_text)) => {
+                guard.state = EngineState::Idle;
+                Ok(FinishSessionResult {
+                    committed_text,
+                    raw_text,
+                    elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                    error: None,
+                })
+            }
+            Err(err) => {
+                guard.state = EngineState::Error;
+                Err(err)
+            }
+        }
+    }
+
+    /// Convenience helper for C-ABI / JNI callers: never fails, always returns a
+    /// structured [`FinishSessionResult`] (populating `error` on failure).
+    pub fn finish_session_structured(&self) -> FinishSessionResult {
+        let t0 = Instant::now();
+        match self.finish_session() {
+            Ok(res) => res,
+            Err(err) => FinishSessionResult::err(err.to_string(), t0.elapsed().as_secs_f64() * 1000.0),
+        }
+    }
+
+    /// Cancels the active session, discarding buffered audio and returning to `Idle`.
+    pub fn cancel_session(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.reset_utterance_buffers();
+            guard.state = EngineState::Idle;
+        }
+    }
+
+    /// Responds to Android `ComponentCallbacks2.onTrimMemory(level)`.
+    ///
+    /// - `level >= 15` (`TRIM_MEMORY_RUNNING_CRITICAL`, `TRIM_MEMORY_UI_HIDDEN` >= 20,
+    ///   `TRIM_MEMORY_COMPLETE` = 80): drops `haas_engine` (`None`) and clears/shrinks
+    ///   the PCM buffer to free ~200 MB RAM while preserving `model_path` for lazy reload.
+    /// - `level >= 5` (`TRIM_MEMORY_RUNNING_MODERATE` / `TRIM_MEMORY_RUNNING_LOW`):
+    ///   shrinks PCM buffer capacity when idle.
+    pub fn trim_memory(&self, level: i32) {
+        let Ok(mut guard) = self.inner.lock() else {
+            return;
         };
-        let format_latency_ms = fmt_start.elapsed().as_secs_f64() * 1000.0;
-        let total_latency_ms = asr_latency_ms + format_latency_ms;
 
-        guard.utterances_completed = guard.utterances_completed.saturating_add(1);
-        guard.last_asr_latency_ms = asr_latency_ms;
-        guard.last_format_latency_ms = format_latency_ms;
-        guard.last_total_latency_ms = total_latency_ms;
-        guard.cumulative_total_latency_ms += total_latency_ms;
-        if total_latency_ms > guard.peak_total_latency_ms {
-            guard.peak_total_latency_ms = total_latency_ms;
+        if level >= TRIM_LEVEL_DROP_MODEL {
+            guard.haas_engine = None;
+            guard.reset_utterance_buffers();
+            guard.pcm_buffer.shrink_to_fit();
+            guard.state = EngineState::Idle;
+        } else if level >= TRIM_LEVEL_SHRINK_BUFFERS && guard.state == EngineState::Idle {
+            guard.pcm_buffer.clear();
+            guard.pcm_buffer.shrink_to_fit();
         }
-
-        Ok(UtteranceResult {
-            raw_text,
-            formatted_text,
-            audio_duration_ms,
-            asr_latency_ms,
-            format_latency_ms,
-            total_latency_ms,
-            speech_rms,
-            is_final: true,
-        })
     }
 
-    /// Discards the currently buffered utterance without committing or recording stats.
-    pub fn cancel_utterance(&self) -> Result<(), MobileFfiError> {
+    /// Replaces the user lexicon entries and recompiles the `ohv-format-fast` Aho-Corasick pipeline.
+    pub fn update_lexicon(&self, entries: Vec<LexiconEntry>) -> Result<usize, MobileFfiError> {
         let mut guard = self
             .inner
             .lock()
             .map_err(|_| MobileFfiError::Internal("engine mutex poisoned".to_owned()))?;
-        guard.pcm_buffer.clear();
-        Ok(())
-    }
-
-    /// Replaces the active user lexicon from a JSON array of [`LexiconTerm`].
-    /// Validates uniqueness and rejects malformed entries before swapping state.
-    pub fn set_lexicon_json(&self, lexicon_json: &str) -> Result<usize, MobileFfiError> {
-        let terms: Vec<LexiconTerm> = serde_json::from_str(lexicon_json)
-            .map_err(|err| MobileFfiError::InvalidJson(err.to_string()))?;
-        validate_lexicon(&terms)?;
-
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| MobileFfiError::Internal("engine mutex poisoned".to_owned()))?;
-        let count = terms.len();
-        guard.lexicon = terms;
+        let count = entries.len();
+        guard.lexicon_entries = entries;
+        guard.rebuild_formatter();
         Ok(count)
     }
 
-    /// Returns a JSON snapshot of [`LatencyStats`] for telemetry overlays and QA gates.
-    pub fn get_latency_stats_json(&self) -> Result<String, MobileFfiError> {
+    /// Replaces the user lexicon from a JSON array of [`LexiconEntry`] (`{reading, surface}`).
+    /// Also accepts legacy `{canonical, replace_from}` arrays for backward compatibility.
+    pub fn update_lexicon_json(&self, lexicon_json: &str) -> Result<usize, MobileFfiError> {
+        let entries: Vec<LexiconEntry> =
+            if let Ok(parsed) = serde_json::from_str::<Vec<LexiconEntry>>(lexicon_json) {
+                parsed
+            } else {
+                let legacy: Vec<LegacyLexiconTerm> = serde_json::from_str(lexicon_json)
+                    .map_err(|err| MobileFfiError::InvalidJson(err.to_string()))?;
+                let mut converted = Vec::new();
+                for term in legacy {
+                    for reading in term.replace_from {
+                        if !reading.is_empty() {
+                            converted.push(LexiconEntry {
+                                reading,
+                                surface: term.canonical.clone(),
+                            });
+                        }
+                    }
+                }
+                converted
+            };
+        self.update_lexicon(entries)
+    }
+
+    /// Updates runtime configuration (VAD thresholds, formatting profile, Tier-0 flags, model path).
+    pub fn update_config(&self, config: MobileConfig) -> Result<(), MobileFfiError> {
+        config.validate()?;
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| MobileFfiError::Internal("engine mutex poisoned".to_owned()))?;
+        if let Some(ref p) = config.model_path {
+            if !p.trim().is_empty() {
+                guard.model_path = Some(PathBuf::from(p));
+            }
+        }
+        guard.config = config;
+        guard.rebuild_formatter();
+        Ok(())
+    }
+
+    /// Updates runtime configuration from a JSON string.
+    pub fn update_config_json(&self, config_json: &str) -> Result<(), MobileFfiError> {
+        let config: MobileConfig = serde_json::from_str(config_json)
+            .map_err(|err| MobileFfiError::InvalidJson(err.to_string()))?;
+        self.update_config(config)
+    }
+
+    /// Formats raw transcript text through the active `FormattingPipeline` + user lexicon.
+    pub fn format_text(&self, raw_text: &str) -> Result<String, MobileFfiError> {
         let guard = self
             .inner
             .lock()
             .map_err(|_| MobileFfiError::Internal("engine mutex poisoned".to_owned()))?;
+        Ok(guard.format_transcript(raw_text))
+    }
 
-        let avg_total_latency_ms = if guard.utterances_completed > 0 {
-            guard.cumulative_total_latency_ms / (guard.utterances_completed as f64)
-        } else {
-            0.0
-        };
+    /// Returns the number of currently buffered PCM samples.
+    pub fn buffered_samples(&self) -> usize {
+        self.inner
+            .lock()
+            .map(|g| g.pcm_buffer.len())
+            .unwrap_or(0)
+    }
 
-        let stats = LatencyStats {
-            utterances_completed: guard.utterances_completed,
-            chunks_received: guard.chunks_received,
-            samples_processed: guard.samples_processed,
-            buffered_samples: guard.pcm_buffer.len(),
-            last_asr_latency_ms: guard.last_asr_latency_ms,
-            last_format_latency_ms: guard.last_format_latency_ms,
-            last_total_latency_ms: guard.last_total_latency_ms,
-            avg_total_latency_ms,
-            peak_total_latency_ms: guard.peak_total_latency_ms,
-            active_backend: active_backend_name(&guard.config),
-            lexicon_terms: guard.lexicon.len(),
-        };
-
-        serde_json::to_string(&stats)
-            .map_err(|err| MobileFfiError::Internal(format!("failed to serialize stats: {err}")))
+    /// Returns the stored model path (retained across `trim_memory` for lazy reload).
+    pub fn model_path(&self) -> Option<PathBuf> {
+        self.inner.lock().ok().and_then(|g| g.model_path.clone())
     }
 
     /// Returns the canonical Material 3 Expressive design token JSON string.
@@ -355,148 +827,31 @@ impl MobileVoiceEngine {
     }
 }
 
-fn active_backend_name(config: &EngineConfig) -> String {
-    if cfg!(feature = "haas-ternary") {
-        if config.enable_neon_lut {
-            "haas-ja-v1.0-ternary-neon-lut".to_owned()
-        } else {
-            "haas-ja-v1.0-ternary-cpu".to_owned()
-        }
-    } else if config.model_path.is_some() {
-        "haas-ja-v1.0-ternary-bridge-ready".to_owned()
-    } else {
-        "mobile-ffi-dryrun".to_owned()
-    }
-}
-
 fn compute_rms(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return 0.0;
     }
-    let sum_sq: f64 = samples
-        .iter()
-        .map(|&s| {
+    let mut sum_sq = 0.0f64;
+    for &s in samples {
+        if s.is_finite() {
             let v = f64::from(s);
-            v * v
-        })
-        .sum();
+            sum_sq += v * v;
+        }
+    }
     (sum_sq / (samples.len() as f64)).sqrt() as f32
 }
 
-/// Backend dispatch hook.
-///
-/// When workspace cutover enables `feature = "haas-ternary"`, this delegates
-/// directly to `ohv_haas_ternary::transcribe_f32(&samples, ...)`. In standalone
-/// FFI contract builds, it returns an empty transcript for silence or a clean
-/// deterministic marker when non-silent PCM is supplied.
-fn run_asr_backend(_config: &EngineConfig, samples: &[f32], speech_rms: f32) -> String {
-    if samples.is_empty() || speech_rms < 1e-4 {
-        return String::new();
-    }
-    String::new()
-}
-
-/// Deterministic millisecond Japanese post-processing + explicit lexicon pass.
-/// When `feature = "fast-format"` is wired post-cutover, this delegates to
-/// `ohv_format_fast::format_utterance`.
-fn format_fast_and_lexicon(input: &str, lexicon: &[LexiconTerm]) -> String {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    replace_explicit(trimmed, lexicon)
-}
-
-/// Validates lexicon rules using the same invariants as desktop `src/lexicon.rs`.
-pub fn validate_lexicon(terms: &[LexiconTerm]) -> Result<(), MobileFfiError> {
-    let mut seen_aliases = HashSet::new();
-    let mut seen_canonicals = HashSet::new();
-    for (index, term) in terms.iter().enumerate() {
-        let row = index + 1;
-        let canonical = term.canonical.as_str();
-        if canonical.trim() != canonical || canonical.is_empty() || canonical.contains(['\r', '\n'])
-        {
-            return Err(MobileFfiError::InvalidArgument(format!(
-                "lexicon row {row}: canonical must be non-empty without surrounding whitespace or newlines"
-            )));
-        }
-        if !seen_canonicals.insert(canonical) {
-            return Err(MobileFfiError::InvalidArgument(format!(
-                "lexicon row {row}: duplicate canonical '{canonical}'"
-            )));
-        }
-        if term.hint.contains(['\r', '\n']) {
-            return Err(MobileFfiError::InvalidArgument(format!(
-                "lexicon row {row}: hint must not contain newlines"
-            )));
-        }
-        for alias in &term.replace_from {
-            if alias.trim() != alias || alias.is_empty() || alias.contains(['\r', '\n']) {
-                return Err(MobileFfiError::InvalidArgument(format!(
-                    "lexicon row {row}: replace_from entry must be non-empty without surrounding whitespace or newlines"
-                )));
-            }
-            if alias == canonical {
-                return Err(MobileFfiError::InvalidArgument(format!(
-                    "lexicon row {row}: replace_from entry duplicates canonical '{canonical}'"
-                )));
-            }
-            if !seen_aliases.insert(alias.as_str()) {
-                return Err(MobileFfiError::InvalidArgument(format!(
-                    "lexicon row {row}: duplicate replace_from '{alias}'"
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Longest-match, single-pass explicit alias replacement (never recursive).
-pub fn replace_explicit(input: &str, terms: &[LexiconTerm]) -> String {
-    let mut aliases: Vec<(&str, &str)> = terms
-        .iter()
-        .flat_map(|term| {
-            term.replace_from
-                .iter()
-                .filter(|source| !source.is_empty())
-                .map(move |source| (source.as_str(), term.canonical.as_str()))
-        })
-        .collect();
-    if aliases.is_empty() || input.is_empty() {
-        return input.to_owned();
-    }
-    aliases.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
-
-    let mut out = String::with_capacity(input.len());
-    let mut remaining = input;
-    while !remaining.is_empty() {
-        if let Some((source, canonical)) = aliases
-            .iter()
-            .find(|(source, _)| remaining.starts_with(source))
-        {
-            out.push_str(canonical);
-            remaining = &remaining[source.len()..];
-        } else if let Some(first) = remaining.chars().next() {
-            out.push(first);
-            remaining = &remaining[first.len_utf8()..];
-        } else {
-            break;
-        }
-    }
-    out
-}
-
 // ============================================================================
-// Thread-Safe Opaque Handle Registry (C-ABI Safety Boundary)
+// Thread-Safe Opaque Handle Registry (C-ABI & JNI Safety Boundary)
 // ============================================================================
 
-struct HandleRegistry {
+pub(crate) struct HandleRegistry {
     next_id: AtomicU64,
     engines: RwLock<HashMap<u64, Arc<MobileVoiceEngine>>>,
 }
 
 impl HandleRegistry {
-    fn global() -> &'static Self {
+    pub(crate) fn global() -> &'static Self {
         static REGISTRY: OnceLock<HandleRegistry> = OnceLock::new();
         REGISTRY.get_or_init(|| HandleRegistry {
             next_id: AtomicU64::new(1),
@@ -504,8 +859,13 @@ impl HandleRegistry {
         })
     }
 
-    fn insert(&self, engine: MobileVoiceEngine) -> Result<u64, MobileFfiError> {
+    pub(crate) fn insert(&self, engine: MobileVoiceEngine) -> Result<u64, MobileFfiError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        if id == 0 {
+            return Err(MobileFfiError::Internal(
+                "handle registry exhausted".to_owned(),
+            ));
+        }
         let mut map = self
             .engines
             .write()
@@ -514,7 +874,7 @@ impl HandleRegistry {
         Ok(id)
     }
 
-    fn get(&self, id: u64) -> Result<Arc<MobileVoiceEngine>, MobileFfiError> {
+    pub(crate) fn get(&self, id: u64) -> Result<Arc<MobileVoiceEngine>, MobileFfiError> {
         if id == 0 {
             return Err(MobileFfiError::InvalidHandle(id));
         }
@@ -527,7 +887,7 @@ impl HandleRegistry {
             .ok_or(MobileFfiError::InvalidHandle(id))
     }
 
-    fn remove(&self, id: u64) -> Result<(), MobileFfiError> {
+    pub(crate) fn remove(&self, id: u64) -> Result<(), MobileFfiError> {
         if id == 0 {
             return Err(MobileFfiError::InvalidHandle(id));
         }
@@ -542,7 +902,7 @@ impl HandleRegistry {
 }
 
 // ============================================================================
-// C-ABI Exports (Android JNI / NDK / Swift / C++ callers)
+// C-ABI Exports (Android NDK / Swift / C++ callers)
 // ============================================================================
 
 #[cfg(feature = "c-abi")]
@@ -561,202 +921,207 @@ mod c_abi {
             .map_err(|err| MobileFfiError::InvalidUtf8(err.to_string()))
     }
 
-    fn write_out_string(out_ptr: *mut *mut c_char, value: &str) -> Result<(), MobileFfiError> {
-        if out_ptr.is_null() {
-            return Err(MobileFfiError::InvalidArgument(
-                "null output string pointer".to_owned(),
-            ));
+    fn into_c_string(value: &str) -> *mut c_char {
+        let sanitized = if value.contains('\0') {
+            value.replace('\0', "")
+        } else {
+            value.to_owned()
+        };
+        match CString::new(sanitized) {
+            Ok(cs) => cs.into_raw(),
+            Err(_) => std::ptr::null_mut(),
         }
-        let cstring = CString::new(value)
-            .map_err(|err| MobileFfiError::Internal(format!("interior NUL byte: {err}")))?;
-        // SAFETY: Caller guarantees `out_ptr` is a valid writable pointer and will free via `ohv_string_free`.
-        unsafe {
-            *out_ptr = cstring.into_raw();
-        }
-        Ok(())
     }
 
-    /// Creates a new engine instance from a JSON [`EngineConfig`] (or NULL for defaults).
-    /// Writes a non-zero handle into `out_handle` on success.
+    /// Creates a new `MobileVoiceEngine` from a JSON [`MobileConfig`] (or NULL for defaults).
+    /// Returns a non-zero opaque handle on success, or `0` on failure.
     #[no_mangle]
-    pub extern "C" fn ohv_engine_create(
-        config_json: *const c_char,
-        out_handle: *mut u64,
-    ) -> i32 {
-        if out_handle.is_null() {
-            return OhvStatus::InvalidArgument as i32;
-        }
-        let config = if config_json.is_null() {
-            EngineConfig::default()
-        } else {
-            let raw = match cstr_to_str(config_json) {
-                Ok(s) => s,
+    pub extern "C" fn ohv_mobile_create(config_json: *const c_char) -> u64 {
+        catch_unwind(AssertUnwindSafe(|| {
+            let config = if config_json.is_null() {
+                MobileConfig::default()
+            } else {
+                let Ok(raw) = cstr_to_str(config_json) else {
+                    return 0;
+                };
+                if raw.trim().is_empty() {
+                    MobileConfig::default()
+                } else {
+                    match serde_json::from_str::<MobileConfig>(raw) {
+                        Ok(cfg) => cfg,
+                        Err(_) => return 0,
+                    }
+                }
+            };
+
+            let Ok(engine) = MobileVoiceEngine::new(config) else {
+                return 0;
+            };
+            HandleRegistry::global().insert(engine).unwrap_or(0)
+        }))
+        .unwrap_or(0)
+    }
+
+    /// Destroys an engine handle. Safe to call with invalid or already-freed handles.
+    /// Returns `OhvStatus::Ok` (0) on success or `OhvStatus::InvalidHandle` (1).
+    #[no_mangle]
+    pub extern "C" fn ohv_mobile_destroy(handle: u64) -> i32 {
+        catch_unwind(AssertUnwindSafe(|| {
+            match HandleRegistry::global().remove(handle) {
+                Ok(()) => OhvStatus::Ok as i32,
+                Err(err) => err.status_code() as i32,
+            }
+        }))
+        .unwrap_or(OhvStatus::InternalError as i32)
+    }
+
+    /// Loads `Haas-ja-v1.0-Ternary` weights from `model_path` and returns a newly
+    /// allocated UTF-8 JSON string (`{ok, error?, loadMs?}`). Free with [`ohv_mobile_free_string`].
+    #[no_mangle]
+    pub extern "C" fn ohv_mobile_load_model(
+        handle: u64,
+        model_path: *const c_char,
+    ) -> *mut c_char {
+        let json = catch_unwind(AssertUnwindSafe(|| {
+            let engine = match HandleRegistry::global().get(handle) {
+                Ok(e) => e,
+                Err(err) => {
+                    return serde_json::to_string(&ModelLoadResult::err(err.to_string()))
+                        .unwrap_or_default()
+                }
+            };
+            let path = match cstr_to_str(model_path) {
+                Ok(p) => p,
+                Err(err) => {
+                    return serde_json::to_string(&ModelLoadResult::err(err.to_string()))
+                        .unwrap_or_default()
+                }
+            };
+            let res = engine.load_model(path);
+            serde_json::to_string(&res).unwrap_or_default()
+        }))
+        .unwrap_or_else(|_| r#"{"ok":false,"error":"internal panic"}"#.to_owned());
+
+        into_c_string(&json)
+    }
+
+    /// Starts a Tap-to-Toggle listening session.
+    /// Returns `OhvStatus::Ok` (0) on success or a non-zero error code.
+    #[no_mangle]
+    pub extern "C" fn ohv_mobile_start_session(handle: u64) -> i32 {
+        catch_unwind(AssertUnwindSafe(|| {
+            let engine = match HandleRegistry::global().get(handle) {
+                Ok(e) => e,
                 Err(err) => return err.status_code() as i32,
             };
-            match serde_json::from_str::<EngineConfig>(raw) {
-                Ok(cfg) => cfg,
-                Err(_) => return OhvStatus::InvalidJson as i32,
+            match engine.start_session() {
+                Ok(()) => OhvStatus::Ok as i32,
+                Err(err) => err.status_code() as i32,
             }
-        };
-
-        let engine = match MobileVoiceEngine::new(config) {
-            Ok(e) => e,
-            Err(err) => return err.status_code() as i32,
-        };
-        match HandleRegistry::global().insert(engine) {
-            Ok(handle) => {
-                // SAFETY: `out_handle` was checked non-null above.
-                unsafe {
-                    *out_handle = handle;
-                }
-                OhvStatus::Ok as i32
-            }
-            Err(err) => err.status_code() as i32,
-        }
+        }))
+        .unwrap_or(OhvStatus::InternalError as i32)
     }
 
-    /// Destroys an engine handle. Safe to call from any thread; returns `InvalidHandle`
-    /// if already destroyed or unknown.
+    /// Pushes 16 kHz mono 16-bit PCM samples into the engine and returns a newly
+    /// allocated UTF-8 JSON string (`PushAudioResult`). Free with [`ohv_mobile_free_string`].
     #[no_mangle]
-    pub extern "C" fn ohv_engine_destroy(handle: u64) -> i32 {
-        match HandleRegistry::global().remove(handle) {
-            Ok(()) => OhvStatus::Ok as i32,
-            Err(err) => err.status_code() as i32,
-        }
-    }
-
-    /// Pushes a 16-bit mono PCM chunk into the engine's utterance buffer.
-    #[no_mangle]
-    pub extern "C" fn ohv_push_pcm_chunk(
+    pub extern "C" fn ohv_mobile_push_pcm16(
         handle: u64,
         samples: *const i16,
         len: usize,
-        out_buffered_samples: *mut usize,
-    ) -> i32 {
-        let engine = match HandleRegistry::global().get(handle) {
-            Ok(e) => e,
-            Err(err) => return err.status_code() as i32,
-        };
-        let slice = if len == 0 {
-            &[]
-        } else if samples.is_null() {
-            return OhvStatus::InvalidArgument as i32;
-        } else {
-            // SAFETY: Caller guarantees `samples` points to `len` valid `i16` values.
-            unsafe { std::slice::from_raw_parts(samples, len) }
-        };
-
-        match engine.push_pcm_chunk(slice) {
-            Ok(buffered) => {
-                if !out_buffered_samples.is_null() {
-                    // SAFETY: `out_buffered_samples` is non-null.
-                    unsafe {
-                        *out_buffered_samples = buffered;
-                    }
+    ) -> *mut c_char {
+        let json = catch_unwind(AssertUnwindSafe(|| {
+            let engine = match HandleRegistry::global().get(handle) {
+                Ok(e) => e,
+                Err(err) => {
+                    return serde_json::to_string(&PushAudioResult::error(
+                        EngineState::Error,
+                        err.to_string(),
+                    ))
+                    .unwrap_or_default()
                 }
-                OhvStatus::Ok as i32
-            }
-            Err(err) => err.status_code() as i32,
-        }
+            };
+            let slice = if len == 0 {
+                &[]
+            } else if samples.is_null() {
+                return serde_json::to_string(&PushAudioResult::error(
+                    EngineState::Error,
+                    "null samples pointer with non-zero len",
+                ))
+                .unwrap_or_default();
+            } else {
+                // SAFETY: Caller guarantees `samples` points to `len` valid `i16` values.
+                unsafe { std::slice::from_raw_parts(samples, len) }
+            };
+
+            let res = match engine.push_pcm16(slice) {
+                Ok(r) => r,
+                Err(err) => PushAudioResult::error(EngineState::Error, err.to_string()),
+            };
+            serde_json::to_string(&res).unwrap_or_default()
+        }))
+        .unwrap_or_else(|_| {
+            r#"{"state":"error","rms":0.0,"speechActive":false,"vadCommitted":false,"partialText":"","committedText":"","rawText":"","error":"internal panic"}"#
+                .to_owned()
+        });
+
+        into_c_string(&json)
     }
 
-    /// Finalizes the active utterance and returns a newly allocated UTF-8 JSON string
-    /// describing [`UtteranceResult`]. Free with [`ohv_string_free`].
+    /// Finishes the active listening session and returns a newly allocated UTF-8
+    /// JSON string (`FinishSessionResult`). Free with [`ohv_mobile_free_string`].
     #[no_mangle]
-    pub extern "C" fn ohv_finish_utterance(handle: u64, out_json: *mut *mut c_char) -> i32 {
-        let engine = match HandleRegistry::global().get(handle) {
-            Ok(e) => e,
-            Err(err) => return err.status_code() as i32,
-        };
-        let result = match engine.finish_utterance() {
-            Ok(res) => res,
-            Err(err) => return err.status_code() as i32,
-        };
-        let json = match serde_json::to_string(&result) {
-            Ok(s) => s,
-            Err(_) => return OhvStatus::InternalError as i32,
-        };
-        match write_out_string(out_json, &json) {
-            Ok(()) => OhvStatus::Ok as i32,
-            Err(err) => err.status_code() as i32,
-        }
-    }
-
-    /// Cancels and clears the active utterance buffer.
-    #[no_mangle]
-    pub extern "C" fn ohv_cancel_utterance(handle: u64) -> i32 {
-        let engine = match HandleRegistry::global().get(handle) {
-            Ok(e) => e,
-            Err(err) => return err.status_code() as i32,
-        };
-        match engine.cancel_utterance() {
-            Ok(()) => OhvStatus::Ok as i32,
-            Err(err) => err.status_code() as i32,
-        }
-    }
-
-    /// Updates the engine's explicit terminology lexicon from a JSON array of [`LexiconTerm`].
-    #[no_mangle]
-    pub extern "C" fn ohv_set_lexicon_json(
-        handle: u64,
-        lexicon_json: *const c_char,
-        out_count: *mut usize,
-    ) -> i32 {
-        let engine = match HandleRegistry::global().get(handle) {
-            Ok(e) => e,
-            Err(err) => return err.status_code() as i32,
-        };
-        let raw = match cstr_to_str(lexicon_json) {
-            Ok(s) => s,
-            Err(err) => return err.status_code() as i32,
-        };
-        match engine.set_lexicon_json(raw) {
-            Ok(count) => {
-                if !out_count.is_null() {
-                    // SAFETY: `out_count` is non-null.
-                    unsafe {
-                        *out_count = count;
-                    }
+    pub extern "C" fn ohv_mobile_finish_session(handle: u64) -> *mut c_char {
+        let json = catch_unwind(AssertUnwindSafe(|| {
+            let engine = match HandleRegistry::global().get(handle) {
+                Ok(e) => e,
+                Err(err) => {
+                    return serde_json::to_string(&FinishSessionResult::err(err.to_string(), 0.0))
+                        .unwrap_or_default()
                 }
-                OhvStatus::Ok as i32
-            }
-            Err(err) => err.status_code() as i32,
-        }
+            };
+            let res = engine.finish_session_structured();
+            serde_json::to_string(&res).unwrap_or_default()
+        }))
+        .unwrap_or_else(|_| {
+            r#"{"committedText":"","rawText":"","elapsedMs":0.0,"error":"internal panic"}"#
+                .to_owned()
+        });
+
+        into_c_string(&json)
     }
 
-    /// Serializes [`LatencyStats`] into a newly allocated JSON string. Free with [`ohv_string_free`].
+    /// Cancels the active session and discards buffered audio.
     #[no_mangle]
-    pub extern "C" fn ohv_get_latency_stats_json(
-        handle: u64,
-        out_json: *mut *mut c_char,
-    ) -> i32 {
-        let engine = match HandleRegistry::global().get(handle) {
-            Ok(e) => e,
-            Err(err) => return err.status_code() as i32,
-        };
-        let json = match engine.get_latency_stats_json() {
-            Ok(s) => s,
-            Err(err) => return err.status_code() as i32,
-        };
-        match write_out_string(out_json, &json) {
-            Ok(()) => OhvStatus::Ok as i32,
-            Err(err) => err.status_code() as i32,
-        }
+    pub extern "C" fn ohv_mobile_cancel_session(handle: u64) -> i32 {
+        catch_unwind(AssertUnwindSafe(|| {
+            let engine = match HandleRegistry::global().get(handle) {
+                Ok(e) => e,
+                Err(err) => return err.status_code() as i32,
+            };
+            engine.cancel_session();
+            OhvStatus::Ok as i32
+        }))
+        .unwrap_or(OhvStatus::InternalError as i32)
     }
 
-    /// Returns a newly allocated copy of the canonical M3E design tokens JSON.
-    /// Free with [`ohv_string_free`].
+    /// Handles Android `onTrimMemory(level)` pressure notifications.
     #[no_mangle]
-    pub extern "C" fn ohv_get_m3e_tokens_json(out_json: *mut *mut c_char) -> i32 {
-        match write_out_string(out_json, M3E_TOKENS_JSON) {
-            Ok(()) => OhvStatus::Ok as i32,
-            Err(err) => err.status_code() as i32,
-        }
+    pub extern "C" fn ohv_mobile_trim_memory(handle: u64, level: i32) -> i32 {
+        catch_unwind(AssertUnwindSafe(|| {
+            let engine = match HandleRegistry::global().get(handle) {
+                Ok(e) => e,
+                Err(err) => return err.status_code() as i32,
+            };
+            engine.trim_memory(level);
+            OhvStatus::Ok as i32
+        }))
+        .unwrap_or(OhvStatus::InternalError as i32)
     }
 
-    /// Frees any UTF-8 C string allocated by `ohv_*` functions. Null pointers are a no-op.
+    /// Frees any UTF-8 C string allocated by `ohv_mobile_*` functions. Null pointers are a no-op.
     #[no_mangle]
-    pub extern "C" fn ohv_string_free(ptr: *mut c_char) {
+    pub extern "C" fn ohv_mobile_free_string(ptr: *mut c_char) {
         if !ptr.is_null() {
             // SAFETY: `ptr` was allocated by `CString::into_raw` in this crate.
             unsafe {
@@ -790,48 +1155,92 @@ mod tests {
     }
 
     #[test]
-    fn engine_push_finish_and_stats_roundtrip() {
-        let engine = MobileVoiceEngine::new(EngineConfig::default()).expect("create engine");
-        let pcm = vec![1200_i16; 1600]; // 100 ms at 16 kHz
-        let buffered = engine.push_pcm_chunk(&pcm).expect("push chunk");
-        assert_eq!(buffered, 1600);
+    fn tap_to_toggle_vad_auto_commit_reports_missing_model_cleanly() {
+        let cfg = MobileConfig {
+            vad_threshold: 0.015,
+            vad_silence_ms: 200,
+            ..MobileConfig::default()
+        };
+        let engine = MobileVoiceEngine::new(cfg).expect("create engine");
+        assert_eq!(engine.state(), EngineState::Idle);
 
-        let result = engine.finish_utterance().expect("finish utterance");
-        assert_eq!(result.audio_duration_ms, 100);
-        assert!(result.is_final);
-        assert!(result.speech_rms > 0.0);
+        engine.start_session().expect("start session");
+        assert_eq!(engine.state(), EngineState::Listening);
 
-        let stats_json = engine.get_latency_stats_json().expect("stats json");
-        let stats: LatencyStats = serde_json::from_str(&stats_json).expect("parse stats");
-        assert_eq!(stats.utterances_completed, 1);
-        assert_eq!(stats.chunks_received, 1);
-        assert_eq!(stats.samples_processed, 1600);
-        assert_eq!(stats.buffered_samples, 0);
+        // Loud 100ms chunk (amplitude ~0.12 > 0.015)
+        let speech = vec![4000_i16; 1600];
+        let r1 = engine.push_pcm16(&speech).expect("push speech");
+        assert_eq!(r1.state, EngineState::Listening);
+        assert!(r1.speech_active);
+        assert!(!r1.vad_committed);
+        assert!(r1.rms > 0.1);
+
+        // Silent 200ms chunk triggers VAD end-of-utterance auto-commit.
+        // Without a loaded model, it returns a structured error rather than panicking.
+        let silence = vec![0_i16; 3200];
+        let r2 = engine.push_pcm16(&silence).expect("push silence");
+        assert_eq!(r2.state, EngineState::Error);
+        assert!(!r2.vad_committed);
+        assert!(r2.error.is_some());
     }
 
     #[test]
-    fn lexicon_validation_and_longest_match_replacement() {
-        let engine = MobileVoiceEngine::new(EngineConfig::default()).expect("create engine");
-        let json = r#"[
-            {"canonical": "OpenHinoVoice", "replace_from": ["オープンヒノボイス", "ヒノボイス"], "hint": "app name"},
-            {"canonical": "Haas", "replace_from": ["ハース"], "hint": "ASR model"}
-        ]"#;
-        let count = engine.set_lexicon_json(json).expect("set lexicon");
+    fn finish_session_without_model_returns_model_not_loaded_error() {
+        let engine = MobileVoiceEngine::new(MobileConfig::default()).expect("create engine");
+        engine.start_session().expect("start session");
+        let speech = vec![2000_i16; 1600];
+        let _ = engine.push_pcm16(&speech).expect("push");
+
+        let err = engine
+            .finish_session()
+            .expect_err("must error without model");
+        assert_eq!(err, MobileFfiError::ModelNotLoaded);
+        assert_eq!(engine.state(), EngineState::Error);
+    }
+
+    #[test]
+    fn formatting_pipeline_and_lexicon_apply_deterministically() {
+        let engine = MobileVoiceEngine::new(MobileConfig::default()).expect("create engine");
+        let count = engine
+            .update_lexicon_json(
+                r#"[
+                    {"reading": "おーぷんひのぼいす", "surface": "OpenHinoVoice"},
+                    {"reading": "はーす", "surface": "Haas"}
+                ]"#,
+            )
+            .expect("update lexicon");
         assert_eq!(count, 2);
 
-        let terms: Vec<LexiconTerm> = serde_json::from_str(json).expect("parse terms");
-        let replaced = replace_explicit("オープンヒノボイスとハースを使う", &terms);
-        assert_eq!(replaced, "OpenHinoVoiceとHaasを使う");
+        let formatted = engine
+            .format_text("えーっと、おーぷんひのぼいすとＡＢＣを使う")
+            .expect("format");
+        assert_eq!(formatted, "OpenHinoVoiceとABCを使う");
     }
 
     #[test]
-    fn handle_registry_rejects_double_destroy() {
-        let mut handle: u64 = 0;
-        let status = ohv_engine_create(std::ptr::null(), &mut handle as *mut u64);
-        assert_eq!(status, OhvStatus::Ok as i32);
-        assert_ne!(handle, 0);
+    fn trim_memory_clears_buffers_and_preserves_model_path() {
+        let cfg = MobileConfig {
+            model_path: Some("/data/local/tmp/haas.safetensors".to_owned()),
+            ..MobileConfig::default()
+        };
+        let engine = MobileVoiceEngine::new(cfg).expect("create engine");
+        engine.trim_memory(15);
+        assert!(!engine.is_model_loaded());
+        assert_eq!(
+            engine.model_path().as_deref(),
+            Some(Path::new("/data/local/tmp/haas.safetensors"))
+        );
+    }
 
-        assert_eq!(ohv_engine_destroy(handle), OhvStatus::Ok as i32);
-        assert_eq!(ohv_engine_destroy(handle), OhvStatus::InvalidHandle as i32);
+    #[test]
+    fn c_abi_handle_lifecycle_and_double_destroy_safety() {
+        let handle = ohv_mobile_create(std::ptr::null());
+        assert_ne!(handle, 0);
+        assert_eq!(ohv_mobile_start_session(handle), OhvStatus::Ok as i32);
+        assert_eq!(ohv_mobile_cancel_session(handle), OhvStatus::Ok as i32);
+        assert_eq!(ohv_mobile_trim_memory(handle, 15), OhvStatus::Ok as i32);
+        assert_eq!(ohv_mobile_destroy(handle), OhvStatus::Ok as i32);
+        assert_eq!(ohv_mobile_destroy(handle), OhvStatus::InvalidHandle as i32);
+        assert_eq!(ohv_mobile_start_session(handle), OhvStatus::InvalidHandle as i32);
     }
 }

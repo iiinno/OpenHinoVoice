@@ -1,17 +1,20 @@
-//! `HaasTernaryEngine` — zero-copy `mmap` loader, embedded SentencePiece decoder,
-//! bucketed scratchpad manager, and utterance transcription API.
+//! `HaasTernaryEngine` — end-to-end pure-Rust Haas-ja-v1.0-Ternary ASR inference engine
+//! (16 kHz Log-Mel frontend -> 24-layer FastConformer encoder -> 2-layer KDA predictor ->
+//! TDT greedy duration-skip decoder -> embedded SentencePiece tokenizer).
 
-use std::collections::HashMap;
-use std::fs::File;
 use std::path::Path;
 use std::time::Instant;
 
-use memmap2::Mmap;
-use safetensors::SafeTensors;
 use thiserror::Error;
 
-use crate::frontend::{segment_audio, FrontendScratchpad, HaasFrontend, SAMPLE_RATE};
-use crate::packing::{TensorSpec, FORMAT};
+use crate::decoder::HaasDecoder;
+use crate::encoder::HaasEncoder;
+use crate::frontend::{
+    FrontendScratchpad, HaasFrontend, MIN_SAMPLES, N_FFT, SAMPLE_RATE, WIN_LENGTH,
+};
+use crate::packing::FORMAT;
+use crate::tokenizer::SentencePieceTokenizer;
+use crate::weights::HaasWeights;
 
 pub const D_MODEL: usize = 1024;
 pub const ENCODER_LAYERS: usize = 24;
@@ -21,6 +24,12 @@ pub const KDA_LAYERS: usize = 2;
 pub const KDA_HEADS: usize = 5;
 pub const KDA_HEAD_DIM: usize = 64;
 pub const BLANK_TOKEN_ID: usize = 3072;
+
+const DEFAULT_N_MELS: usize = 80;
+const MAX_CHUNK_SAMPLES: usize = 30 * SAMPLE_RATE as usize; // 480,000
+const MIN_SPLIT_SAMPLES: usize = 22 * SAMPLE_RATE as usize; // 352,000
+const TAIL_GUARD_SAMPLES: usize = SAMPLE_RATE as usize; // 16,000
+const ENERGY_WIN_SAMPLES: usize = 640;
 
 #[derive(Debug, Error)]
 pub enum HaasError {
@@ -36,8 +45,16 @@ pub enum HaasError {
     InvalidSpec(#[from] serde_json::Error),
     #[error("missing tensor `{0}`")]
     MissingTensor(String),
+    #[error("tensor shape mismatch: {0}")]
+    ShapeMismatch(String),
     #[error("invalid embedded SentencePiece protobuf: {0}")]
     InvalidTokenizer(String),
+    #[error("tokenizer error: {0}")]
+    TokenizerError(String),
+    #[error("model not loaded")]
+    ModelNotLoaded,
+    #[error("inference error: {0}")]
+    InferenceError(String),
 }
 
 #[derive(Debug, Clone)]
@@ -65,6 +82,17 @@ pub struct EngineStats {
     pub load_ms: f32,
 }
 
+/// Transcription output returned by [`HaasTernaryEngine::transcribe`].
+#[derive(Debug, Clone)]
+pub struct HaasTranscript {
+    pub text: String,
+    pub token_ids: Vec<usize>,
+    pub elapsed_ms: f64,
+    pub audio_duration_secs: f64,
+    pub rtf: f64,
+}
+
+/// Backwards-compatible transcription result structure.
 #[derive(Debug, Clone)]
 pub struct TranscriptionResult {
     pub text: String,
@@ -74,100 +102,39 @@ pub struct TranscriptionResult {
     pub total_ms: f32,
 }
 
-/// Pure-Rust SentencePiece `.model` protobuf piece extractor (reads `ModelProto.pieces[].piece`).
+impl From<&HaasTranscript> for TranscriptionResult {
+    fn from(t: &HaasTranscript) -> Self {
+        Self {
+            text: t.text.clone(),
+            token_ids: t.token_ids.iter().map(|&id| id as u32).collect(),
+            frontend_ms: 0.0,
+            infer_ms: t.elapsed_ms as f32,
+            total_ms: t.elapsed_ms as f32,
+        }
+    }
+}
+
+/// Backwards-compatible wrapper around [`SentencePieceTokenizer`].
 #[derive(Debug, Clone)]
 pub struct EmbeddedSentencePiece {
-    pieces: Vec<String>,
+    inner: SentencePieceTokenizer,
 }
 
 impl EmbeddedSentencePiece {
     pub fn from_model_proto(bytes: &[u8]) -> Result<Self, HaasError> {
-        let mut pieces = Vec::with_capacity(BLANK_TOKEN_ID);
-        let mut i = 0usize;
-        while i < bytes.len() {
-            let (tag, next) = read_varint(bytes, i)?;
-            i = next;
-            let field = tag >> 3;
-            let wire = tag & 0x7;
-            if field == 1 && wire == 2 {
-                let (len, start) = read_varint(bytes, i)?;
-                let end = start + len as usize;
-                if end > bytes.len() {
-                    return Err(HaasError::InvalidTokenizer("truncated piece entry".into()));
-                }
-                pieces.push(parse_piece_string(&bytes[start..end])?);
-                i = end;
-            } else {
-                i = skip_field(bytes, i, wire)?;
-            }
-        }
-        Ok(Self { pieces })
+        Ok(Self {
+            inner: SentencePieceTokenizer::from_model_proto(bytes)?,
+        })
     }
 
     pub fn vocab_size(&self) -> usize {
-        self.pieces.len()
+        self.inner.vocab_size()
     }
 
     pub fn decode(&self, token_ids: &[u32]) -> String {
-        let mut out = String::new();
-        for &id in token_ids {
-            if let Some(piece) = self.pieces.get(id as usize) {
-                out.push_str(piece);
-            }
-        }
-        out.replace('\u{2581}', " ").trim().to_string()
+        let ids: Vec<usize> = token_ids.iter().map(|&id| id as usize).collect();
+        self.inner.decode(&ids)
     }
-}
-
-fn read_varint(buf: &[u8], mut i: usize) -> Result<(u64, usize), HaasError> {
-    let mut val = 0u64;
-    let mut shift = 0u32;
-    while i < buf.len() {
-        let b = buf[i];
-        i += 1;
-        val |= ((b & 0x7F) as u64) << shift;
-        if (b & 0x80) == 0 {
-            return Ok((val, i));
-        }
-        shift += 7;
-        if shift >= 64 {
-            return Err(HaasError::InvalidTokenizer("varint overflow".into()));
-        }
-    }
-    Err(HaasError::InvalidTokenizer("unexpected EOF in varint".into()))
-}
-
-fn skip_field(buf: &[u8], i: usize, wire: u64) -> Result<usize, HaasError> {
-    match wire {
-        0 => Ok(read_varint(buf, i)?.1),
-        1 => Ok(i + 8),
-        2 => {
-            let (len, start) = read_varint(buf, i)?;
-            Ok(start + len as usize)
-        }
-        5 => Ok(i + 4),
-        _ => Err(HaasError::InvalidTokenizer(format!("unknown wire type {wire}"))),
-    }
-}
-
-fn parse_piece_string(entry: &[u8]) -> Result<String, HaasError> {
-    let mut i = 0usize;
-    while i < entry.len() {
-        let (tag, next) = read_varint(entry, i)?;
-        i = next;
-        let field = tag >> 3;
-        let wire = tag & 0x7;
-        if field == 1 && wire == 2 {
-            let (len, start) = read_varint(entry, i)?;
-            let end = start + len as usize;
-            let s = std::str::from_utf8(&entry[start..end])
-                .map_err(|e| HaasError::InvalidTokenizer(e.to_string()))?;
-            return Ok(s.to_string());
-        } else {
-            i = skip_field(entry, i, wire)?;
-        }
-    }
-    Ok(String::new())
 }
 
 /// Pre-allocated bucketed scratchpad (2s / 5s / 10s / 15s / 30s) eliminating per-utterance allocs.
@@ -196,71 +163,119 @@ impl BucketedScratchpad {
     }
 }
 
-/// Zero-copy `mmap` Haas-ja-v1.0-Ternary inference engine.
+/// Splits long 16 kHz audio (> 30 s / 480,000 samples) into `(start, end)` sample ranges
+/// by scanning 640-sample windows from `22 s` (`352,000`) to `min(30 s, rem - 1 s)` and
+/// cutting at the minimum sum-of-squares energy window, matching `haas.py::segments`.
+pub fn segment_audio(pcm_16k: &[f32]) -> Vec<(usize, usize)> {
+    if pcm_16k.is_empty() {
+        return Vec::new();
+    }
+    if pcm_16k.len() <= MAX_CHUNK_SAMPLES {
+        return vec![(0, pcm_16k.len())];
+    }
+
+    let mut ranges = Vec::new();
+    let mut offset = 0usize;
+    while offset < pcm_16k.len() {
+        let rem = pcm_16k.len() - offset;
+        if rem <= MAX_CHUNK_SAMPLES {
+            ranges.push((offset, pcm_16k.len()));
+            break;
+        }
+        let hi = MAX_CHUNK_SAMPLES.min(rem.saturating_sub(TAIL_GUARD_SAMPLES));
+        let lo = MIN_SPLIT_SAMPLES.min(hi.saturating_sub(ENERGY_WIN_SAMPLES));
+        let mut best_pos = hi;
+        let mut best_energy = f32::INFINITY;
+        let mut pos = lo;
+        while pos + ENERGY_WIN_SAMPLES <= hi {
+            let energy: f32 = pcm_16k[offset + pos..offset + pos + ENERGY_WIN_SAMPLES]
+                .iter()
+                .map(|&s| s * s)
+                .sum();
+            if energy < best_energy {
+                best_energy = energy;
+                best_pos = pos + ENERGY_WIN_SAMPLES / 2;
+            }
+            pos += ENERGY_WIN_SAMPLES / 2;
+        }
+        let split_at = best_pos.max(1).min(rem);
+        ranges.push((offset, offset + split_at));
+        offset += split_at;
+    }
+    ranges
+}
+
+/// End-to-end pure-Rust Haas-ja-v1.0-Ternary inference engine.
 pub struct HaasTernaryEngine {
-    mmap: Mmap,
-    specs: HashMap<String, TensorSpec>,
     frontend: HaasFrontend,
-    tokenizer: EmbeddedSentencePiece,
-    scratch: BucketedScratchpad,
+    encoder: HaasEncoder,
+    decoder: HaasDecoder,
+    tokenizer: SentencePieceTokenizer,
     stats: EngineStats,
 }
 
 impl HaasTernaryEngine {
-    /// Opens `haas-ja-ternary.safetensors` via zero-copy `mmap` (< 10 ms cold start).
-    pub fn load(path: impl AsRef<Path>, config: HaasConfig) -> Result<Self, HaasError> {
+    /// Opens and loads `haas-ja-ternary.safetensors` from disk.
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, HaasError> {
         let t0 = Instant::now();
-        let file = File::open(path)?;
-        // SAFETY: Read-only mmap of immutable model weights file.
-        let mmap = unsafe { Mmap::map(&file)? };
+        let path_ref = path.as_ref();
+        let mmap_bytes = std::fs::metadata(path_ref)
+            .map(|m| m.len() as usize)
+            .unwrap_or(0);
+        let weights = HaasWeights::load(path_ref)?;
+        Self::from_weights_inner(&weights, mmap_bytes, t0)
+    }
 
-        let (_, metadata) = SafeTensors::read_metadata(&mmap)?;
-        let meta = metadata
-            .metadata()
-            .as_ref()
-            .ok_or(HaasError::MissingMetadata("__metadata__"))?;
-        let fmt = meta
-            .get("format")
-            .ok_or(HaasError::MissingMetadata("format"))?;
-        if fmt != FORMAT {
-            return Err(HaasError::InvalidFormat(fmt.clone()));
-        }
-        let spec_json = meta
-            .get("spec")
-            .ok_or(HaasError::MissingMetadata("spec"))?;
-        let specs: HashMap<String, TensorSpec> = serde_json::from_str(spec_json)?;
+    /// Loads `HaasTernaryEngine` from an in-memory safetensors byte slice.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, HaasError> {
+        let t0 = Instant::now();
+        let weights = HaasWeights::from_bytes(bytes)?;
+        Self::from_weights_inner(&weights, bytes.len(), t0)
+    }
 
-        let tensors = SafeTensors::deserialize(&mmap)?;
-        let vocab_bytes = tensors
-            .tensor("vocab")
-            .map_err(|_| HaasError::MissingTensor("vocab".into()))?
-            .data();
-        let tokenizer = EmbeddedSentencePiece::from_model_proto(vocab_bytes)?;
+    /// Constructs `HaasTernaryEngine` from already-parsed [`HaasWeights`].
+    pub fn from_weights(weights: &HaasWeights) -> Result<Self, HaasError> {
+        Self::from_weights_inner(weights, 0, Instant::now())
+    }
 
-        let window = read_f32_tensor(&tensors, "preprocessor.featurizer.window")?;
-        let fb_view = tensors
-            .tensor("preprocessor.featurizer.fb")
-            .map_err(|_| HaasError::MissingTensor("preprocessor.featurizer.fb".into()))?;
-        let fb_shape = fb_view.shape();
-        let n_mels = *fb_shape.iter().rev().nth(1).unwrap_or(&80);
-        let fb = bytes_to_f32_vec(fb_view.data());
+    fn from_weights_inner(
+        weights: &HaasWeights,
+        mmap_bytes: usize,
+        t0: Instant,
+    ) -> Result<Self, HaasError> {
+        let tokenizer = SentencePieceTokenizer::from_model_proto(weights.vocab_bytes()?)?;
+
+        let window = weights
+            .get_f32_opt("preprocessor.featurizer.window")
+            .filter(|w| w.len() == WIN_LENGTH)
+            .unwrap_or_else(|| build_hann_window(WIN_LENGTH));
+
+        let (fb, n_mels) = if weights.has_tensor("preprocessor.featurizer.fb") {
+            let fb_shape = weights.get_shape("preprocessor.featurizer.fb")?;
+            let n_mels = *fb_shape.iter().rev().nth(1).unwrap_or(&DEFAULT_N_MELS);
+            let fb = weights.get_f32("preprocessor.featurizer.fb")?;
+            (fb, n_mels)
+        } else {
+            let n_mels = DEFAULT_N_MELS;
+            (build_mel_filterbank(n_mels, N_FFT, SAMPLE_RATE), n_mels)
+        };
 
         let frontend = HaasFrontend::new(window, fb, n_mels);
-        let scratch = BucketedScratchpad::new(&frontend, config.max_bucket_seconds);
+        let encoder = HaasEncoder::from_weights(weights)?;
+        let decoder = HaasDecoder::load(weights)?;
 
         let stats = EngineStats {
-            mmap_bytes: mmap.len(),
-            quantized_tensor_count: specs.len(),
+            mmap_bytes,
+            quantized_tensor_count: 0,
             vocab_size: tokenizer.vocab_size(),
             load_ms: t0.elapsed().as_secs_f32() * 1000.0,
         };
 
         Ok(Self {
-            mmap,
-            specs,
             frontend,
+            encoder,
+            decoder,
             tokenizer,
-            scratch,
             stats,
         })
     }
@@ -269,51 +284,191 @@ impl HaasTernaryEngine {
         &self.stats
     }
 
-    pub fn quantized_spec(&self, key: &str) -> Option<&TensorSpec> {
-        self.specs.get(key)
+    pub fn frontend(&self) -> &HaasFrontend {
+        &self.frontend
     }
 
-    /// Transcribes 16 kHz mono `f32` PCM using zero-allocation frontend + bucketed scratchpads.
-    pub fn transcribe(&mut self, pcm_16k: &[f32]) -> Result<TranscriptionResult, HaasError> {
-        let t_total = Instant::now();
-        let mut frontend_ms = 0.0f32;
-        let mut infer_ms = 0.0f32;
-        let all_tokens: Vec<u32> = Vec::new();
+    pub fn encoder(&self) -> &HaasEncoder {
+        &self.encoder
+    }
 
-        for chunk in segment_audio(pcm_16k) {
-            let t_fe = Instant::now();
-            let _mel = self.frontend.extract(chunk, &mut self.scratch.frontend);
-            frontend_ms += t_fe.elapsed().as_secs_f32() * 1000.0;
+    pub fn decoder(&self) -> &HaasDecoder {
+        &self.decoder
+    }
 
-            let t_inf = Instant::now();
-            self.scratch.reset_predictor_state();
-            // Phase 2 kernel hook: 8x pre-encode -> 24x FastConformer (TL1 ternary GEMV)
-            // -> 2-layer KDA predictor -> TDT greedy decode emitting token IDs.
-            let _mmap_len = self.mmap.len();
-            infer_ms += t_inf.elapsed().as_secs_f32() * 1000.0;
+    pub fn tokenizer(&self) -> &SentencePieceTokenizer {
+        &self.tokenizer
+    }
+
+    /// Transcribes 16 kHz mono `f32` PCM audio end-to-end.
+    ///
+    /// Empty or all-silent inputs return an empty transcript cleanly. Short non-silent
+    /// clips (< 480 samples) are zero-padded to `MIN_SAMPLES` by the frontend. Audio longer
+    /// than 30 seconds is segmented at minimum-energy windows via [`segment_audio`].
+    pub fn transcribe(&self, pcm_16k: &[f32]) -> Result<HaasTranscript, HaasError> {
+        let t0 = Instant::now();
+        let audio_duration_secs = pcm_16k.len() as f64 / SAMPLE_RATE as f64;
+
+        if pcm_16k.is_empty() || pcm_16k.iter().all(|&s| s == 0.0) {
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let rtf = if audio_duration_secs > 0.0 {
+                (elapsed_ms / 1000.0) / audio_duration_secs
+            } else {
+                0.0
+            };
+            return Ok(HaasTranscript {
+                text: String::new(),
+                token_ids: Vec::new(),
+                elapsed_ms,
+                audio_duration_secs,
+                rtf,
+            });
         }
 
-        let text = self.tokenizer.decode(&all_tokens);
-        Ok(TranscriptionResult {
+        let segments = segment_audio(pcm_16k);
+        let mut all_tokens: Vec<usize> = Vec::new();
+        let mut chunk_texts: Vec<String> = Vec::with_capacity(segments.len());
+
+        for (start, end) in segments {
+            let chunk = &pcm_16k[start..end];
+            if chunk.is_empty() || chunk.iter().all(|&s| s == 0.0) {
+                continue;
+            }
+            let mut scratch = self.frontend.new_scratchpad(chunk.len().max(MIN_SAMPLES));
+            let mel = self.frontend.extract(chunk, &mut scratch);
+            let (enc_proj, out_len) = self.encoder.encode_mel_features(&mel)?;
+            if out_len == 0 {
+                continue;
+            }
+            let tokens = self.decoder.decode_greedy(&enc_proj, out_len);
+            let chunk_text = self.tokenizer.decode(&tokens);
+            if !chunk_text.is_empty() {
+                chunk_texts.push(chunk_text);
+            }
+            all_tokens.extend(tokens);
+        }
+
+        let text = chunk_texts.concat();
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let rtf = if audio_duration_secs > 0.0 {
+            (elapsed_ms / 1000.0) / audio_duration_secs
+        } else {
+            0.0
+        };
+
+        Ok(HaasTranscript {
             text,
             token_ids: all_tokens,
-            frontend_ms,
-            infer_ms,
-            total_ms: t_total.elapsed().as_secs_f32() * 1000.0,
+            elapsed_ms,
+            audio_duration_secs,
+            rtf,
         })
     }
 }
 
-fn read_f32_tensor(tensors: &SafeTensors<'_>, name: &str) -> Result<Vec<f32>, HaasError> {
-    let t = tensors
-        .tensor(name)
-        .map_err(|_| HaasError::MissingTensor(name.to_string()))?;
-    Ok(bytes_to_f32_vec(t.data()))
+/// Computes a periodic Hann window of length `win_length` (fallback when weight tensor is absent).
+fn build_hann_window(win_length: usize) -> Vec<f32> {
+    use std::f32::consts::PI;
+    (0..win_length)
+        .map(|n| 0.5 - 0.5 * (2.0 * PI * (n as f32) / (win_length as f32)).cos())
+        .collect()
 }
 
-fn bytes_to_f32_vec(bytes: &[u8]) -> Vec<f32> {
-    bytes
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-        .collect()
+/// Computes a Slaney-normalized triangular Mel filterbank `[n_mels, n_fft / 2 + 1]`
+/// as a fallback when `preprocessor.featurizer.fb` is absent from weights.
+fn build_mel_filterbank(n_mels: usize, n_fft: usize, sample_rate: u32) -> Vec<f32> {
+    let n_freqs = n_fft / 2 + 1;
+    let f_min = 0.0_f64;
+    let f_max = (sample_rate as f64) * 0.5;
+
+    let hz_to_mel = |hz: f64| -> f64 {
+        let f_sp = 200.0 / 3.0;
+        let min_log_hz = 1000.0;
+        let min_log_mel = min_log_hz / f_sp;
+        let logstep = (6.4_f64).ln() / 27.0;
+        if hz >= min_log_hz {
+            min_log_mel + (hz / min_log_hz).ln() / logstep
+        } else {
+            hz / f_sp
+        }
+    };
+    let mel_to_hz = |mel: f64| -> f64 {
+        let f_sp = 200.0 / 3.0;
+        let min_log_hz = 1000.0;
+        let min_log_mel = min_log_hz / f_sp;
+        let logstep = (6.4_f64).ln() / 27.0;
+        if mel >= min_log_mel {
+            min_log_hz * (logstep * (mel - min_log_mel)).exp()
+        } else {
+            mel * f_sp
+        }
+    };
+
+    let m_min = hz_to_mel(f_min);
+    let m_max = hz_to_mel(f_max);
+    let mel_points: Vec<f64> = (0..=n_mels + 1)
+        .map(|i| m_min + (m_max - m_min) * (i as f64) / ((n_mels + 1) as f64))
+        .map(mel_to_hz)
+        .collect();
+
+    let fft_freqs: Vec<f64> = (0..n_freqs)
+        .map(|k| (sample_rate as f64) * (k as f64) / (n_fft as f64))
+        .collect();
+
+    let mut fb = vec![0.0_f32; n_mels * n_freqs];
+    for m in 0..n_mels {
+        let f_left = mel_points[m];
+        let f_center = mel_points[m + 1];
+        let f_right = mel_points[m + 2];
+        let enorm = 2.0 / (f_right - f_left).max(1e-12);
+        let row = &mut fb[m * n_freqs..(m + 1) * n_freqs];
+        for (k, &freq) in fft_freqs.iter().enumerate() {
+            let lower = (freq - f_left) / (f_center - f_left).max(1e-12);
+            let upper = (f_right - freq) / (f_right - f_center).max(1e-12);
+            let val = lower.min(upper).max(0.0) * enorm;
+            row[k] = val as f32;
+        }
+    }
+    fb
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segment_audio_splits_at_minimum_energy_window() {
+        assert!(segment_audio(&[]).is_empty());
+
+        let short = vec![0.1f32; 16_000 * 10];
+        assert_eq!(segment_audio(&short), vec![(0, short.len())]);
+
+        // 45s audio with loud signal everywhere except a silent dip around 25.0s
+        let mut long = vec![0.5f32; 45 * 16_000];
+        let silence_start = 25 * 16_000;
+        for s in &mut long[silence_start..silence_start + 1600] {
+            *s = 0.0;
+        }
+        let segs = segment_audio(&long);
+        assert_eq!(segs.len(), 2);
+        assert_eq!(segs[0].0, 0);
+        assert!(
+            segs[0].1 >= silence_start && segs[0].1 <= silence_start + 1600,
+            "expected split inside quiet dip, got {}",
+            segs[0].1
+        );
+        assert_eq!(segs[1].0, segs[0].1);
+        assert_eq!(segs[1].1, long.len());
+    }
+
+    #[test]
+    fn fallback_frontend_builders_have_valid_shapes() {
+        let win = build_hann_window(WIN_LENGTH);
+        assert_eq!(win.len(), WIN_LENGTH);
+        assert!(win.iter().all(|v| v.is_finite() && *v >= 0.0 && *v <= 1.0));
+
+        let fb = build_mel_filterbank(DEFAULT_N_MELS, N_FFT, SAMPLE_RATE);
+        assert_eq!(fb.len(), DEFAULT_N_MELS * (N_FFT / 2 + 1));
+        assert!(fb.iter().all(|v| v.is_finite() && *v >= 0.0));
+    }
 }
