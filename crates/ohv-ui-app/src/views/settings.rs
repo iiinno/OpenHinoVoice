@@ -9,14 +9,49 @@ const HOTKEY_CHOICES: &[&str] = &["F8", "F9", "F10", "F12", "Pause", "Ctrl+Space
 const MAX_MIN_CHOICES: &[u32] = &[1, 3, 5, 10, 30, 60];
 const KEEP_WORKER_CHOICES: &[u32] = &[0, 1, 3, 5, 10];
 
+fn setting_toggle_row(
+    title: &'static str,
+    description: &'static str,
+    control: impl IntoElement,
+    theme: &M3ETheme,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(16.0))
+        .py(px(4.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(theme.typography.body_medium.font_size)
+                        .text_color(theme.colors.on_surface)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(theme.typography.label_medium.font_size)
+                        .text_color(theme.colors.on_surface_variant)
+                        .child(description),
+                ),
+        )
+        .child(control)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn vad_slider_row(
     id_prefix: &'static str,
     label: &'static str,
+    hint: &'static str,
     value: f32,
     min: f32,
     max: f32,
     unit: &'static str,
+    theme: &M3ETheme,
     on_dec: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_inc: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
@@ -25,7 +60,20 @@ fn vad_slider_row(
         .items_center()
         .justify_between()
         .gap(px(12.0))
-        .child(M3Slider::new(label, value, min, max, unit))
+        .py(px(4.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(M3Slider::new(label, value, min, max, unit))
+                .child(
+                    div()
+                        .text_size(theme.typography.label_medium.font_size)
+                        .text_color(theme.colors.on_surface_variant)
+                        .child(hint),
+                ),
+        )
         .child(
             div()
                 .flex()
@@ -91,7 +139,7 @@ pub fn render_settings(
         .children(KEEP_WORKER_CHOICES.iter().map(|&mins| {
             let selected = state.input.keep_worker_minutes == mins;
             let label = if mins == 0 {
-                "残さない (0分)".to_string()
+                "残さない".to_string()
             } else {
                 format!("{mins}分")
             };
@@ -126,29 +174,77 @@ pub fn render_settings(
         .gap(px(16.0))
         .child(
             div()
-                .text_size(theme.typography.title_large.font_size)
-                .child("入力・録音設定（config.toml 自動保存）"),
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(theme.typography.title_large.font_size)
+                        .child("入力とマイク"),
+                )
+                .child(
+                    div()
+                        .text_size(theme.typography.body_medium.font_size)
+                        .text_color(theme.colors.on_surface_variant)
+                        .child("変更した設定はそのまま自動で保存されます"),
+                ),
         )
         .child(
             M3Card::new(M3CardVariant::Elevated)
                 .child(
                     div()
-                        .text_size(theme.typography.title_medium.font_size)
-                        .child("録音開始・確定ホットキー（トグル式）"),
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(theme.typography.title_medium.font_size)
+                                .child("開始・確定キー"),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme.typography.label_medium.font_size)
+                                .text_color(theme.colors.on_surface_variant)
+                                .child("1回押すと録音を始め、もう一度押すと文字に変換します"),
+                        ),
                 )
                 .child(hotkey_chips)
                 .child(
                     div()
-                        .text_size(theme.typography.label_medium.font_size)
-                        .text_color(theme.colors.on_surface_variant)
-                        .child("最大録音時間（到達時は自動で認識へ進む）"),
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .pt(px(6.0))
+                        .child(
+                            div()
+                                .text_size(theme.typography.body_medium.font_size)
+                                .child("1回の最大録音時間"),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme.typography.label_medium.font_size)
+                                .text_color(theme.colors.on_surface_variant)
+                                .child("この時間に達すると自動で変換に進みます"),
+                        ),
                 )
                 .child(max_min_chips)
                 .child(
                     div()
-                        .text_size(theme.typography.label_medium.font_size)
-                        .text_color(theme.colors.on_surface_variant)
-                        .child("認識エンジンのメモリ常駐時間（keep_worker_minutes）"),
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .pt(px(6.0))
+                        .child(
+                            div()
+                                .text_size(theme.typography.body_medium.font_size)
+                                .child("音声エンジンの待機時間"),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme.typography.label_medium.font_size)
+                                .text_color(theme.colors.on_surface_variant)
+                                .child("録音後もメモリに残しておくと、次の変換が速くなります"),
+                        ),
                 )
                 .child(worker_chips),
         )
@@ -161,8 +257,20 @@ pub fn render_settings(
                         .justify_between()
                         .child(
                             div()
-                                .text_size(theme.typography.title_medium.font_size)
-                                .child("マイク入力デバイス"),
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(theme.typography.title_medium.font_size)
+                                        .child("使用するマイク"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(theme.typography.label_medium.font_size)
+                                        .text_color(theme.colors.on_surface_variant)
+                                        .child("USBマイクを繋ぎ直したときは「再検出」を押してください"),
+                                ),
                         )
                         .child(
                             M3Button::new("refresh-devices", "再検出")
@@ -179,97 +287,90 @@ pub fn render_settings(
             M3Card::new(M3CardVariant::Elevated)
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child("未入力テキスト救済用の短期リカバリ履歴（recovery_history）")
-                        .child(
-                            M3Switch::new("recovery-switch", state.input.recovery_history)
-                                .on_toggle(move |checked, _w, cx| {
-                                    rec_view.update(cx, |this, cx| {
-                                        this.state.input.recovery_history = checked;
-                                        this.dispatch_desktop(DesktopCommand::UpdateInput(
-                                            this.state.input.clone(),
-                                        ));
-                                        cx.notify();
-                                    });
-                                }),
-                        ),
+                        .text_size(theme.typography.title_medium.font_size)
+                        .child("入力の自動化"),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child("確定時にクリップボードへ自動コピー")
-                        .child(
-                            M3Switch::new("auto-copy-switch", state.input.auto_copy).on_toggle(
-                                move |checked, _w, cx| {
-                                    copy_view.update(cx, |this, cx| {
-                                        this.state.input.auto_copy = checked;
-                                        this.dispatch_desktop(DesktopCommand::UpdateInput(
-                                            this.state.input.clone(),
-                                        ));
-                                        cx.notify();
-                                    });
-                                },
-                            ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child("確定時にアクティブウィンドウへ自動貼り付け（Windows）")
-                        .child(
-                            M3Switch::new("auto-paste-switch", state.input.auto_paste).on_toggle(
-                                move |checked, _w, cx| {
-                                    paste_view.update(cx, |this, cx| {
-                                        this.state.input.auto_paste = checked;
-                                        this.dispatch_desktop(DesktopCommand::UpdateInput(
-                                            this.state.input.clone(),
-                                        ));
-                                        cx.notify();
-                                    });
-                                },
-                            ),
-                        ),
-                ),
+                .child(setting_toggle_row(
+                    "変換後に自動でコピー",
+                    "確定した文章をそのままクリップボードに入れます",
+                    M3Switch::new("auto-copy-switch", state.input.auto_copy).on_toggle(
+                        move |checked, _w, cx| {
+                            copy_view.update(cx, |this, cx| {
+                                this.state.input.auto_copy = checked;
+                                this.dispatch_desktop(DesktopCommand::UpdateInput(
+                                    this.state.input.clone(),
+                                ));
+                                cx.notify();
+                            });
+                        },
+                    ),
+                    &theme,
+                ))
+                .child(setting_toggle_row(
+                    "自動で貼り付け",
+                    "開いているアプリへ確定した文章をそのまま入力します",
+                    M3Switch::new("auto-paste-switch", state.input.auto_paste).on_toggle(
+                        move |checked, _w, cx| {
+                            paste_view.update(cx, |this, cx| {
+                                this.state.input.auto_paste = checked;
+                                this.dispatch_desktop(DesktopCommand::UpdateInput(
+                                    this.state.input.clone(),
+                                ));
+                                cx.notify();
+                            });
+                        },
+                    ),
+                    &theme,
+                ))
+                .child(setting_toggle_row(
+                    "貼り付けできなかった文章を一時保存",
+                    "入力先がアクティブでなくても、直前の文章を取り戻せます",
+                    M3Switch::new("recovery-switch", state.input.recovery_history).on_toggle(
+                        move |checked, _w, cx| {
+                            rec_view.update(cx, |this, cx| {
+                                this.state.input.recovery_history = checked;
+                                this.dispatch_desktop(DesktopCommand::UpdateInput(
+                                    this.state.input.clone(),
+                                ));
+                                cx.notify();
+                            });
+                        },
+                    ),
+                    &theme,
+                )),
         )
         .child(
             M3Card::new(M3CardVariant::Elevated)
                 .child(
                     div()
                         .text_size(theme.typography.title_medium.font_size)
-                        .child("発話区切り・VAD 感度（[segment] / PR #22）"),
+                        .child("声の区切りと感度"),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child("Silero-VAD ハイブリッド検出（1.2MB）")
-                        .child(
-                            M3Switch::new("silero-vad-switch", state.vad.silero_enabled)
-                                .on_toggle(move |checked, _w, cx| {
-                                    silero_view.update(cx, |this, cx| {
-                                        this.state.vad.silero_enabled = checked;
-                                        this.dispatch_desktop(DesktopCommand::UpdateVad(
-                                            this.state.vad.clone(),
-                                        ));
-                                        cx.notify();
-                                    });
-                                }),
-                        ),
-                )
+                .child(setting_toggle_row(
+                    "高精度な音声検出（Silero-VAD）",
+                    "環境音と人の声を精度よく見分け、誤反応を減らします",
+                    M3Switch::new("silero-vad-switch", state.vad.silero_enabled).on_toggle(
+                        move |checked, _w, cx| {
+                            silero_view.update(cx, |this, cx| {
+                                this.state.vad.silero_enabled = checked;
+                                this.dispatch_desktop(DesktopCommand::UpdateVad(
+                                    this.state.vad.clone(),
+                                ));
+                                cx.notify();
+                            });
+                        },
+                    ),
+                    &theme,
+                ))
                 .child(vad_slider_row(
                     "vad-preroll",
-                    "プリロール",
+                    "話し始めの余白",
+                    "最初のひと声が切れないよう、少し前から録音に含めます",
                     state.vad.preroll_ms,
                     0.0,
                     600.0,
                     "ms",
+                    &theme,
                     cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                         this.state.vad.preroll_ms =
                             (this.state.vad.preroll_ms - 20.0).clamp(0.0, 600.0);
@@ -285,11 +386,13 @@ pub fn render_settings(
                 ))
                 .child(vad_slider_row(
                     "vad-silence-close",
-                    "無音確定待ち",
+                    "話し終わりを待つ時間",
+                    "無音がこの時間続くと、話し終わったと判断して変換します",
                     state.vad.silence_close_ms,
                     150.0,
                     1200.0,
                     "ms",
+                    &theme,
                     cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                         this.state.vad.silence_close_ms =
                             (this.state.vad.silence_close_ms - 20.0).clamp(150.0, 1200.0);
@@ -305,11 +408,13 @@ pub fn render_settings(
                 ))
                 .child(vad_slider_row(
                     "vad-speech-ratio",
-                    "発話判定倍率",
+                    "声の拾いやすさ",
+                    "値を下げると小さな声でも反応しやすくなります",
                     state.vad.speech_ratio,
                     1.2,
                     5.0,
-                    "x",
+                    "倍",
+                    &theme,
                     cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                         let next = ((this.state.vad.speech_ratio - 0.1) * 10.0).round() / 10.0;
                         this.state.vad.speech_ratio = next.clamp(1.2, 5.0);
@@ -325,11 +430,13 @@ pub fn render_settings(
                 ))
                 .child(vad_slider_row(
                     "vad-min-rms",
-                    "最小発話RMS",
+                    "雑音のカット基準",
+                    "キーボード音など小さなノイズを無視するしきい値です",
                     state.vad.min_speech_rms * 1000.0,
                     1.0,
                     30.0,
-                    "mRMS",
+                    "",
+                    &theme,
                     cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                         let next = ((this.state.vad.min_speech_rms - 0.001) * 1000.0).round()
                             / 1000.0;
@@ -347,7 +454,7 @@ pub fn render_settings(
                 ))
                 .child(
                     div().flex().justify_end().child(
-                        M3Button::new("reset-vad", "感度を既定に戻す")
+                        M3Button::new("reset-vad", "既定値に戻す")
                             .variant(M3ButtonVariant::Outlined)
                             .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                                 this.state.vad = VadSettingsState::default();

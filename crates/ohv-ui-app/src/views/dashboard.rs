@@ -1,6 +1,6 @@
 use gpui::{div, prelude::*, px, ClickEvent, ClipboardItem, Context, IntoElement};
 use ohv_m3e_theme::{
-    M3Button, M3ButtonVariant, M3Card, M3CardVariant, M3Chip, M3ETheme, M3LatencyBadge,
+    IconKind, M3Button, M3ButtonVariant, M3Card, M3CardVariant, M3Chip, M3ETheme, M3LatencyBadge,
 };
 
 use crate::shell::{AppRoute, DesktopAppShell, DesktopAppState, DesktopCommand};
@@ -36,15 +36,21 @@ pub fn render_dashboard(
         .flex()
         .items_end()
         .justify_between()
-        .h(px(48.0))
-        .px(px(14.0))
-        .py(px(8.0))
-        .rounded(px(16.0))
+        .h(px(52.0))
+        .px(px(16.0))
+        .py(px(10.0))
+        .rounded(px(18.0))
         .bg(c.surface_container_lowest)
+        .border_1()
+        .border_color(if state.is_listening {
+            c.primary.opacity(0.45)
+        } else {
+            c.outline_variant.opacity(0.5)
+        })
         .gap(px(4.0))
         .children(state.waveform_bars.iter().map(|&level| {
             let clamped = level.clamp(0.08, 1.0);
-            let h = 4.0 + clamped * 28.0;
+            let h = 4.0 + clamped * 30.0;
             let bar_color = if state.is_listening && state.is_speech_detected {
                 c.primary
             } else if state.is_listening {
@@ -73,13 +79,14 @@ pub fn render_dashboard(
         M3Button::new(
             "hero-mic-fab",
             if state.is_recognizing {
-                "認識中..."
+                "変換しています..."
             } else if state.is_listening {
-                "確定・認識"
+                "話し終わり・確定"
             } else {
-                "音声入力を開始"
+                "音声入力をはじめる"
             },
         )
+        .icon(IconKind::Mic)
         .variant(M3ButtonVariant::ExpressiveFab {
             active_morph: state.is_listening,
         })
@@ -104,11 +111,24 @@ pub fn render_dashboard(
                             div()
                                 .text_size(theme.typography.title_large.font_size)
                                 .child(if state.is_recognizing {
-                                    "認識・高速整形を実行中..."
+                                    "文字に変換しています..."
                                 } else if state.is_listening {
-                                    "マイク録音中 — 話し終えたら「確定・認識」"
+                                    "聞いています — そのまま話しかけてください"
                                 } else {
-                                    "待機中 — ボタンを押して音声入力"
+                                    "話しかけて入力できます"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme.typography.body_medium.font_size)
+                                .text_color(c.on_surface_variant)
+                                .child(if state.is_listening {
+                                    "話し終わると自動で確定します。ボタンまたはキーでも確定できます。".to_string()
+                                } else {
+                                    format!(
+                                        "{} キーを押すか、右のボタンでいつでも開始できます。",
+                                        state.input.hotkey
+                                    )
                                 }),
                         )
                         .child(
@@ -116,6 +136,7 @@ pub fn render_dashboard(
                                 .flex()
                                 .flex_wrap()
                                 .gap(px(8.0))
+                                .pt(px(4.0))
                                 .child(M3Chip::new(
                                     format!("モデル: {active_model_name}"),
                                     active_model_installed,
@@ -142,14 +163,18 @@ pub fn render_dashboard(
                         .text_color(c.on_surface_variant)
                         .child(if state.is_listening {
                             if state.is_speech_detected {
-                                "入力レベル（発話検出中）"
+                                "マイクの反応（声を検出中）"
                             } else {
-                                "入力レベル（無音待機）"
+                                "マイクの反応（話し始めを待機中）"
                             }
                         } else {
-                            "ライブ入力レベル（停止中）"
+                            "マイクの反応"
                         })
-                        .child(format!("{rms_db:.1} dBFS · Peak {:.2}", state.live_peak)),
+                        .child(if state.is_listening {
+                            format!("{rms_db:.0} dB")
+                        } else {
+                            "待機中".to_string()
+                        }),
                 )
                 .child(waveform),
         );
@@ -160,7 +185,7 @@ pub fn render_dashboard(
                 div()
                     .text_size(theme.typography.label_medium.font_size)
                     .text_color(c.on_surface_variant)
-                    .child("ライブ認識プレビュー"),
+                    .child("聞き取り中"),
             )
             .child(
                 div()
@@ -179,7 +204,7 @@ pub fn render_dashboard(
                         div()
                             .text_size(theme.typography.label_medium.font_size)
                             .text_color(c.on_surface_variant)
-                            .child("直近の確定テキスト"),
+                            .child("直前の入力結果"),
                     )
                     .child(
                         M3Button::new("dashboard-copy-last", "コピー")
@@ -206,17 +231,16 @@ pub fn render_dashboard(
                     div()
                         .text_color(c.on_surface_variant)
                         .child(if active_model_installed {
-                            "準備完了です。「音声入力を開始」を押して話すと、実測レイテンシと認識結果がここに表示されます。"
+                            "準備できています。音声入力を実行すると、変換された文章がここに表示されます。"
                         } else {
-                            "音声認識モデルがまだ未ダウンロードです。「モデル」タブからワンクリックで取得できます。"
+                            "音声認識モデルがまだ入っていません。「音声認識」からダウンロードすると使えます。"
                         }),
                 )
                 .child(
-                    M3Button::new("goto-models-btn", "モデルを開く")
+                    M3Button::new("goto-models-btn", "モデルを選ぶ")
                         .variant(M3ButtonVariant::Tonal)
                         .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
-                            this.state.route = AppRoute::Models;
-                            cx.notify();
+                            this.navigate_to(AppRoute::Models, cx);
                         })),
                 ),
         )
@@ -231,23 +255,23 @@ pub fn render_dashboard(
                 div()
                     .text_size(theme.typography.label_medium.font_size)
                     .text_color(c.on_surface_variant)
-                    .child("実測パイプライン・レイテンシ"),
+                    .child("変換スピード"),
             )
             .child(if state.has_latency_sample {
                 div()
                     .flex()
                     .flex_wrap()
                     .gap(px(8.0))
-                    .child(M3LatencyBadge::new("Total", total))
-                    .child(M3LatencyBadge::new("VAD", state.last_vad_ms))
-                    .child(M3LatencyBadge::new("ASR", state.last_asr_ms))
+                    .child(M3LatencyBadge::new("合計", total))
+                    .child(M3LatencyBadge::new("検出", state.last_vad_ms))
+                    .child(M3LatencyBadge::new("認識", state.last_asr_ms))
                     .child(M3LatencyBadge::new("整形", state.last_format_ms))
                     .child(M3LatencyBadge::new("貼付", state.last_paste_ms))
                     .into_any_element()
             } else {
                 div()
                     .text_color(c.on_surface_variant)
-                    .child("まだ実測データがありません（最初の音声認識完了後に実測 ms を表示）")
+                    .child("音声入力を実行すると、変換にかかった時間がここに表示されます。")
                     .into_any_element()
             }),
     );

@@ -17,18 +17,18 @@ pub fn render_models(
         .child(
             div()
                 .flex()
-                .items_center()
-                .justify_between()
+                .flex_col()
+                .gap(px(2.0))
                 .child(
                     div()
                         .text_size(theme.typography.title_large.font_size)
-                        .child("モデル管理（ローカル推論）"),
+                        .child("音声認識モデル"),
                 )
                 .child(
                     div()
-                        .text_size(theme.typography.label_medium.font_size)
+                        .text_size(theme.typography.body_medium.font_size)
                         .text_color(c.on_surface_variant)
-                        .child("ダウンロードしたモデルはローカルに保存されます"),
+                        .child("ダウンロードしたモデルはお使いのPC内で動作します"),
                 ),
         )
         .children(state.models.iter().map(|m| {
@@ -45,23 +45,23 @@ pub fn render_models(
                 .child(M3Chip::new(m.size_label.clone(), false));
 
             if m.recommended {
-                chips = chips.child(M3Chip::new("推奨", true));
+                chips = chips.child(M3Chip::new("おすすめ", true));
             }
             if m.installed {
                 chips = chips.child(M3Chip::new(
-                    if active { "使用中" } else { "インストール済み" },
+                    if active { "使用中" } else { "取得済み" },
                     active,
                 ));
             } else if let Some(pct) = m.downloading_pct {
                 chips = chips.child(M3Chip::new(format!("ダウンロード中 {pct}%"), true));
             } else {
-                chips = chips.child(M3Chip::new("未ダウンロード", false));
+                chips = chips.child(M3Chip::new("未取得", false));
             }
 
             let action_btn = if m.installed {
                 M3Button::new(
                     SharedString::from(format!("model-select-{model_id}")),
-                    if active { "使用中" } else { "使用する" },
+                    if active { "使用中" } else { "このモデルを使う" },
                 )
                 .variant(if active {
                     M3ButtonVariant::Tonal

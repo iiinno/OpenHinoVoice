@@ -27,7 +27,7 @@ pub fn render_history(
                 })),
         )
         .child(
-            M3Chip::new("高速 <50ms", filter == HistoryFilter::FastUnder50Ms)
+            M3Chip::new("超高速（50ms未満）", filter == HistoryFilter::FastUnder50Ms)
                 .id("history-filter-fast")
                 .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                     if this.history_filter != HistoryFilter::FastUnder50Ms {
@@ -39,7 +39,7 @@ pub fn render_history(
 
     if !shell.state.history.is_empty() {
         filter_bar = filter_bar.child(
-            M3Button::new("history-clear-all", "履歴をクリア")
+            M3Button::new("history-clear-all", "すべて消す")
                 .variant(M3ButtonVariant::Outlined)
                 .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                     this.dispatch_desktop(DesktopCommand::ClearHistory);
@@ -61,7 +61,7 @@ pub fn render_history(
                 .child(
                     div()
                         .text_size(theme.typography.title_large.font_size)
-                        .child("音声入力履歴"),
+                        .child("入力履歴"),
                 )
                 .child(filter_bar),
         );
@@ -71,7 +71,7 @@ pub fn render_history(
             M3Card::new(M3CardVariant::Outlined).child(
                 div()
                     .text_color(theme.colors.on_surface_variant)
-                    .child("まだ入力履歴がありません。ホームから音声入力を実行すると、ここに自動保存されます。"),
+                    .child("まだ履歴がありません。ホームから音声入力すると、ここに残ります。"),
             ),
         );
     } else {
@@ -91,7 +91,7 @@ pub fn render_history(
                 M3Card::new(M3CardVariant::Outlined).child(
                     div()
                         .text_color(theme.colors.on_surface_variant)
-                        .child("50ms未満の高速履歴はまだありません。"),
+                        .child("50ms未満で変換できた履歴はまだありません。"),
                 ),
             );
         } else {
@@ -117,7 +117,7 @@ pub fn render_history(
                                     .flex()
                                     .items_center()
                                     .gap(px(8.0))
-                                    .child(M3LatencyBadge::new("E2E", item.total_ms))
+                                    .child(M3LatencyBadge::new("合計", item.total_ms))
                                     .child(
                                         M3Button::new(
                                             SharedString::from(format!("history-copy-{idx}")),

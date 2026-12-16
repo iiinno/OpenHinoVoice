@@ -3,6 +3,39 @@ use ohv_m3e_theme::{M3Card, M3CardVariant, M3Chip, M3ETheme, M3Switch};
 
 use crate::shell::{DesktopAppShell, DesktopAppState, DesktopCommand};
 
+fn ai_toggle_row(
+    title: &'static str,
+    description: &'static str,
+    control: impl IntoElement,
+    theme: &M3ETheme,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(16.0))
+        .py(px(4.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(theme.typography.body_medium.font_size)
+                        .text_color(theme.colors.on_surface)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(theme.typography.label_medium.font_size)
+                        .text_color(theme.colors.on_surface_variant)
+                        .child(description),
+                ),
+        )
+        .child(control)
+}
+
 pub fn render_ai_edit(
     state: &DesktopAppState,
     cx: &mut Context<DesktopAppShell>,
@@ -22,11 +55,11 @@ pub fn render_ai_edit(
         .gap(px(8.0))
         .children(
             [
-                ("local-tier0", "ローカル超高速 Tier-0 (<1ms)"),
+                ("local-tier0", "ローカル高速（推奨・オフライン）"),
                 ("opencode-go", "opencode-go (DeepSeek)"),
                 ("openai", "OpenAI API"),
-                ("chatgpt", "ChatGPT ログイン"),
-                ("custom", "OpenAI 互換 (Custom)"),
+                ("chatgpt", "ChatGPT アカウント"),
+                ("custom", "カスタム API"),
             ]
             .into_iter()
             .map(|(val, label)| {
@@ -50,115 +83,113 @@ pub fn render_ai_edit(
         .child(
             div()
                 .text_size(theme.typography.title_large.font_size)
-                .child("AI 整形・Edit モード・プライバシー設定"),
+                .child("文章の自動整形とプライバシー"),
         )
         .child(
             M3Card::new(M3CardVariant::Elevated)
                 .child(
                     div()
-                        .text_size(theme.typography.title_medium.font_size)
-                        .child("文章整形プロバイダ（[format]）"),
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(theme.typography.title_medium.font_size)
+                                .child("文章の整え方"),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme.typography.label_medium.font_size)
+                                .text_color(theme.colors.on_surface_variant)
+                                .child("句読点や言い淀みを整えるエンジンを選びます"),
+                        ),
                 )
                 .child(provider_chips)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child("優先処理 Fast モード（OpenAI / ChatGPT）")
-                        .child(M3Switch::new("fmt-fast-switch", f.fast).on_toggle(
-                            move |checked, _w, cx| {
-                                fast_view.update(cx, |this, cx| {
-                                    this.state.format.fast = checked;
-                                    this.dispatch_desktop(DesktopCommand::UpdateFormat(
-                                        this.state.format.clone(),
-                                    ));
-                                    cx.notify();
-                                });
-                            },
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child("原文と整形結果のローカル履歴を保存（save_history）")
-                        .child(
-                            M3Switch::new("fmt-save-hist-switch", f.save_history).on_toggle(
-                                move |checked, _w, cx| {
-                                    save_hist_view.update(cx, |this, cx| {
-                                        this.state.format.save_history = checked;
-                                        this.dispatch_desktop(DesktopCommand::UpdateFormat(
-                                            this.state.format.clone(),
-                                        ));
-                                        cx.notify();
-                                    });
-                                },
-                            ),
-                        ),
-                ),
+                .child(ai_toggle_row(
+                    "高速応答モード",
+                    "OpenAI / ChatGPT 利用時に優先レーンで速く整形します",
+                    M3Switch::new("fmt-fast-switch", f.fast).on_toggle(move |checked, _w, cx| {
+                        fast_view.update(cx, |this, cx| {
+                            this.state.format.fast = checked;
+                            this.dispatch_desktop(DesktopCommand::UpdateFormat(
+                                this.state.format.clone(),
+                            ));
+                            cx.notify();
+                        });
+                    }),
+                    &theme,
+                ))
+                .child(ai_toggle_row(
+                    "整形前の原文も履歴に残す",
+                    "書き換え前と後の文章を見比べられるように保存します",
+                    M3Switch::new("fmt-save-hist-switch", f.save_history).on_toggle(
+                        move |checked, _w, cx| {
+                            save_hist_view.update(cx, |this, cx| {
+                                this.state.format.save_history = checked;
+                                this.dispatch_desktop(DesktopCommand::UpdateFormat(
+                                    this.state.format.clone(),
+                                ));
+                                cx.notify();
+                            });
+                        },
+                    ),
+                    &theme,
+                )),
         )
         .child(
             M3Card::new(M3CardVariant::Elevated)
                 .child(
                     div()
                         .text_size(theme.typography.title_medium.font_size)
-                        .child("Edit モード & オフライン・ログ"),
+                        .child("音声編集とプライバシー"),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child("Edit モード（選択中の文章を音声指示で書き換え）")
-                        .child(M3Switch::new("edit-mode-switch", f.edit_mode).on_toggle(
-                            move |checked, _w, cx| {
-                                edit_view.update(cx, |this, cx| {
-                                    this.state.format.edit_mode = checked;
-                                    this.dispatch_desktop(DesktopCommand::UpdateFormat(
-                                        this.state.format.clone(),
-                                    ));
-                                    cx.notify();
-                                });
-                            },
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child("完全オフラインモード（PC外への通信をすべて遮断）")
-                        .child(M3Switch::new("offline-switch", f.offline).on_toggle(
-                            move |checked, _w, cx| {
-                                offline_view.update(cx, |this, cx| {
-                                    this.state.format.offline = checked;
-                                    this.dispatch_desktop(DesktopCommand::UpdateFormat(
-                                        this.state.format.clone(),
-                                    ));
-                                    cx.notify();
-                                });
-                            },
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child("ローカル動作ログ（usage-log.jsonl）を記録")
-                        .child(M3Switch::new("usage-log-switch", f.usage_log).on_toggle(
-                            move |checked, _w, cx| {
-                                usage_view.update(cx, |this, cx| {
-                                    this.state.format.usage_log = checked;
-                                    this.dispatch_desktop(DesktopCommand::UpdateFormat(
-                                        this.state.format.clone(),
-                                    ));
-                                    cx.notify();
-                                });
-                            },
-                        )),
-                ),
+                .child(ai_toggle_row(
+                    "音声で文章を書き換え（Edit モード）",
+                    "文章を選択した状態で話しかけると、指示どおりに書き換えます",
+                    M3Switch::new("edit-mode-switch", f.edit_mode).on_toggle(
+                        move |checked, _w, cx| {
+                            edit_view.update(cx, |this, cx| {
+                                this.state.format.edit_mode = checked;
+                                this.dispatch_desktop(DesktopCommand::UpdateFormat(
+                                    this.state.format.clone(),
+                                ));
+                                cx.notify();
+                            });
+                        },
+                    ),
+                    &theme,
+                ))
+                .child(ai_toggle_row(
+                    "完全オフラインモード",
+                    "外部サーバーへの通信をすべて遮断し、PC内だけで動かします",
+                    M3Switch::new("offline-switch", f.offline).on_toggle(
+                        move |checked, _w, cx| {
+                            offline_view.update(cx, |this, cx| {
+                                this.state.format.offline = checked;
+                                this.dispatch_desktop(DesktopCommand::UpdateFormat(
+                                    this.state.format.clone(),
+                                ));
+                                cx.notify();
+                            });
+                        },
+                    ),
+                    &theme,
+                ))
+                .child(ai_toggle_row(
+                    "動作ログをPC内に記録",
+                    "不具合の原因を調べるときに使えるログをローカル保存します",
+                    M3Switch::new("usage-log-switch", f.usage_log).on_toggle(
+                        move |checked, _w, cx| {
+                            usage_view.update(cx, |this, cx| {
+                                this.state.format.usage_log = checked;
+                                this.dispatch_desktop(DesktopCommand::UpdateFormat(
+                                    this.state.format.clone(),
+                                ));
+                                cx.notify();
+                            });
+                        },
+                    ),
+                    &theme,
+                )),
         )
 }

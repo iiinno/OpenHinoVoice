@@ -1,9 +1,12 @@
 //! Main GPUI Desktop Window Shell with M3E Navigation Rail and OpenHinoVoice v1.0 routing.
 
+use std::time::Duration;
+
 use gpui::{div, prelude::*, px, ClickEvent, Context, IntoElement, Render, Window};
 use ohv_core::UiCommand;
 use ohv_m3e_theme::{
-    M3Button, M3ButtonVariant, M3ETheme, M3NavigationRail, M3RailDestination, ThemeMode,
+    IconKind, M3Button, M3ButtonVariant, M3ETheme, M3IconButton, M3NavigationRail,
+    M3RailDestination, SpringPreset, SpringState, ThemeMode,
 };
 
 use crate::views::{ai_edit, dashboard, display, history, models, settings};
@@ -246,6 +249,9 @@ pub struct DesktopAppShell {
     pub state: DesktopAppState,
     pub history_filter: HistoryFilter,
     pub last_copied_index: Option<usize>,
+    route_slide_spring: SpringState,
+    route_alpha_spring: SpringState,
+    route_animating: bool,
     on_command: Option<Box<dyn Fn(UiCommand) + 'static>>,
     on_desktop_command: Option<Box<dyn Fn(DesktopCommand) + 'static>>,
 }
@@ -256,9 +262,60 @@ impl DesktopAppShell {
             state,
             history_filter: HistoryFilter::All,
             last_copied_index: None,
+            route_slide_spring: SpringState::new(0.0, SpringPreset::ExpressiveFastSpatial),
+            route_alpha_spring: SpringState::new(1.0, SpringPreset::ExpressiveFastEffects),
+            route_animating: false,
             on_command: None,
             on_desktop_command: None,
         }
+    }
+
+    pub fn navigate_to(&mut self, next_route: AppRoute, cx: &mut Context<Self>) {
+        if self.state.route == next_route {
+            return;
+        }
+        let cur_idx = route_index(self.state.route) as f32;
+        let next_idx = route_index(next_route) as f32;
+        let direction = if next_idx >= cur_idx { 1.0 } else { -1.0 };
+
+        self.state.route = next_route;
+        // M3E Shared-Axis Y spring entry: subtle 18px slide + crisp fade-in
+        self.route_slide_spring.value = direction * 18.0;
+        self.route_slide_spring.velocity = 0.0;
+        self.route_slide_spring.set_target(0.0);
+
+        self.route_alpha_spring.value = 0.20;
+        self.route_alpha_spring.velocity = 0.0;
+        self.route_alpha_spring.set_target(1.0);
+
+        if !self.route_animating {
+            self.route_animating = true;
+            cx.spawn(async move |weak, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(16))
+                        .await;
+                    let mut keep_going = false;
+                    let _ = weak.update(cx, |this, cx| {
+                        this.route_slide_spring.step(1.0 / 60.0);
+                        this.route_alpha_spring.step(1.0 / 60.0);
+                        let settled = this.route_slide_spring.is_settled()
+                            && this.route_alpha_spring.is_settled();
+                        if settled {
+                            this.route_animating = false;
+                        } else {
+                            keep_going = true;
+                        }
+                        cx.notify();
+                    });
+                    if !keep_going {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        cx.notify();
     }
 
     pub fn with_command_handler(mut self, handler: impl Fn(UiCommand) + 'static) -> Self {
@@ -325,43 +382,36 @@ impl Render for DesktopAppShell {
             M3RailDestination {
                 id: "dashboard".into(),
                 label: "ホーム".into(),
-                badge: Some("●".into()),
+                icon: IconKind::Mic,
             },
             M3RailDestination {
                 id: "input".into(),
                 label: "入力".into(),
-                badge: Some("⌨".into()),
+                icon: IconKind::Keyboard,
             },
             M3RailDestination {
                 id: "display".into(),
                 label: "表示と音".into(),
-                badge: Some("◐".into()),
+                icon: IconKind::Display,
             },
             M3RailDestination {
                 id: "models".into(),
                 label: "音声認識".into(),
-                badge: Some("⚡".into()),
+                icon: IconKind::AudioWave,
             },
             M3RailDestination {
                 id: "ai_edit".into(),
                 label: "AI整形".into(),
-                badge: Some("✦".into()),
+                icon: IconKind::Sparkle,
             },
             M3RailDestination {
                 id: "history".into(),
                 label: "履歴".into(),
-                badge: Some("≡".into()),
+                icon: IconKind::History,
             },
         ];
 
-        let selected_idx = match self.state.route {
-            AppRoute::Dashboard => 0,
-            AppRoute::Input => 1,
-            AppRoute::Display => 2,
-            AppRoute::Models => 3,
-            AppRoute::AiEdit => 4,
-            AppRoute::History => 5,
-        };
+        let selected_idx = route_index(self.state.route);
 
         let body = match self.state.route {
             AppRoute::Dashboard => dashboard::render_dashboard(&self.state, cx).into_any_element(),
@@ -433,28 +483,37 @@ impl Render for DesktopAppShell {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(px(10.0))
                             .child(
                                 M3Button::new(
                                     "toggle-overlay",
                                     if self.state.overlay_visible {
-                                        "帯を閉じる"
+                                        "ミニ表示 ON"
                                     } else {
-                                        "オーバーレイ帯"
+                                        "ミニ表示"
                                     },
                                 )
-                                .variant(M3ButtonVariant::Outlined)
+                                .icon(IconKind::MiniWindow)
+                                .variant(if self.state.overlay_visible {
+                                    M3ButtonVariant::Tonal
+                                } else {
+                                    M3ButtonVariant::Outlined
+                                })
                                 .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
                                     this.dispatch_desktop(DesktopCommand::ToggleOverlayWindow);
                                     cx.notify();
                                 })),
                             )
                             .child(
-                                M3Button::new(
+                                M3IconButton::new(
                                     "theme-toggle",
-                                    if is_dark { "日の丸 (白)" } else { "ダーク (墨)" },
+                                    if is_dark {
+                                        IconKind::Sun
+                                    } else {
+                                        IconKind::Moon
+                                    },
                                 )
-                                .variant(M3ButtonVariant::Tonal)
+                                .active(is_dark)
                                 .on_click(move |_, _, cx| {
                                     let next_dark = !is_dark;
                                     let next = if next_dark {
@@ -518,7 +577,17 @@ impl Render for DesktopAppShell {
             );
         }
 
-        content_col = content_col.child(body);
+        let slide_offset = self.route_slide_spring.value;
+        let alpha = self.route_alpha_spring.value.clamp(0.0, 1.0);
+        let animated_body = div()
+            .flex()
+            .flex_col()
+            .opacity(alpha)
+            .mt(px(slide_offset.max(0.0)))
+            .mb(px((-slide_offset).max(0.0)))
+            .child(body);
+
+        content_col = content_col.child(animated_body);
 
         div()
             .flex()
@@ -538,14 +607,22 @@ impl Render for DesktopAppShell {
                             _ => AppRoute::Dashboard,
                         };
                         nav_view.update(cx, |this, cx| {
-                            if this.state.route != next_route {
-                                this.state.route = next_route;
-                                cx.notify();
-                            }
+                            this.navigate_to(next_route, cx);
                         });
                     },
                 ),
             )
             .child(content_col)
+    }
+}
+
+fn route_index(route: AppRoute) -> usize {
+    match route {
+        AppRoute::Dashboard => 0,
+        AppRoute::Input => 1,
+        AppRoute::Display => 2,
+        AppRoute::Models => 3,
+        AppRoute::AiEdit => 4,
+        AppRoute::History => 5,
     }
 }
