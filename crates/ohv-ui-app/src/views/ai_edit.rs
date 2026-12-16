@@ -218,8 +218,8 @@ pub fn render_ai_edit(
         .children(
             [
                 ("local-tier0", "内蔵高速整形のみ（オフライン）"),
-                ("openai-compat", "OpenAI 互換 API（汎用）"),
-                ("anthropic", "Anthropic Claude API"),
+                ("openai-compat", "OpenAI 互換 API"),
+                ("anthropic", "Anthropic 互換 API"),
                 ("chatgpt", "ChatGPT でログイン"),
             ]
             .into_iter()
@@ -229,34 +229,6 @@ pub fn render_ai_edit(
                     .id(SharedString::from(format!("fmt-prov-{val}")))
                     .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
                         this.state.format.provider = val.to_string();
-                        match val {
-                            "anthropic" => {
-                                if this.state.format.base_url.trim().is_empty()
-                                    || this.state.format.base_url.contains("openai.com")
-                                {
-                                    this.state.format.base_url =
-                                        "https://api.anthropic.com/v1".to_string();
-                                }
-                                if this.state.format.model.trim().is_empty()
-                                    || this.state.format.model.starts_with("gpt-")
-                                {
-                                    this.state.format.model =
-                                        "claude-3-5-haiku-latest".to_string();
-                                }
-                            }
-                            "openai-compat" => {
-                                if this.state.format.base_url.trim().is_empty()
-                                    || this.state.format.base_url.contains("anthropic.com")
-                                {
-                                    this.state.format.base_url =
-                                        "https://api.openai.com/v1".to_string();
-                                }
-                                if this.state.format.model.trim().is_empty() {
-                                    this.state.format.model = "gpt-4o-mini".to_string();
-                                }
-                            }
-                            _ => {}
-                        }
                         this.active_format_field = None;
                         this.dispatch_desktop(DesktopCommand::UpdateFormat(
                             this.state.format.clone(),
@@ -300,90 +272,11 @@ pub fn render_ai_edit(
             );
         }
         "openai-compat" => {
-            let presets = [
-                (
-                    "magpie",
-                    "Magpie (ローカル)",
-                    "http://127.0.0.1:3425/v1",
-                    "auto/deepseek-v4.1-flash-1017",
-                    true,
-                ),
-                (
-                    "openai",
-                    "OpenAI",
-                    "https://api.openai.com/v1",
-                    "gpt-4o-mini",
-                    false,
-                ),
-                (
-                    "gemini",
-                    "Gemini",
-                    "https://generativelanguage.googleapis.com/v1beta/openai",
-                    "gemini-2.5-flash",
-                    false,
-                ),
-                (
-                    "openrouter",
-                    "OpenRouter",
-                    "https://openrouter.ai/api/v1",
-                    "openai/gpt-4o-mini",
-                    false,
-                ),
-                (
-                    "ollama",
-                    "Ollama (ローカル)",
-                    "http://127.0.0.1:11434/v1",
-                    "qwen2.5:7b",
-                    true,
-                ),
-            ];
-
-            let preset_row = div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_size(theme.typography.label_medium.font_size)
-                        .text_color(c.on_surface_variant)
-                        .child("プリセットからかんたん入力（Base URL・モデル名は下の欄で自由に変更できます）"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(6.0))
-                        .children(presets.into_iter().map(
-                            |(id, label, url, model, clear_key)| {
-                                let is_selected = f.base_url.trim_end_matches('/') == url;
-                                M3Chip::new(label, is_selected)
-                                    .id(SharedString::from(format!("fmt-preset-{id}")))
-                                    .on_click(cx.listener(
-                                        move |this, _ev: &ClickEvent, _w, cx| {
-                                            this.state.format.provider =
-                                                "openai-compat".to_string();
-                                            this.state.format.base_url = url.to_string();
-                                            this.state.format.model = model.to_string();
-                                            if clear_key {
-                                                this.state.format.api_key.clear();
-                                            }
-                                            this.active_format_field = None;
-                                            this.dispatch_desktop(DesktopCommand::UpdateFormat(
-                                                this.state.format.clone(),
-                                            ));
-                                            cx.notify();
-                                        },
-                                    ))
-                            },
-                        )),
-                );
-
             format_card = format_card
-                .child(preset_row)
                 .child(editable_field_row(
                     "fmt-base-url",
                     "Base URL（OpenAI 互換エンドポイント）",
-                    "例: https://api.openai.com/v1 または http://127.0.0.1:3425/v1",
+                    "例: https://api.example.com/v1",
                     FormatTextField::BaseUrl,
                     &f.base_url,
                     false,
@@ -395,7 +288,7 @@ pub fn render_ai_edit(
                 .child(editable_field_row(
                     "fmt-model",
                     "モデル名",
-                    "例: gpt-4o-mini / gemini-2.5-flash / auto/deepseek-v4.1-flash-1017",
+                    "使用するモデル名を入力",
                     FormatTextField::Model,
                     &f.model,
                     false,
@@ -406,8 +299,8 @@ pub fn render_ai_edit(
                 ))
                 .child(editable_field_row(
                     "fmt-api-key",
-                    "API キー（ローカルサーバーの場合は空欄可）",
-                    "sk-... またはローカル接続時は未入力",
+                    "API キー（不要なローカルサーバーの場合は空欄）",
+                    "API キーを入力（空欄可）",
                     FormatTextField::ApiKey,
                     &f.api_key,
                     true,

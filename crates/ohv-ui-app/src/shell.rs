@@ -150,8 +150,8 @@ impl Default for FormatSettingsState {
     fn default() -> Self {
         Self {
             provider: "local-tier0".to_string(),
-            base_url: "https://api.openai.com/v1".to_string(),
-            model: "gpt-4o-mini".to_string(),
+            base_url: String::new(),
+            model: String::new(),
             api_key: String::new(),
             fast: false,
             save_history: false,
