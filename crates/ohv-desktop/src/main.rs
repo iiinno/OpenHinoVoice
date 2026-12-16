@@ -14,11 +14,15 @@ use ohv_desktop::asr_worker::{
     download_model, find_catalog_entry, scan_model_cards, AsrEngineManager,
 };
 use ohv_desktop::audio_capture::{list_input_devices, LiveMicCapture};
+use ohv_desktop::chatgpt_auth;
 use ohv_desktop::clipboard::{copy_to_clipboard, deliver_text};
 use ohv_desktop::session::{DesktopSession, SessionPhase};
 use ohv_desktop::storage::{AppPaths, DEFAULT_MIC_LABEL, DEFAULT_MODEL_ID, MAX_HISTORY_ITEMS};
 use ohv_m3e_theme::{M3ETheme, ThemeMode};
-use ohv_ui_app::{DesktopAppShell, DesktopAppState, DesktopCommand, HistoryItem, ModelCardState};
+use ohv_ui_app::{
+    AvailableModel, ChatGptAuthState, DesktopAppShell, DesktopAppState, DesktopCommand,
+    HistoryItem, ModelCardState,
+};
 use ohv_ui_overlay::pill::{OverlayEvent, VoiceOverlayPill};
 
 /// Updates streamed from the real-time backend worker to the GPUI foreground loop.
@@ -51,6 +55,8 @@ enum BackendUpdate {
         model_id: String,
     },
     ActiveModelChanged(String),
+    FormatModelsLoaded(Result<Vec<AvailableModel>, String>),
+    ChatGptAuthUpdated(ChatGptAuthState),
     HistoryCleared,
     Notice {
         message: String,
@@ -305,6 +311,19 @@ fn spawn_backend_thread(
                         DesktopCommand::UpdateFormat(fmt) => {
                             let _ = session.update_format(&fmt);
                         }
+                        DesktopCommand::FetchFormatModels(fmt) => {
+                            let _ = session.update_format(&fmt);
+                            let cfg = session.config().format.clone();
+                            let tx = ui_tx.clone();
+                            thread::spawn(move || {
+                                let res = ai_formatter::fetch_models(&cfg).map(|list| {
+                                    list.into_iter()
+                                        .map(|(id, label)| AvailableModel { id, label })
+                                        .collect()
+                                });
+                                let _ = tx.send(BackendUpdate::FormatModelsLoaded(res));
+                            });
+                        }
                         DesktopCommand::TestFormatConnection(fmt) => {
                             let _ = session.update_format(&fmt);
                             let cfg = session.config().format.clone();
@@ -326,6 +345,88 @@ fn spawn_backend_thread(
                                         message: format!("接続テスト失敗: {err}"),
                                         is_error: true,
                                     });
+                                }
+                            });
+                        }
+                        DesktopCommand::ChatGptSignIn => {
+                            let tx = ui_tx.clone();
+                            let _ = tx.send(BackendUpdate::Notice {
+                                message: "ブラウザで ChatGPT ログインページを開きました。認証を完了してください。"
+                                    .to_string(),
+                                is_error: false,
+                            });
+                            thread::spawn(move || match chatgpt_auth::sign_in() {
+                                Ok(st) => {
+                                    let email_disp = if st.email.is_empty() {
+                                        "ChatGPT アカウント".to_string()
+                                    } else {
+                                        st.email.clone()
+                                    };
+                                    let _ = tx.send(BackendUpdate::ChatGptAuthUpdated(
+                                        ChatGptAuthState {
+                                            signed_in: st.signed_in,
+                                            signing_in: false,
+                                            email: st.email,
+                                            plan_usage: st.plan_usage,
+                                        },
+                                    ));
+                                    let _ = tx.send(BackendUpdate::Notice {
+                                        message: format!(
+                                            "{email_disp} で ChatGPT にログインしました"
+                                        ),
+                                        is_error: false,
+                                    });
+                                    let res = chatgpt_auth::list_models().map(|list| {
+                                        list.into_iter()
+                                            .map(|(id, label)| AvailableModel { id, label })
+                                            .collect()
+                                    });
+                                    let _ = tx.send(BackendUpdate::FormatModelsLoaded(res));
+                                }
+                                Err(err) => {
+                                    let cur = chatgpt_auth::status();
+                                    let _ = tx.send(BackendUpdate::ChatGptAuthUpdated(
+                                        ChatGptAuthState {
+                                            signed_in: cur.signed_in,
+                                            signing_in: false,
+                                            email: cur.email,
+                                            plan_usage: cur.plan_usage,
+                                        },
+                                    ));
+                                    let _ = tx.send(BackendUpdate::Notice {
+                                        message: format!("ChatGPT ログイン失敗: {err}"),
+                                        is_error: true,
+                                    });
+                                }
+                            });
+                        }
+                        DesktopCommand::ChatGptSignOut => {
+                            let tx = ui_tx.clone();
+                            thread::spawn(move || {
+                                let res = chatgpt_auth::sign_out();
+                                let cur = chatgpt_auth::status();
+                                let _ = tx.send(BackendUpdate::ChatGptAuthUpdated(
+                                    ChatGptAuthState {
+                                        signed_in: cur.signed_in,
+                                        signing_in: false,
+                                        email: cur.email,
+                                        plan_usage: cur.plan_usage,
+                                    },
+                                ));
+                                let _ = tx.send(BackendUpdate::FormatModelsLoaded(Ok(Vec::new())));
+                                match res {
+                                    Ok(()) => {
+                                        let _ = tx.send(BackendUpdate::Notice {
+                                            message: "ChatGPT からログアウトしました".to_string(),
+                                            is_error: false,
+                                        });
+                                    }
+                                    Err(err) => {
+                                        let _ = tx.send(BackendUpdate::Notice {
+                                            message: err,
+                                            is_error: true,
+                                        });
+                                    }
                                 }
                             });
                         }
@@ -495,6 +596,13 @@ fn main() {
         app_state.input = config.input_state();
         app_state.display = config.display_state();
         app_state.format = config.format_state();
+        let initial_cg = chatgpt_auth::status();
+        app_state.chatgpt_auth = ChatGptAuthState {
+            signed_in: initial_cg.signed_in,
+            signing_in: false,
+            email: initial_cg.email,
+            plan_usage: initial_cg.plan_usage,
+        };
         app_state.vad = config.vad_state();
         app_state.available_devices = initial_devices;
         app_state.selected_device = selected_device;
@@ -503,6 +611,18 @@ fn main() {
             app_state.last_transcript = first.text.clone();
         }
         app_state.history = initial_history;
+
+        let initial_fmt_state = app_state.format.clone();
+        let should_prefetch_models = match initial_fmt_state.provider.as_str() {
+            "openai-compat" => !initial_fmt_state.base_url.trim().is_empty(),
+            "anthropic" => !initial_fmt_state.api_key.trim().is_empty(),
+            "chatgpt" => app_state.chatgpt_auth.signed_in,
+            _ => false,
+        };
+        if should_prefetch_models {
+            app_state.format_models_loading = true;
+            let _ = cmd_tx.send(DesktopCommand::FetchFormatModels(initial_fmt_state));
+        }
 
         spawn_backend_thread(paths, cmd_rx, ui_tx);
 
@@ -671,6 +791,22 @@ fn main() {
                                     }
                                     BackendUpdate::ActiveModelChanged(id) => {
                                         st.active_model_id = id.clone();
+                                    }
+                                    BackendUpdate::FormatModelsLoaded(res) => {
+                                        st.format_models_loading = false;
+                                        match res {
+                                            Ok(models) => {
+                                                st.format_models = models.clone();
+                                                st.format_models_error = None;
+                                            }
+                                            Err(err) => {
+                                                st.format_models.clear();
+                                                st.format_models_error = Some(err.clone());
+                                            }
+                                        }
+                                    }
+                                    BackendUpdate::ChatGptAuthUpdated(auth) => {
+                                        st.chatgpt_auth = auth.clone();
                                     }
                                     BackendUpdate::HistoryCleared => {
                                         st.history.clear();
