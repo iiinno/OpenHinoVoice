@@ -1,7 +1,9 @@
 use gpui::{div, prelude::*, px, App, ClickEvent, Context, IntoElement, SharedString, Window};
-use ohv_m3e_theme::{M3Button, M3ButtonVariant, M3Card, M3CardVariant, M3ETheme, M3Slider, M3Switch};
+use ohv_m3e_theme::{
+    M3Button, M3ButtonVariant, M3Card, M3CardVariant, M3Chip, M3ETheme, M3Slider, M3Switch,
+};
 
-use crate::shell::{DesktopAppShell, DesktopAppState, VadSettingsState};
+use crate::shell::{DesktopAppShell, DesktopAppState, DesktopCommand, VadSettingsState};
 
 #[allow(clippy::too_many_arguments)]
 fn vad_slider_row(
@@ -44,6 +46,24 @@ pub fn render_settings(
 ) -> impl IntoElement {
     let theme = M3ETheme::current(cx);
     let silero_view = cx.entity();
+    let copy_view = cx.entity();
+    let paste_view = cx.entity();
+
+    let mic_chips = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(8.0))
+        .children(state.available_devices.iter().enumerate().map(|(i, dev)| {
+            let selected = dev == &state.selected_device;
+            let dev_clone = dev.clone();
+            M3Chip::new(dev.clone(), selected)
+                .id(SharedString::from(format!("mic-dev-{i}")))
+                .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                    this.state.selected_device = dev_clone.clone();
+                    this.dispatch_desktop(DesktopCommand::SelectInputDevice(dev_clone.clone()));
+                    cx.notify();
+                }))
+        }));
 
     div()
         .flex()
@@ -52,7 +72,71 @@ pub fn render_settings(
         .child(
             div()
                 .text_size(theme.typography.title_large.font_size)
-                .child("発話区切り・VAD 感度設定"),
+                .child("設定（自動保存）"),
+        )
+        .child(
+            M3Card::new(M3CardVariant::Elevated)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(theme.typography.title_medium.font_size)
+                                .child("マイク入力デバイス"),
+                        )
+                        .child(
+                            M3Button::new("refresh-devices", "再検出")
+                                .variant(M3ButtonVariant::Tonal)
+                                .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                                    this.dispatch_desktop(DesktopCommand::RefreshDevices);
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(mic_chips),
+        )
+        .child(
+            M3Card::new(M3CardVariant::Elevated)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child("確定時にクリップボードへ自動コピー")
+                        .child(
+                            M3Switch::new("auto-copy-switch", state.auto_copy).on_toggle(
+                                move |checked, _w, cx| {
+                                    copy_view.update(cx, |this, cx| {
+                                        this.state.auto_copy = checked;
+                                        this.dispatch_desktop(DesktopCommand::SetAutoCopy(checked));
+                                        cx.notify();
+                                    });
+                                },
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child("確定時にアクティブウィンドウへ自動貼り付け（Windows）")
+                        .child(
+                            M3Switch::new("auto-paste-switch", state.auto_paste).on_toggle(
+                                move |checked, _w, cx| {
+                                    paste_view.update(cx, |this, cx| {
+                                        this.state.auto_paste = checked;
+                                        this.dispatch_desktop(DesktopCommand::SetAutoPaste(
+                                            checked,
+                                        ));
+                                        cx.notify();
+                                    });
+                                },
+                            ),
+                        ),
+                ),
         )
         .child(
             M3Card::new(M3CardVariant::Elevated)
@@ -67,6 +151,9 @@ pub fn render_settings(
                                 .on_toggle(move |checked, _w, cx| {
                                     silero_view.update(cx, |this, cx| {
                                         this.state.vad.silero_enabled = checked;
+                                        this.dispatch_desktop(DesktopCommand::UpdateVad(
+                                            this.state.vad.clone(),
+                                        ));
                                         cx.notify();
                                     });
                                 }),
@@ -82,11 +169,13 @@ pub fn render_settings(
                     cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                         this.state.vad.preroll_ms =
                             (this.state.vad.preroll_ms - 25.0).clamp(0.0, 600.0);
+                        this.dispatch_desktop(DesktopCommand::UpdateVad(this.state.vad.clone()));
                         cx.notify();
                     }),
                     cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                         this.state.vad.preroll_ms =
                             (this.state.vad.preroll_ms + 25.0).clamp(0.0, 600.0);
+                        this.dispatch_desktop(DesktopCommand::UpdateVad(this.state.vad.clone()));
                         cx.notify();
                     }),
                 ))
@@ -100,11 +189,13 @@ pub fn render_settings(
                     cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                         this.state.vad.silence_close_ms =
                             (this.state.vad.silence_close_ms - 20.0).clamp(150.0, 1200.0);
+                        this.dispatch_desktop(DesktopCommand::UpdateVad(this.state.vad.clone()));
                         cx.notify();
                     }),
                     cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                         this.state.vad.silence_close_ms =
                             (this.state.vad.silence_close_ms + 20.0).clamp(150.0, 1200.0);
+                        this.dispatch_desktop(DesktopCommand::UpdateVad(this.state.vad.clone()));
                         cx.notify();
                     }),
                 ))
@@ -118,11 +209,13 @@ pub fn render_settings(
                     cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                         let next = ((this.state.vad.speech_ratio - 0.1) * 10.0).round() / 10.0;
                         this.state.vad.speech_ratio = next.clamp(1.2, 5.0);
+                        this.dispatch_desktop(DesktopCommand::UpdateVad(this.state.vad.clone()));
                         cx.notify();
                     }),
                     cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                         let next = ((this.state.vad.speech_ratio + 0.1) * 10.0).round() / 10.0;
                         this.state.vad.speech_ratio = next.clamp(1.2, 5.0);
+                        this.dispatch_desktop(DesktopCommand::UpdateVad(this.state.vad.clone()));
                         cx.notify();
                     }),
                 ))
@@ -137,12 +230,14 @@ pub fn render_settings(
                         let next = ((this.state.vad.min_speech_rms - 0.001) * 1000.0).round()
                             / 1000.0;
                         this.state.vad.min_speech_rms = next.clamp(0.001, 0.030);
+                        this.dispatch_desktop(DesktopCommand::UpdateVad(this.state.vad.clone()));
                         cx.notify();
                     }),
                     cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                         let next = ((this.state.vad.min_speech_rms + 0.001) * 1000.0).round()
                             / 1000.0;
                         this.state.vad.min_speech_rms = next.clamp(0.001, 0.030);
+                        this.dispatch_desktop(DesktopCommand::UpdateVad(this.state.vad.clone()));
                         cx.notify();
                     }),
                 ))
@@ -152,6 +247,7 @@ pub fn render_settings(
                             .variant(M3ButtonVariant::Outlined)
                             .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                                 this.state.vad = VadSettingsState::default();
+                                this.dispatch_desktop(DesktopCommand::ResetVad);
                                 cx.notify();
                             })),
                     ),

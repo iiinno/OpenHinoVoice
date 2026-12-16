@@ -3,7 +3,7 @@ use ohv_m3e_theme::{
     M3Button, M3ButtonVariant, M3Card, M3CardVariant, M3Chip, M3ETheme, M3LatencyBadge,
 };
 
-use crate::shell::{DesktopAppShell, HistoryFilter};
+use crate::shell::{DesktopAppShell, DesktopCommand, HistoryFilter};
 
 pub fn render_history(
     shell: &DesktopAppShell,
@@ -12,7 +12,7 @@ pub fn render_history(
     let theme = M3ETheme::current(cx);
     let filter = shell.history_filter;
 
-    let filter_bar = div()
+    let mut filter_bar = div()
         .flex()
         .items_center()
         .gap(px(8.0))
@@ -37,6 +37,18 @@ pub fn render_history(
                 })),
         );
 
+    if !shell.state.history.is_empty() {
+        filter_bar = filter_bar.child(
+            M3Button::new("history-clear-all", "履歴をクリア")
+                .variant(M3ButtonVariant::Outlined)
+                .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
+                    this.dispatch_desktop(DesktopCommand::ClearHistory);
+                    this.last_copied_index = None;
+                    cx.notify();
+                })),
+        );
+    }
+
     let mut root = div()
         .flex()
         .flex_col()
@@ -59,7 +71,7 @@ pub fn render_history(
             M3Card::new(M3CardVariant::Outlined).child(
                 div()
                     .text_color(theme.colors.on_surface_variant)
-                    .child("まだ入力履歴がありません。音声入力を開始するとここに即時表示されます。"),
+                    .child("まだ入力履歴がありません。ホームから音声入力を実行すると、ここに自動保存されます。"),
             ),
         );
     } else {
@@ -115,6 +127,9 @@ pub fn render_history(
                                         .on_click(cx.listener(
                                             move |this, _ev: &ClickEvent, _window, cx| {
                                                 cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    text_to_copy.clone(),
+                                                ));
+                                                this.dispatch_desktop(DesktopCommand::CopyText(
                                                     text_to_copy.clone(),
                                                 ));
                                                 this.last_copied_index = Some(idx);
