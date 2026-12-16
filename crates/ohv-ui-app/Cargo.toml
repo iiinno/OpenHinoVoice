@@ -1,0 +1,13 @@
+[package]
+name = "ohv-ui-app"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "GPUI 0.3 + Material 3 Expressive native desktop application and settings UI for OpenHinoVoice v1.0"
+publish = false
+
+[dependencies]
+gpui = "0.3.0"
+ohv-core = { path = "../ohv-core" }
+ohv-m3e-theme = { path = "../ohv-m3e-theme" }
+ohv-speech-ffi = { path = "../ohv-speech-ffi" }

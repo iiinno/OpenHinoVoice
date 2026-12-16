@@ -1,0 +1,29 @@
+[package]
+name = "ohv-mobile-ffi"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+description = "C-ABI and UniFFI bridge for OpenHinoVoice on Android and cross-platform clients"
+repository = "https://github.com/iiinno/OpenHinoVoice"
+publish = false
+
+[lib]
+name = "ohv_mobile_ffi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+# Default builds expose the zero-overhead C-ABI entrypoints.
+default = ["c-abi"]
+c-abi = []
+# Enable UniFFI scaffolding for Kotlin/Swift binding generation (`uniffi-bindgen`).
+uniffi-bindings = ["dep:uniffi"]
+# Workspace cutover feature hooks (wired in Phase 1 when root Cargo.toml switches to a workspace):
+# - haas-ternary = ["dep:ohv-haas-ternary"]
+# - fast-format = ["dep:ohv-format-fast"]
+haas-ternary = []
+fast-format = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uniffi = { version = "0.28", optional = true }

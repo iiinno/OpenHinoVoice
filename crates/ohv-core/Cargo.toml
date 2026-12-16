@@ -1,0 +1,10 @@
+[package]
+name = "ohv-core"
+version = "1.0.0-alpha.1"
+edition = "2021"
+license = "MIT"
+description = "Platform-independent core events, microsecond telemetry, and voice pipeline abstractions for OpenHinoVoice v1.0"
+repository = "https://github.com/iiinno/OpenHinoVoice"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
