@@ -16,20 +16,8 @@ pub fn render_models(
         .gap(px(12.0))
         .child(
             div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(theme.typography.title_large.font_size)
-                        .child("音声認識モデル"),
-                )
-                .child(
-                    div()
-                        .text_size(theme.typography.body_medium.font_size)
-                        .text_color(c.on_surface_variant)
-                        .child("ダウンロードしたモデルはお使いのPC内で動作します"),
-                ),
+                .text_size(theme.typography.title_large.font_size)
+                .child("音声認識モデル"),
         )
         .children(state.models.iter().map(|m| {
             let model_id = m.id.clone();
@@ -45,7 +33,7 @@ pub fn render_models(
                 .child(M3Chip::new(m.size_label.clone(), false));
 
             if m.recommended {
-                chips = chips.child(M3Chip::new("おすすめ", true));
+                chips = chips.child(M3Chip::new("推奨", true));
             }
             if m.installed {
                 chips = chips.child(M3Chip::new(
@@ -53,7 +41,7 @@ pub fn render_models(
                     active,
                 ));
             } else if let Some(pct) = m.downloading_pct {
-                chips = chips.child(M3Chip::new(format!("ダウンロード中 {pct}%"), true));
+                chips = chips.child(M3Chip::new(format!("{pct}%"), true));
             } else {
                 chips = chips.child(M3Chip::new("未取得", false));
             }
@@ -61,7 +49,7 @@ pub fn render_models(
             let action_btn = if m.installed {
                 M3Button::new(
                     SharedString::from(format!("model-select-{model_id}")),
-                    if active { "使用中" } else { "このモデルを使う" },
+                    if active { "使用中" } else { "選択" },
                 )
                 .variant(if active {
                     M3ButtonVariant::Tonal
@@ -75,7 +63,7 @@ pub fn render_models(
             } else if let Some(pct) = m.downloading_pct {
                 M3Button::new(
                     SharedString::from(format!("model-dl-busy-{model_id}")),
-                    format!("取得中 {pct}%"),
+                    format!("{pct}%"),
                 )
                 .variant(M3ButtonVariant::Tonal)
             } else {
@@ -91,7 +79,7 @@ pub fn render_models(
             };
 
             let mut card = M3Card::new(if active {
-                M3CardVariant::Filled
+                M3CardVariant::Elevated
             } else {
                 M3CardVariant::Outlined
             })
@@ -105,17 +93,11 @@ pub fn render_models(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
+                            .gap(px(6.0))
                             .child(
                                 div()
                                     .text_size(theme.typography.title_medium.font_size)
                                     .child(m.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(theme.typography.body_medium.font_size)
-                                    .text_color(c.on_surface_variant)
-                                    .child(m.description.clone()),
                             )
                             .child(chips),
                     )

@@ -1,9 +1,103 @@
 use gpui::{div, prelude::*, px, ClickEvent, ClipboardItem, Context, IntoElement};
 use ohv_m3e_theme::{
-    IconKind, M3Button, M3ButtonVariant, M3Card, M3CardVariant, M3Chip, M3ETheme, M3LatencyBadge,
+    IconKind, M3Button, M3ButtonVariant, M3Card, M3CardVariant, M3ETheme, M3LatencyBadge,
 };
 
 use crate::shell::{AppRoute, DesktopAppShell, DesktopAppState, DesktopCommand};
+
+fn format_ai_summary(state: &DesktopAppState) -> (String, bool) {
+    let f = &state.format;
+    match f.provider.as_str() {
+        "local-tier0" => ("ルール整形のみ".to_string(), false),
+        "openai-compat" => {
+            let model = f.model.trim();
+            if model.is_empty() {
+                ("OpenAI 互換（未設定）".to_string(), false)
+            } else {
+                (model.to_string(), true)
+            }
+        }
+        "anthropic" => {
+            let model = f.model.trim();
+            if model.is_empty() {
+                ("Anthropic 互換（未設定）".to_string(), false)
+            } else {
+                (model.to_string(), true)
+            }
+        }
+        "chatgpt" => {
+            if state.chatgpt_auth.signed_in {
+                let model = f.model.trim();
+                let suffix = if f.fast { " · Fast" } else { "" };
+                if model.is_empty() {
+                    (format!("ChatGPT{suffix}"), true)
+                } else {
+                    (format!("ChatGPT · {model}{suffix}"), true)
+                }
+            } else {
+                ("ChatGPT（未ログイン）".to_string(), false)
+            }
+        }
+        _ => ("ルール整形のみ".to_string(), false),
+    }
+}
+
+fn status_tile(
+    id: &'static str,
+    label: &'static str,
+    value: String,
+    active_accent: bool,
+    route: AppRoute,
+    theme: &M3ETheme,
+    cx: &mut Context<DesktopAppShell>,
+) -> impl IntoElement {
+    let c = theme.colors;
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .flex_1()
+        .gap(px(4.0))
+        .px(px(14.0))
+        .py(px(11.0))
+        .rounded(px(14.0))
+        .bg(c.surface_container_low)
+        .border_1()
+        .border_color(c.outline_variant.opacity(0.6))
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+            this.navigate_to(route, cx);
+        }))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .w(px(7.0))
+                        .h(px(7.0))
+                        .rounded(px(999.0))
+                        .bg(if active_accent {
+                            c.primary
+                        } else {
+                            c.outline
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(theme.typography.label_medium.font_size)
+                        .text_color(c.on_surface_variant)
+                        .child(label),
+                ),
+        )
+        .child(
+            div()
+                .text_size(theme.typography.body_medium.font_size)
+                .text_color(c.on_surface)
+                .child(value),
+        )
+}
 
 pub fn render_dashboard(
     state: &DesktopAppState,
@@ -12,6 +106,7 @@ pub fn render_dashboard(
     let theme = M3ETheme::current(cx);
     let c = theme.colors;
     let total = state.last_vad_ms + state.last_asr_ms + state.last_format_ms + state.last_paste_ms;
+
     let active_model_installed = state
         .models
         .iter()
@@ -23,8 +118,15 @@ pub fn render_dashboard(
         .models
         .iter()
         .find(|m| m.id == state.active_model_id)
-        .map(|m| m.name.as_str())
-        .unwrap_or(state.active_model_id.as_str());
+        .map(|m| m.name.clone())
+        .unwrap_or_else(|| state.active_model_id.clone());
+
+    let asr_tile_value = if active_model_installed {
+        active_model_name
+    } else {
+        format!("{active_model_name}（未取得）")
+    };
+    let (ai_tile_value, ai_active) = format_ai_summary(state);
 
     let rms_db = if state.live_rms > 1e-6 {
         20.0 * state.live_rms.log10()
@@ -36,21 +138,21 @@ pub fn render_dashboard(
         .flex()
         .items_end()
         .justify_between()
-        .h(px(52.0))
+        .h(px(56.0))
         .px(px(16.0))
-        .py(px(10.0))
+        .py(px(12.0))
         .rounded(px(18.0))
         .bg(c.surface_container_lowest)
         .border_1()
         .border_color(if state.is_listening {
-            c.primary.opacity(0.45)
+            c.primary.opacity(0.5)
         } else {
-            c.outline_variant.opacity(0.5)
+            c.outline_variant.opacity(0.45)
         })
         .gap(px(4.0))
         .children(state.waveform_bars.iter().map(|&level| {
             let clamped = level.clamp(0.08, 1.0);
-            let h = 4.0 + clamped * 30.0;
+            let h = 4.0 + clamped * 32.0;
             let bar_color = if state.is_listening && state.is_speech_detected {
                 c.primary
             } else if state.is_listening {
@@ -79,11 +181,11 @@ pub fn render_dashboard(
         M3Button::new(
             "hero-mic-fab",
             if state.is_recognizing {
-                "変換しています..."
+                "変換中..."
             } else if state.is_listening {
-                "話し終わり・確定"
+                "確定"
             } else {
-                "音声入力をはじめる"
+                "録音開始"
             },
         )
         .icon(IconKind::Mic)
@@ -94,6 +196,24 @@ pub fn render_dashboard(
             this.toggle_listening(cx);
         })),
     );
+
+    let hero_title = if state.is_recognizing {
+        "文字起こし・整形中..."
+    } else if state.is_listening {
+        if state.is_speech_detected {
+            "音声を検出中"
+        } else {
+            "発話を待機中"
+        }
+    } else {
+        "待機中"
+    };
+
+    let hero_sub = if state.is_listening {
+        format!("{rms_db:.0} dB")
+    } else {
+        format!("ショートカット: {}", state.input.hotkey)
+    };
 
     let hero_card = M3Card::new(M3CardVariant::Elevated)
         .child(
@@ -106,182 +226,150 @@ pub fn render_dashboard(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(6.0))
+                        .gap(px(4.0))
                         .child(
                             div()
-                                .text_size(theme.typography.title_large.font_size)
-                                .child(if state.is_recognizing {
-                                    "文字に変換しています..."
-                                } else if state.is_listening {
-                                    "聞いています — そのまま話しかけてください"
-                                } else {
-                                    "話しかけて入力できます"
-                                }),
+                                .text_size(theme.typography.headline_medium.font_size)
+                                .text_color(c.on_surface)
+                                .child(hero_title),
                         )
                         .child(
                             div()
-                                .text_size(theme.typography.body_medium.font_size)
+                                .text_size(theme.typography.label_large.font_size)
                                 .text_color(c.on_surface_variant)
-                                .child(if state.is_listening {
-                                    "話し終わると自動で確定します。ボタンまたはキーでも確定できます。".to_string()
-                                } else {
-                                    format!(
-                                        "{} キーを押すか、右のボタンでいつでも開始できます。",
-                                        state.input.hotkey
-                                    )
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap(px(8.0))
-                                .pt(px(4.0))
-                                .child(if active_model_installed {
-                                    M3Chip::new(format!("モデル: {active_model_name}"), true)
-                                } else {
-                                    M3Chip::new("モデル: 未取得", false)
-                                })
-                                .child(M3Chip::new(
-                                    format!("マイク: {}", state.selected_device),
-                                    state.is_listening,
-                                )),
+                                .child(hero_sub),
                         ),
                 )
                 .child(action_row),
         )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
+        .child(waveform);
+
+    let active_config_strip = div()
+        .flex()
+        .gap(px(10.0))
+        .child(status_tile(
+            "home-tile-asr",
+            "音声認識モデル",
+            asr_tile_value,
+            active_model_installed,
+            AppRoute::Models,
+            &theme,
+            cx,
+        ))
+        .child(status_tile(
+            "home-tile-ai",
+            "AI 整形",
+            ai_tile_value,
+            ai_active,
+            AppRoute::AiEdit,
+            &theme,
+            cx,
+        ))
+        .child(status_tile(
+            "home-tile-mic",
+            "マイク",
+            state.selected_device.clone(),
+            state.is_listening,
+            AppRoute::Input,
+            &theme,
+            cx,
+        ));
+
+    let mut root = div()
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .child(hero_card)
+        .child(active_config_strip);
+
+    if !state.partial_transcript.is_empty() {
+        root = root.child(
+            M3Card::new(M3CardVariant::Filled)
+                .child(
+                    div()
+                        .text_size(theme.typography.label_medium.font_size)
+                        .text_color(c.on_surface_variant)
+                        .child("認識中"),
+                )
+                .child(
+                    div()
+                        .text_size(theme.typography.body_large.font_size)
+                        .child(state.partial_transcript.clone()),
+                ),
+        );
+    } else if !state.last_transcript.is_empty() {
+        let copy_text = state.last_transcript.clone();
+        root = root.child(
+            M3Card::new(M3CardVariant::Filled)
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .text_size(theme.typography.label_medium.font_size)
-                        .text_color(c.on_surface_variant)
-                        .child(if state.is_listening {
-                            if state.is_speech_detected {
-                                "マイクの反応（声を検出中）"
-                            } else {
-                                "マイクの反応（話し始めを待機中）"
-                            }
-                        } else {
-                            "マイクの反応"
-                        })
-                        .child(if state.is_listening {
-                            format!("{rms_db:.0} dB")
-                        } else {
-                            "待機中".to_string()
-                        }),
+                        .child(
+                            div()
+                                .text_size(theme.typography.label_medium.font_size)
+                                .text_color(c.on_surface_variant)
+                                .child("直前の出力"),
+                        )
+                        .child(
+                            M3Button::new("dashboard-copy-last", "コピー")
+                                .variant(M3ButtonVariant::Tonal)
+                                .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_text.clone(),
+                                    ));
+                                    this.dispatch_desktop(DesktopCommand::CopyText(
+                                        copy_text.clone(),
+                                    ));
+                                })),
+                        ),
                 )
-                .child(waveform),
+                .child(
+                    div()
+                        .text_size(theme.typography.body_large.font_size)
+                        .child(state.last_transcript.clone()),
+                ),
         );
-
-    let transcript_card = if !state.partial_transcript.is_empty() {
-        M3Card::new(M3CardVariant::Filled)
-            .child(
-                div()
-                    .text_size(theme.typography.label_medium.font_size)
-                    .text_color(c.on_surface_variant)
-                    .child("聞き取り中"),
-            )
-            .child(
-                div()
-                    .text_size(theme.typography.body_large.font_size)
-                    .child(state.partial_transcript.clone()),
-            )
-    } else if !state.last_transcript.is_empty() {
-        let copy_text = state.last_transcript.clone();
-        M3Card::new(M3CardVariant::Filled)
-            .child(
+    } else if !active_model_installed {
+        root = root.child(
+            M3Card::new(M3CardVariant::Outlined).child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(12.0))
                     .child(
                         div()
-                            .text_size(theme.typography.label_medium.font_size)
                             .text_color(c.on_surface_variant)
-                            .child("直前の入力結果"),
+                            .child("選択中の音声認識モデルが未ダウンロードです"),
                     )
                     .child(
-                        M3Button::new("dashboard-copy-last", "コピー")
-                            .variant(M3ButtonVariant::Tonal)
-                            .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
-                                this.dispatch_desktop(DesktopCommand::CopyText(copy_text.clone()));
+                        M3Button::new("goto-models-btn", "モデルを取得")
+                            .variant(M3ButtonVariant::Filled)
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                                this.navigate_to(AppRoute::Models, cx);
                             })),
                     ),
-            )
-            .child(
-                div()
-                    .text_size(theme.typography.body_large.font_size)
-                    .child(state.last_transcript.clone()),
-            )
-    } else {
-        M3Card::new(M3CardVariant::Outlined).child(
+            ),
+        );
+    }
+
+    if state.has_latency_sample {
+        root = root.child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .text_color(c.on_surface_variant)
-                        .child(if active_model_installed {
-                            "準備できています。音声入力を実行すると、変換された文章がここに表示されます。"
-                        } else {
-                            "音声認識モデルがまだ入っていません。「音声認識」からダウンロードすると使えます。"
-                        }),
-                )
-                .child(
-                    M3Button::new("goto-models-btn", "モデルを選ぶ")
-                        .variant(M3ButtonVariant::Tonal)
-                        .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
-                            this.navigate_to(AppRoute::Models, cx);
-                        })),
-                ),
-        )
-    };
+                .gap(px(8.0))
+                .px(px(4.0))
+                .child(M3LatencyBadge::new("合計", total))
+                .child(M3LatencyBadge::new("VAD", state.last_vad_ms))
+                .child(M3LatencyBadge::new("ASR", state.last_asr_ms))
+                .child(M3LatencyBadge::new("整形", state.last_format_ms))
+                .child(M3LatencyBadge::new("貼付", state.last_paste_ms)),
+        );
+    }
 
-    let telemetry_card = M3Card::new(M3CardVariant::Outlined).child(
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .text_size(theme.typography.label_medium.font_size)
-                    .text_color(c.on_surface_variant)
-                    .child("変換スピード"),
-            )
-            .child(if state.has_latency_sample {
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(8.0))
-                    .child(M3LatencyBadge::new("合計", total))
-                    .child(M3LatencyBadge::new("検出", state.last_vad_ms))
-                    .child(M3LatencyBadge::new("認識", state.last_asr_ms))
-                    .child(M3LatencyBadge::new("整形", state.last_format_ms))
-                    .child(M3LatencyBadge::new("貼付", state.last_paste_ms))
-                    .into_any_element()
-            } else {
-                div()
-                    .text_color(c.on_surface_variant)
-                    .child("音声入力を実行すると、変換にかかった時間がここに表示されます。")
-                    .into_any_element()
-            }),
-    );
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(16.0))
-        .child(hero_card)
-        .child(transcript_card)
-        .child(telemetry_card)
+    root
 }

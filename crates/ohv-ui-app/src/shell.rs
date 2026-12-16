@@ -8,8 +8,8 @@ use gpui::{
 };
 use ohv_core::UiCommand;
 use ohv_m3e_theme::{
-    IconKind, M3Button, M3ButtonVariant, M3ETheme, M3IconButton, M3NavigationRail,
-    M3RailDestination, SpringPreset, SpringState, ThemeMode,
+    IconKind, M3ETheme, M3IconButton, M3NavigationRail, M3RailDestination, SpringPreset,
+    SpringState, ThemeMode,
 };
 
 use crate::views::{ai_edit, dashboard, display, history, models, settings};
@@ -292,7 +292,10 @@ pub struct DesktopAppShell {
     pub last_copied_index: Option<usize>,
     pub focus_handle: FocusHandle,
     pub active_format_field: Option<FormatTextField>,
+    pub recording_hotkey: bool,
     pub show_api_key: bool,
+    notice_seq: u64,
+    last_notice_seen: Option<String>,
     route_slide_spring: SpringState,
     route_alpha_spring: SpringState,
     route_animating: bool,
@@ -308,13 +311,38 @@ impl DesktopAppShell {
             last_copied_index: None,
             focus_handle: cx.focus_handle(),
             active_format_field: None,
+            recording_hotkey: false,
             show_api_key: false,
+            notice_seq: 0,
+            last_notice_seen: None,
             route_slide_spring: SpringState::new(0.0, SpringPreset::ExpressiveFastSpatial),
             route_alpha_spring: SpringState::new(1.0, SpringPreset::ExpressiveFastEffects),
             route_animating: false,
             on_command: None,
             on_desktop_command: None,
         }
+    }
+
+    fn schedule_notice_dismiss(&mut self, is_error: bool, cx: &mut Context<Self>) {
+        self.notice_seq = self.notice_seq.wrapping_add(1);
+        let seq = self.notice_seq;
+        let ttl = if is_error {
+            Duration::from_secs(7)
+        } else {
+            Duration::from_secs(4)
+        };
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(ttl).await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.notice_seq == seq && this.state.notice_message.is_some() {
+                    this.state.notice_message = None;
+                    this.state.notice_is_error = false;
+                    this.last_notice_seen = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn format_field_mut(&mut self, field: FormatTextField) -> &mut String {
@@ -378,15 +406,34 @@ impl DesktopAppShell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let key = event.keystroke.key.as_str();
+        let mods = &event.keystroke.modifiers;
+
+        if self.recording_hotkey {
+            if key == "escape" {
+                self.recording_hotkey = false;
+                cx.notify();
+                return;
+            }
+            if is_modifier_only_key(key) {
+                return;
+            }
+            let formatted = format_hotkey(key, mods);
+            if !formatted.is_empty() {
+                self.state.input.hotkey = formatted;
+                self.recording_hotkey = false;
+                self.dispatch_desktop(DesktopCommand::UpdateInput(self.state.input.clone()));
+                cx.notify();
+            }
+            return;
+        }
+
         if self.state.route != AppRoute::AiEdit {
             return;
         }
         let Some(field) = self.active_format_field else {
             return;
         };
-
-        let key = event.keystroke.key.as_str();
-        let mods = &event.keystroke.modifiers;
 
         if key == "escape" || key == "enter" {
             self.active_format_field = None;
@@ -435,6 +482,8 @@ impl DesktopAppShell {
         if self.state.route == next_route {
             return;
         }
+        self.recording_hotkey = false;
+        self.active_format_field = None;
         let cur_idx = route_index(self.state.route) as f32;
         let next_idx = route_index(next_route) as f32;
         let direction = if next_idx >= cur_idx { 1.0 } else { -1.0 };
@@ -516,6 +565,12 @@ impl DesktopAppShell {
         cx: &mut Context<Self>,
     ) {
         f(&mut self.state);
+        if self.state.notice_message != self.last_notice_seen {
+            self.last_notice_seen = self.state.notice_message.clone();
+            if self.state.notice_message.is_some() {
+                self.schedule_notice_dismiss(self.state.notice_is_error, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -582,7 +637,7 @@ impl Render for DesktopAppShell {
 
         let body = match self.state.route {
             AppRoute::Dashboard => dashboard::render_dashboard(&self.state, cx).into_any_element(),
-            AppRoute::Input => settings::render_settings(&self.state, cx).into_any_element(),
+            AppRoute::Input => settings::render_settings(self, cx).into_any_element(),
             AppRoute::Display => display::render_display(&self.state, cx).into_any_element(),
             AppRoute::Models => models::render_models(&self.state, cx).into_any_element(),
             AppRoute::AiEdit => ai_edit::render_ai_edit(self, cx).into_any_element(),
@@ -690,18 +745,19 @@ impl Render for DesktopAppShell {
             let banner_bg = if self.state.notice_is_error {
                 c.error_container
             } else {
-                c.secondary_container
+                c.inverse_surface
             };
             let banner_fg = if self.state.notice_is_error {
                 c.on_error_container
             } else {
-                c.on_secondary_container
+                c.inverse_on_surface
             };
             content_col = content_col.child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(12.0))
                     .px(px(16.0))
                     .py(px(10.0))
                     .rounded(px(14.0))
@@ -713,13 +769,21 @@ impl Render for DesktopAppShell {
                             .child(msg.clone()),
                     )
                     .child(
-                        M3Button::new("dismiss-notice", "閉じる")
-                            .variant(M3ButtonVariant::Text)
+                        div()
+                            .id("dismiss-notice")
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(8.0))
+                            .cursor_pointer()
+                            .text_size(theme.typography.label_medium.font_size)
+                            .text_color(banner_fg)
                             .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
                                 this.state.notice_message = None;
                                 this.state.notice_is_error = false;
+                                this.last_notice_seen = None;
                                 cx.notify();
-                            })),
+                            }))
+                            .child("×"),
                     ),
             );
         }
@@ -729,6 +793,8 @@ impl Render for DesktopAppShell {
         let animated_body = div()
             .flex()
             .flex_col()
+            .w_full()
+            .max_w(px(880.0))
             .opacity(alpha)
             .mt(px(slide_offset.max(0.0)))
             .mb(px((-slide_offset).max(0.0)))
@@ -763,6 +829,62 @@ impl Render for DesktopAppShell {
             )
             .child(content_col)
     }
+}
+
+fn is_modifier_only_key(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "control" | "ctrl" | "shift" | "alt" | "meta" | "super" | "platform" | "command" | "win"
+    )
+}
+
+fn format_hotkey(key: &str, mods: &gpui::Modifiers) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if mods.control {
+        parts.push("Ctrl".to_string());
+    }
+    if mods.alt {
+        parts.push("Alt".to_string());
+    }
+    if mods.shift {
+        parts.push("Shift".to_string());
+    }
+    if mods.platform {
+        parts.push("Super".to_string());
+    }
+    let key_label = match key.to_ascii_lowercase().as_str() {
+        "space" | " " => "Space".to_string(),
+        "enter" | "return" => "Enter".to_string(),
+        "tab" => "Tab".to_string(),
+        "backspace" => "Backspace".to_string(),
+        "delete" => "Delete".to_string(),
+        "insert" => "Insert".to_string(),
+        "home" => "Home".to_string(),
+        "end" => "End".to_string(),
+        "pageup" => "PageUp".to_string(),
+        "pagedown" => "PageDown".to_string(),
+        "up" => "Up".to_string(),
+        "down" => "Down".to_string(),
+        "left" => "Left".to_string(),
+        "right" => "Right".to_string(),
+        "pause" => "Pause".to_string(),
+        other if other.starts_with('f') && other[1..].chars().all(|c| c.is_ascii_digit()) => {
+            other.to_ascii_uppercase()
+        }
+        other if other.len() == 1 => other.to_ascii_uppercase(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().to_string() + chars.as_str(),
+                None => String::new(),
+            }
+        }
+    };
+    if key_label.is_empty() {
+        return String::new();
+    }
+    parts.push(key_label);
+    parts.join("+")
 }
 
 fn route_index(route: AppRoute) -> usize {
