@@ -4,6 +4,8 @@ import android.content.Intent
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardVoice
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Tune
@@ -24,8 +27,10 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -33,6 +38,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,14 +47,32 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.openhinovoice.data.OhvSettings
-import java.util.Locale
+import dev.openhinovoice.model.ModelState
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+private const val NOISE_GATE_MIN_RMS = 0.003f
+private const val NOISE_GATE_MAX_RMS = 0.050f
+
+private fun rmsToNoiseGatePct(rms: Float): Int {
+    val clamped = rms.coerceIn(NOISE_GATE_MIN_RMS, NOISE_GATE_MAX_RMS)
+    return (((clamped - NOISE_GATE_MIN_RMS) / (NOISE_GATE_MAX_RMS - NOISE_GATE_MIN_RMS)) * 100f)
+        .roundToInt()
+        .coerceIn(0, 100)
+}
+
+private fun noiseGatePctToRms(pct: Int): Float {
+    val p = pct.coerceIn(0, 100) / 100f
+    val raw = NOISE_GATE_MIN_RMS + p * (NOISE_GATE_MAX_RMS - NOISE_GATE_MIN_RMS)
+    return (raw * 1000f).roundToInt() / 1000f
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: OhvSettings,
+    modelState: ModelState,
     onUpdateSettings: (OhvSettings) -> Unit,
+    onOpenModelHub: () -> Unit,
 ) {
     val context = LocalContext.current
     val themeOptions = listOf(
@@ -56,23 +80,25 @@ fun SettingsScreen(
         "light" to "ライト",
         "dark" to "ダーク",
     )
+    val maxMinuteChoices = listOf(1, 3, 5, 10, 30)
+    val noiseGatePct = rmsToNoiseGatePct(settings.vadThreshold)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 20.dp),
+            .padding(horizontal = 20.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 text = "設定",
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "外観・音声入力・テキスト整形の動作を調整できます。",
-                style = MaterialTheme.typography.bodyMedium,
+                text = "外観・VAD 音声検出・外付け IME 連携・出力の自動化を調整できます。",
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -103,75 +129,27 @@ fun SettingsScreen(
             }
         }
 
-        // 音声入力
+        // モデル管理
         SettingsSectionCard(
-            title = "音声入力",
-            icon = Icons.Rounded.Mic,
+            title = "音声認識モデル",
+            icon = Icons.Rounded.Memory,
         ) {
-            SettingsToggleRow(
-                title = "VAD 自動確定",
-                subtitle = "話終わりに自動で確定",
-                checked = settings.vadAutoCommit,
-                onCheckedChange = { enabled ->
-                    onUpdateSettings(settings.copy(vadAutoCommit = enabled))
+            Text(
+                text = when (modelState) {
+                    is ModelState.Ready -> "Haas-ja-v1.0-Ternary インストール済み（${modelState.sizeBytes / (1024 * 1024)} MB）"
+                    is ModelState.Downloading -> "ダウンロード中… ${(modelState.progress * 100).roundToInt()}%"
+                    is ModelState.Verifying -> "整合性を検証中…"
+                    is ModelState.Error -> "エラー: ${modelState.message}"
+                    ModelState.NotDownloaded -> "未ダウンロード"
                 },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "無音待機時間",
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        text = "${settings.vadSilenceMs} ms",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Slider(
-                    value = settings.vadSilenceMs.toFloat().coerceIn(500f, 2000f),
-                    onValueChange = { raw ->
-                        val snapped = ((raw / 50f).roundToInt() * 50).coerceIn(500, 2000)
-                        onUpdateSettings(settings.copy(vadSilenceMs = snapped))
-                    },
-                    valueRange = 500f..2000f,
-                    enabled = settings.vadAutoCommit,
-                )
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "音声検知感度",
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        text = String.format(Locale.US, "%.3f", settings.vadThreshold),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Slider(
-                    value = settings.vadThreshold.coerceIn(0.005f, 0.060f),
-                    onValueChange = { raw ->
-                        val rounded = (raw * 1000f).roundToInt() / 1000f
-                        onUpdateSettings(settings.copy(vadThreshold = rounded))
-                    },
-                    valueRange = 0.005f..0.060f,
-                )
+            FilledTonalButton(
+                onClick = onOpenModelHub,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("モデル管理を開く")
             }
         }
 
@@ -198,16 +176,12 @@ fun SettingsScreen(
                 },
             )
 
-            FilledTonalButton(
-                onClick = {
-                    val launchedVoiceSettings = runCatching {
-                        context.startActivity(
-                            Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            },
-                        )
-                    }.isSuccess
-                    if (!launchedVoiceSettings) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
                         runCatching {
                             context.startActivity(
                                 Intent(Settings.ACTION_INPUT_METHOD_SETTINGS).apply {
@@ -215,36 +189,188 @@ fun SettingsScreen(
                                 },
                             )
                         }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("OS の音声入力プロバイダを設定")
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("キーボード設定")
+                }
+                FilledTonalButton(
+                    onClick = {
+                        val launched = runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                },
+                            )
+                        }.isSuccess
+                        if (!launched) {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_INPUT_METHOD_SETTINGS).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    },
+                                )
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("OS 音声認識設定")
+                }
             }
         }
 
-        // テキスト整形・操作感
+        // 出力の自動化（デスクトップ同等）
         SettingsSectionCard(
-            title = "テキスト整形・操作感",
+            title = "出力の自動化・操作感",
             icon = Icons.Rounded.Tune,
         ) {
             SettingsToggleRow(
-                title = "自動整形",
-                subtitle = "文字起こしデータに句読点・辞書置換を適用",
-                checked = settings.enableFormatter,
+                title = "自動コピー",
+                subtitle = "認識結果をクリップボードへ自動コピー",
+                checked = settings.autoCopy,
                 onCheckedChange = { enabled ->
-                    onUpdateSettings(settings.copy(enableFormatter = enabled))
+                    onUpdateSettings(settings.copy(autoCopy = enabled))
+                },
+            )
+
+            SettingsToggleRow(
+                title = "履歴に保存",
+                subtitle = "IME・OS 音声入力・アプリ内テストの結果を履歴タブへ保存",
+                checked = settings.saveHistory,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings(settings.copy(saveHistory = enabled))
                 },
             )
 
             SettingsToggleRow(
                 title = "触覚フィードバック",
-                subtitle = "タップ時のバイブレーション",
+                subtitle = "録音開始・確定・キー操作時のバイブレーション",
                 checked = settings.enableHaptics,
                 onCheckedChange = { enabled ->
                     onUpdateSettings(settings.copy(enableHaptics = enabled))
                 },
             )
+        }
+
+        // 音声検出（VAD）— デスクトップ settings.rs 同等
+        SettingsSectionCard(
+            title = "音声検出（VAD）",
+            icon = Icons.Rounded.Mic,
+            headerAction = {
+                TextButton(
+                    onClick = {
+                        val defaults = OhvSettings()
+                        onUpdateSettings(
+                            settings.copy(
+                                vadAutoCommit = defaults.vadAutoCommit,
+                                vadSilenceMs = defaults.vadSilenceMs,
+                                vadThreshold = defaults.vadThreshold,
+                                maxRecordingMinutes = defaults.maxRecordingMinutes,
+                            ),
+                        )
+                    },
+                ) {
+                    Text("リセット")
+                }
+            },
+        ) {
+            SettingsToggleRow(
+                title = "VAD 自動確定",
+                subtitle = "話終わりの無音を検知して自動で確定",
+                checked = settings.vadAutoCommit,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings(settings.copy(vadAutoCommit = enabled))
+                },
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text(
+                            text = "ノイズゲート",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "高いほど環境音を除外（低いほど小声に反応）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = "$noiseGatePct%",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Slider(
+                    value = noiseGatePct.toFloat(),
+                    onValueChange = { raw ->
+                        val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(0, 100)
+                        onUpdateSettings(settings.copy(vadThreshold = noiseGatePctToRms(snapped)))
+                    },
+                    valueRange = 0f..100f,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text(
+                            text = "無音確定までの待機",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "発話終了とみなす無音時間",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = "${settings.vadSilenceMs} ms",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Slider(
+                    value = settings.vadSilenceMs.toFloat().coerceIn(150f, 2000f),
+                    onValueChange = { raw ->
+                        val snapped = ((raw / 50f).roundToInt() * 50).coerceIn(150, 2000)
+                        onUpdateSettings(settings.copy(vadSilenceMs = snapped))
+                    },
+                    valueRange = 150f..2000f,
+                    enabled = settings.vadAutoCommit,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "最大録音時間",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    maxMinuteChoices.forEach { mins ->
+                        FilterChip(
+                            selected = settings.maxRecordingMinutes == mins,
+                            onClick = { onUpdateSettings(settings.copy(maxRecordingMinutes = mins)) },
+                            label = { Text("${mins}分") },
+                        )
+                    }
+                }
+            }
         }
 
         // アプリ情報
@@ -277,7 +403,7 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "Rust + Haas-ja-v1.0-Ternary",
+                        text = "Rust + Haas-ja-v1.0-Ternary Streaming",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -293,6 +419,7 @@ fun SettingsScreen(
 private fun SettingsSectionCard(
     title: String,
     icon: ImageVector,
+    headerAction: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     ElevatedCard(
@@ -307,20 +434,27 @@ private fun SettingsSectionCard(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp),
-                )
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                headerAction?.invoke()
             }
             content()
         }

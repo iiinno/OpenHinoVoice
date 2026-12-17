@@ -1,6 +1,8 @@
 package dev.openhinovoice.ime
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.inputmethodservice.InputMethodService
@@ -31,6 +33,9 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import dev.openhinovoice.MainActivity
 import dev.openhinovoice.audio.VoiceAudioRecorder
+import dev.openhinovoice.data.AiFormatterClient
+import dev.openhinovoice.data.HistoryEntry
+import dev.openhinovoice.data.OhvHistoryStore
 import dev.openhinovoice.data.OhvPreferences
 import dev.openhinovoice.ffi.OhvEngineClient
 import dev.openhinovoice.model.HaasModelManager
@@ -93,6 +98,7 @@ class OhvInputMethodService :
     private val engineDispatcher = Dispatchers.IO.limitedParallelism(1)
 
     private lateinit var preferences: OhvPreferences
+    private lateinit var historyStore: OhvHistoryStore
     private lateinit var modelManager: HaasModelManager
     private lateinit var audioRecorder: VoiceAudioRecorder
 
@@ -120,6 +126,7 @@ class OhvInputMethodService :
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
 
         preferences = OhvPreferences(applicationContext)
+        historyStore = OhvHistoryStore(applicationContext)
         modelManager = HaasModelManager(applicationContext)
         audioRecorder = VoiceAudioRecorder(applicationContext)
 
@@ -405,9 +412,29 @@ class OhvInputMethodService :
                         }
                         withContext(Dispatchers.Main.immediate) {
                             if (isSessionCancelled.get()) return@withContext
+                            val finalizeSettings = preferences.loadSettings()
+                            var finalCommitted = result.committedText
+                            var usedAi = false
+                            var totalElapsedMs = 0L
+                            if (finalCommitted.isNotBlank() && finalizeSettings.aiProvider != "local-tier0") {
+                                _uiState.update {
+                                    it.copy(
+                                        phase = VoiceImePhase.Finalizing,
+                                        statusMessage = "AI 整形中…",
+                                        rms = 0f,
+                                        speechActive = false,
+                                    )
+                                }
+                                val aiOutcome = AiFormatterClient.formatIfEnabled(finalizeSettings, finalCommitted)
+                                finalCommitted = aiOutcome.text
+                                usedAi = aiOutcome.usedAi
+                                totalElapsedMs += aiOutcome.elapsedMs
+                            }
                             commitRecognizedText(
-                                committedText = result.committedText,
+                                committedText = finalCommitted,
                                 rawText = result.rawText,
+                                elapsedMs = totalElapsedMs,
+                                usedAi = usedAi,
                             )
                             triggerHapticFeedback()
                             _uiState.update {
@@ -419,7 +446,7 @@ class OhvInputMethodService :
                                     statusMessage = null,
                                 )
                             }
-                            maybeAutoReturnToPreviousIme(result.committedText)
+                            maybeAutoReturnToPreviousIme(finalCommitted)
                         }
                         break
                     } else if (isListeningActive.get()) {
@@ -520,9 +547,23 @@ class OhvInputMethodService :
                 return@launch
             }
 
+            val finalizeSettings = preferences.loadSettings()
+            var finalCommitted = finish.committedText
+            var usedAi = false
+            var totalElapsedMs = finish.elapsedMs
+            if (finalCommitted.isNotBlank() && finalizeSettings.aiProvider != "local-tier0") {
+                _uiState.update { it.copy(statusMessage = "AI 整形中…") }
+                val aiOutcome = AiFormatterClient.formatIfEnabled(finalizeSettings, finalCommitted)
+                finalCommitted = aiOutcome.text
+                usedAi = aiOutcome.usedAi
+                totalElapsedMs += aiOutcome.elapsedMs
+            }
+
             commitRecognizedText(
-                committedText = finish.committedText,
+                committedText = finalCommitted,
                 rawText = finish.rawText,
+                elapsedMs = totalElapsedMs,
+                usedAi = usedAi,
             )
             _uiState.update {
                 it.copy(
@@ -531,11 +572,16 @@ class OhvInputMethodService :
                     statusMessage = null,
                 )
             }
-            maybeAutoReturnToPreviousIme(finish.committedText)
+            maybeAutoReturnToPreviousIme(finalCommitted)
         }
     }
 
-    private fun commitRecognizedText(committedText: String, rawText: String) {
+    private fun commitRecognizedText(
+        committedText: String,
+        rawText: String,
+        elapsedMs: Long = 0L,
+        usedAi: Boolean = false,
+    ) {
         lastDisplayedPartial = ""
         val ic = currentInputConnection
         if (committedText.isEmpty()) {
@@ -547,6 +593,27 @@ class OhvInputMethodService :
         ic?.commitText(committedText, 1)
         lastCommittedText = committedText
         lastRawText = rawText.ifBlank { committedText }
+
+        val currentSettings = preferences.loadSettings()
+        if (currentSettings.autoCopy) {
+            runCatching {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("OpenHinoVoice", committedText))
+            }
+        }
+        if (currentSettings.saveHistory) {
+            runCatching {
+                historyStore.append(
+                    HistoryEntry(
+                        text = committedText,
+                        rawText = lastRawText,
+                        elapsedMs = elapsedMs,
+                        source = "IME",
+                        usedAi = usedAi,
+                    ),
+                )
+            }
+        }
 
         _uiState.update {
             it.copy(

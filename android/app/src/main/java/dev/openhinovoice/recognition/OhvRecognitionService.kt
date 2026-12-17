@@ -1,6 +1,8 @@
 package dev.openhinovoice.recognition
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -9,6 +11,9 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
 import dev.openhinovoice.audio.VoiceAudioRecorder
+import dev.openhinovoice.data.AiFormatterClient
+import dev.openhinovoice.data.HistoryEntry
+import dev.openhinovoice.data.OhvHistoryStore
 import dev.openhinovoice.data.OhvPreferences
 import dev.openhinovoice.ffi.OhvEngineClient
 import dev.openhinovoice.model.HaasModelManager
@@ -40,6 +45,7 @@ class OhvRecognitionService : RecognitionService() {
     private val engineDispatcher = Dispatchers.IO.limitedParallelism(1)
 
     private lateinit var preferences: OhvPreferences
+    private lateinit var historyStore: OhvHistoryStore
     private lateinit var modelManager: HaasModelManager
     private lateinit var audioRecorder: VoiceAudioRecorder
 
@@ -55,6 +61,7 @@ class OhvRecognitionService : RecognitionService() {
     override fun onCreate() {
         super.onCreate()
         preferences = OhvPreferences(applicationContext)
+        historyStore = OhvHistoryStore(applicationContext)
         modelManager = HaasModelManager(applicationContext)
         audioRecorder = VoiceAudioRecorder(applicationContext)
     }
@@ -170,7 +177,7 @@ class OhvRecognitionService : RecognitionService() {
                         channel.close()
                         withContext(Dispatchers.Main.immediate) {
                             runCatching { listener.endOfSpeech() }
-                            deliverFinalResults(listener, result.committedText)
+                            finalizeAndDeliver(listener, result.committedText, result.rawText, 0L)
                         }
                         break
                     } else if (wantPartialResults &&
@@ -234,7 +241,7 @@ class OhvRecognitionService : RecognitionService() {
                 runCatching { listener.error(SpeechRecognizer.ERROR_CLIENT) }
                 return@launch
             }
-            deliverFinalResults(listener, finish.committedText)
+            finalizeAndDeliver(listener, finish.committedText, finish.rawText, finish.elapsedMs)
         }
     }
 
@@ -280,13 +287,47 @@ class OhvRecognitionService : RecognitionService() {
         super.onDestroy()
     }
 
-    private fun deliverFinalResults(listener: Callback, text: String) {
-        val trimmed = text.trim()
+    private suspend fun finalizeAndDeliver(
+        listener: Callback,
+        committedText: String,
+        rawText: String,
+        asrMs: Long,
+    ) {
+        val trimmed = committedText.trim()
         if (trimmed.isEmpty()) {
             runCatching { listener.error(SpeechRecognizer.ERROR_NO_MATCH) }
             return
         }
-        runCatching { listener.results(buildRecognitionBundle(trimmed)) }
+        val settings = preferences.loadSettings()
+        var finalText = trimmed
+        var usedAi = false
+        var totalMs = asrMs
+        if (settings.aiProvider != "local-tier0") {
+            val ai = AiFormatterClient.formatIfEnabled(settings, trimmed)
+            finalText = ai.text
+            usedAi = ai.usedAi
+            totalMs += ai.elapsedMs
+        }
+        if (settings.autoCopy) {
+            runCatching {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("OpenHinoVoice", finalText))
+            }
+        }
+        if (settings.saveHistory) {
+            runCatching {
+                historyStore.append(
+                    HistoryEntry(
+                        text = finalText,
+                        rawText = rawText.ifBlank { trimmed },
+                        elapsedMs = totalMs,
+                        source = "OS音声",
+                        usedAi = usedAi,
+                    ),
+                )
+            }
+        }
+        runCatching { listener.results(buildRecognitionBundle(finalText)) }
     }
 
     private fun buildRecognitionBundle(text: String): Bundle {
