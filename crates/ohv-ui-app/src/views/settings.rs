@@ -491,16 +491,16 @@ pub fn render_settings(
                 .child(vad_slider_row(
                     "vad-silence-close",
                     "無音確定までの待機",
-                    "発話終了とみなす無音時間",
+                    "発話終了とみなす無音時間（最大 10 秒）",
                     state.vad.silence_close_ms,
                     150.0,
-                    1200.0,
-                    50.0,
+                    10_000.0,
+                    100.0,
                     "ms",
                     &theme,
                     move |val, _window, cx| {
                         silence_view.update(cx, |this, cx| {
-                            this.state.vad.silence_close_ms = val.clamp(150.0, 1200.0);
+                            this.state.vad.silence_close_ms = val.clamp(150.0, 10_000.0);
                             this.dispatch_desktop(DesktopCommand::UpdateVad(
                                 this.state.vad.clone(),
                             ));
@@ -509,13 +509,13 @@ pub fn render_settings(
                     },
                     cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                         this.state.vad.silence_close_ms =
-                            (this.state.vad.silence_close_ms - 50.0).clamp(150.0, 1200.0);
+                            (this.state.vad.silence_close_ms - 100.0).clamp(150.0, 10_000.0);
                         this.dispatch_desktop(DesktopCommand::UpdateVad(this.state.vad.clone()));
                         cx.notify();
                     }),
                     cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                         this.state.vad.silence_close_ms =
-                            (this.state.vad.silence_close_ms + 50.0).clamp(150.0, 1200.0);
+                            (this.state.vad.silence_close_ms + 100.0).clamp(150.0, 10_000.0);
                         this.dispatch_desktop(DesktopCommand::UpdateVad(this.state.vad.clone()));
                         cx.notify();
                     }),

@@ -59,7 +59,7 @@ pub fn build_vad_config(vad: &VadSettingsState) -> HybridVadConfig {
         250
     };
     cfg.silence_close_ms = if vad.silence_close_ms.is_finite() {
-        vad.silence_close_ms.clamp(50.0, 5_000.0) as u32
+        vad.silence_close_ms.clamp(50.0, 15_000.0) as u32
     } else {
         420
     };

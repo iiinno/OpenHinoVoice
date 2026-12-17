@@ -374,8 +374,13 @@ fun SettingsScreen(
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     ) {
+                        val silenceLabel = if (settings.vadSilenceMs >= 1000) {
+                            String.format(java.util.Locale.US, "%.1f 秒", settings.vadSilenceMs / 1000f)
+                        } else {
+                            "${settings.vadSilenceMs} ms"
+                        }
                         Text(
-                            text = "${settings.vadSilenceMs} ms",
+                            text = silenceLabel,
                             style = OhvMonoTelemetryStyle,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -383,14 +388,25 @@ fun SettingsScreen(
                     }
                 }
                 Slider(
-                    value = settings.vadSilenceMs.toFloat().coerceIn(150f, 2000f),
+                    value = settings.vadSilenceMs.toFloat().coerceIn(150f, 10_000f),
                     onValueChange = { raw ->
-                        val snapped = ((raw / 50f).roundToInt() * 50).coerceIn(150, 2000)
+                        val snapped = ((raw / 100f).roundToInt() * 100).coerceIn(150, 10_000)
                         onUpdateSettings(settings.copy(vadSilenceMs = snapped))
                     },
-                    valueRange = 150f..2000f,
+                    valueRange = 150f..10_000f,
                     enabled = settings.vadAutoCommit,
                 )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(900 to "0.9秒", 2000 to "2秒", 5000 to "5秒", 10_000 to "10秒").forEach { (ms, label) ->
+                        FilterChip(
+                            selected = settings.vadSilenceMs == ms,
+                            onClick = { onUpdateSettings(settings.copy(vadSilenceMs = ms)) },
+                            enabled = settings.vadAutoCommit,
+                            shape = CircleShape,
+                            label = { Text(label) },
+                        )
+                    }
+                }
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

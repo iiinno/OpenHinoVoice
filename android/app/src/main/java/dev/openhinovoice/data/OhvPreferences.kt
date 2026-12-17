@@ -162,7 +162,7 @@ class OhvPreferences(context: Context) {
             // When VAD auto-commit is disabled, set a very large silence timeout so the user
             // finishes utterances manually instead of auto-committing mid-thought.
             val effectiveSilenceMs = if (settings.vadAutoCommit) {
-                settings.vadSilenceMs.coerceIn(150, 3000)
+                settings.vadSilenceMs.coerceIn(150, 15_000)
             } else {
                 600_000
             }

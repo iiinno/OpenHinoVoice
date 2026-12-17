@@ -154,7 +154,7 @@ impl AppConfig {
             def_seg.preroll_ms
         };
         self.segment.silence_close_ms = if self.segment.silence_close_ms.is_finite() {
-            self.segment.silence_close_ms.clamp(50.0, 5_000.0)
+            self.segment.silence_close_ms.clamp(50.0, 15_000.0)
         } else {
             def_seg.silence_close_ms
         };
