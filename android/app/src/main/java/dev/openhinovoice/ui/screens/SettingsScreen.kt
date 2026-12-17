@@ -2,7 +2,9 @@ package dev.openhinovoice.ui.screens
 
 import android.content.Intent
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -23,8 +26,6 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.openhinovoice.data.OhvSettings
 import dev.openhinovoice.model.ModelState
+import dev.openhinovoice.ui.theme.OhvMonoTelemetryStyle
 import kotlin.math.roundToInt
 
 private const val NOISE_GATE_MIN_RMS = 0.003f
@@ -87,17 +89,17 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = "設定",
                 style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-                text = "外観・VAD 音声検出・外付け IME 連携・出力の自動化を調整できます。",
+                text = "外観・VAD 音声検出・外付け IME 連携・出力の自動化を調整",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -109,7 +111,7 @@ fun SettingsScreen(
             icon = Icons.Rounded.Palette,
         ) {
             Text(
-                text = "テーマ",
+                text = "テーマ（デスクトップ版と同一パレット）",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -133,6 +135,23 @@ fun SettingsScreen(
         SettingsSectionCard(
             title = "音声認識モデル",
             icon = Icons.Rounded.Memory,
+            headerAction = if (modelState is ModelState.Ready) {
+                {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                    ) {
+                        Text(
+                            text = "準備完了",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+            } else {
+                null
+            },
         ) {
             Text(
                 text = when (modelState) {
@@ -147,7 +166,10 @@ fun SettingsScreen(
             )
             FilledTonalButton(
                 onClick = onOpenModelHub,
-                modifier = Modifier.fillMaxWidth(),
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp),
             ) {
                 Text("モデル管理を開く")
             }
@@ -190,7 +212,10 @@ fun SettingsScreen(
                             )
                         }
                     },
-                    modifier = Modifier.weight(1f),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp),
                 ) {
                     Text("キーボード設定")
                 }
@@ -213,14 +238,17 @@ fun SettingsScreen(
                             }
                         }
                     },
-                    modifier = Modifier.weight(1f),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp),
                 ) {
                     Text("OS 音声認識設定")
                 }
             }
         }
 
-        // 出力の自動化（デスクトップ同等）
+        // 出力の自動化
         SettingsSectionCard(
             title = "出力の自動化・操作感",
             icon = Icons.Rounded.Tune,
@@ -253,7 +281,7 @@ fun SettingsScreen(
             )
         }
 
-        // 音声検出（VAD）— デスクトップ settings.rs 同等
+        // 音声検出（VAD）
         SettingsSectionCard(
             title = "音声検出（VAD）",
             icon = Icons.Rounded.Mic,
@@ -290,7 +318,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "ノイズゲート",
                             style = MaterialTheme.typography.bodyLarge,
@@ -302,12 +330,17 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Text(
-                        text = "$noiseGatePct%",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Text(
+                            text = "$noiseGatePct%",
+                            style = OhvMonoTelemetryStyle,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
                 }
                 Slider(
                     value = noiseGatePct.toFloat(),
@@ -325,7 +358,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "無音確定までの待機",
                             style = MaterialTheme.typography.bodyLarge,
@@ -337,12 +370,17 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Text(
-                        text = "${settings.vadSilenceMs} ms",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Text(
+                            text = "${settings.vadSilenceMs} ms",
+                            style = OhvMonoTelemetryStyle,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
                 }
                 Slider(
                     value = settings.vadSilenceMs.toFloat().coerceIn(150f, 2000f),
@@ -366,6 +404,7 @@ fun SettingsScreen(
                         FilterChip(
                             selected = settings.maxRecordingMinutes == mins,
                             onClick = { onUpdateSettings(settings.copy(maxRecordingMinutes = mins)) },
+                            shape = CircleShape,
                             label = { Text("${mins}分") },
                         )
                     }
@@ -378,6 +417,7 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         ) {
             Row(
                 modifier = Modifier.padding(18.dp),
@@ -385,25 +425,27 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    modifier = Modifier.size(46.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.size(44.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Info,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(10.dp),
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = "OpenHinoVoice Android Beta 1.0.0-beta.1",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "Rust + Haas-ja-v1.0-Ternary Streaming",
+                        text = "Rust + Haas-ja-v1.0-Ternary Streaming · M3E",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -411,7 +453,7 @@ fun SettingsScreen(
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
     }
 }
 
@@ -422,12 +464,11 @@ private fun SettingsSectionCard(
     headerAction: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    ElevatedCard(
+    Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
     ) {
         Column(
             modifier = Modifier.padding(18.dp),
@@ -442,16 +483,24 @@ private fun SettingsSectionCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp),
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
                 headerAction?.invoke()

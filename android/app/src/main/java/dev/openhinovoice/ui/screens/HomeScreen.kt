@@ -6,10 +6,22 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,6 +33,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -31,6 +44,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Book
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.History
@@ -41,18 +55,17 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -78,6 +91,8 @@ import dev.openhinovoice.data.OhvSettings
 import dev.openhinovoice.ffi.OhvEngineClient
 import dev.openhinovoice.model.HaasModelManager
 import dev.openhinovoice.model.ModelState
+import dev.openhinovoice.ui.theme.OhvM3eMotion
+import dev.openhinovoice.ui.theme.OhvMonoTelemetryStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -125,6 +140,7 @@ fun HomeScreen(
         }.getOrDefault(false)
     }
     val isModelReady = modelState is ModelState.Ready
+    val isAllReady = hasMicPermission && isModelReady && isImeEnabled
 
     var engineClient by remember { mutableStateOf<OhvEngineClient?>(null) }
     var phase by remember { mutableStateOf(HomeVoicePhase.Idle) }
@@ -195,6 +211,7 @@ fun HomeScreen(
         var usedAi = false
         if (settings.aiProvider != "local-tier0") {
             phase = HomeVoicePhase.AiFormatting
+            partialText = committed
             val aiOutcome = AiFormatterClient.formatIfEnabled(settings, committed)
             finalText = aiOutcome.text
             totalMs += aiOutcome.elapsedMs
@@ -421,27 +438,65 @@ fun HomeScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = "OpenHinoVoice",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                text = "完全オフライン音声入力 · デスクトップ同等エンジン搭載",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        // Brand Header (Desktop Hinomaru Parity, Mobile-First)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(12.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = "OpenHinoVoice",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "オフライン音声入力 · Haas-ja-v1.0",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Surface(
+                shape = CircleShape,
+                color = if (isAllReady) {
+                    MaterialTheme.colorScheme.tertiaryContainer
+                } else {
+                    MaterialTheme.colorScheme.secondaryContainer
+                },
+            ) {
+                Text(
+                    text = if (isAllReady) "準備完了" else "要設定",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isAllReady) {
+                        MaterialTheme.colorScheme.onTertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    },
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
         }
 
         // Compact Setup Banner (only shown when something is missing)
-        if (!hasMicPermission || !isModelReady || !isImeEnabled) {
+        if (!isAllReady) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer,
             ) {
                 Column(
@@ -456,11 +511,11 @@ fun HomeScreen(
                             imageVector = Icons.Rounded.WarningAmber,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(20.dp),
                         )
                         Text(
                             text = "初期セットアップを完了してください",
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
                     }
@@ -471,12 +526,14 @@ fun HomeScreen(
                         if (!hasMicPermission) {
                             FilledTonalButton(
                                 onClick = onRequestMicPermission,
+                                shape = CircleShape,
                                 modifier = Modifier.weight(1f),
                             ) { Text("マイク許可") }
                         }
                         if (!isModelReady) {
                             FilledTonalButton(
                                 onClick = onOpenModelHub,
+                                shape = CircleShape,
                                 modifier = Modifier.weight(1f),
                             ) { Text("モデル取得") }
                         }
@@ -491,6 +548,7 @@ fun HomeScreen(
                                         )
                                     }
                                 },
+                                shape = CircleShape,
                                 modifier = Modifier.weight(1f),
                             ) { Text("IME 有効化") }
                         }
@@ -499,54 +557,83 @@ fun HomeScreen(
             }
         }
 
-        // Desktop-Parity Expressive Hero Voice Card
-        ElevatedCard(
-            modifier = Modifier.fillMaxWidth(),
+        // Expressive M3E Hero Voice Card
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(animationSpec = OhvM3eMotion.expressiveSpatial()),
             shape = RoundedCornerShape(28.dp),
-            colors = CardDefaults.elevatedCardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (phase == HomeVoicePhase.Listening) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                },
             ),
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
                         Text(
                             text = heroTitle,
                             style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
                             text = if (phase == HomeVoicePhase.Listening) {
-                                "$rmsDb dB · ストリーミング中"
+                                "$rmsDb dB · リアルタイム認識中"
                             } else {
-                                "ここで音声入力をすぐテストできます"
+                                "マイクを押して動作テスト"
                             },
-                            style = MaterialTheme.typography.labelMedium,
+                            style = if (phase == HomeVoicePhase.Listening) {
+                                OhvMonoTelemetryStyle
+                            } else {
+                                MaterialTheme.typography.bodySmall
+                            },
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         if (phase == HomeVoicePhase.Listening) {
-                            OutlinedButton(
+                            FilledTonalIconButton(
                                 onClick = ::cancelListening,
-                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.size(48.dp),
+                                shape = CircleShape,
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
                             ) {
-                                Icon(Icons.Rounded.Close, contentDescription = "キャンセル", modifier = Modifier.size(18.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "キャンセル",
+                                    modifier = Modifier.size(20.dp),
+                                )
                             }
                         }
+
                         val isListening = phase == HomeVoicePhase.Listening
                         val isBusy = phase == HomeVoicePhase.LoadingModel ||
                             phase == HomeVoicePhase.Finalizing ||
                             phase == HomeVoicePhase.AiFormatting
                         val pillRadius by animateDpAsState(
-                            targetValue = if (isListening) 16.dp else 999.dp,
+                            targetValue = if (isListening) 18.dp else 999.dp,
                             animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                             label = "hero_fab_morph",
                         )
@@ -555,13 +642,11 @@ fun HomeScreen(
                                 if (isListening) finishListeningManually() else startListening()
                             },
                             enabled = !isBusy,
+                            modifier = Modifier.height(48.dp),
                             shape = RoundedCornerShape(pillRadius),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isListening) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
                             ),
                         ) {
                             Icon(
@@ -586,15 +671,15 @@ fun HomeScreen(
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(62.dp),
+                        .height(58.dp),
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLowest,
                     border = BorderStroke(
                         width = 1.dp,
                         color = if (phase == HomeVoicePhase.Listening) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
                         } else {
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                         },
                     ),
                 ) {
@@ -617,53 +702,62 @@ fun HomeScreen(
                                 },
                                 label = "wave_color",
                             )
-                            val h = (4f + level.coerceIn(0.08f, 1f) * 36f).dp
+                            val h = (4f + level.coerceIn(0.08f, 1f) * 34f).dp
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(h)
-                                    .clip(RoundedCornerShape(999.dp))
+                                    .clip(CircleShape)
                                     .background(barColor),
                             )
                         }
                     }
                 }
 
-                // Live Streaming Partial Text
-                if (partialText.isNotEmpty()) {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                    ) {
-                        Text(
-                            text = partialText,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        )
-                    }
+                // Dedicated Live Preview Panel inside Hero Card
+                AnimatedVisibility(
+                    visible = phase == HomeVoicePhase.Listening ||
+                        phase == HomeVoicePhase.Finalizing ||
+                        phase == HomeVoicePhase.AiFormatting ||
+                        partialText.isNotEmpty(),
+                    enter = fadeIn(tween(150)) + expandVertically(OhvM3eMotion.expressiveSpatial()),
+                    exit = fadeOut(tween(120)) + shrinkVertically(OhvM3eMotion.expressiveSpatial()),
+                ) {
+                    HomeLivePreviewBox(
+                        phase = phase,
+                        partialText = partialText,
+                        speechDetected = speechDetected,
+                    )
                 }
 
                 statusBanner?.let { msg ->
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                    ) {
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
                 }
             }
         }
 
-        // Latest Result Card (Desktop Parity)
+        // Latest Result Card
         if (lastText.isNotEmpty()) {
-            OutlinedCard(
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
             ) {
                 Column(
                     modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -671,7 +765,7 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -681,20 +775,20 @@ fun HomeScreen(
                             )
                             if (lastElapsedMs > 0L) {
                                 Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 ) {
                                     Text(
-                                        text = "${lastElapsedMs} ms",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        text = "${lastElapsedMs}ms",
+                                        style = OhvMonoTelemetryStyle,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                     )
                                 }
                             }
                             if (lastUsedAi) {
                                 Surface(
-                                    shape = RoundedCornerShape(999.dp),
+                                    shape = CircleShape,
                                     color = MaterialTheme.colorScheme.tertiaryContainer,
                                 ) {
                                     Text(
@@ -706,7 +800,11 @@ fun HomeScreen(
                                 }
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             if (lastRawText.isNotBlank() && lastRawText != lastText) {
                                 TextButton(onClick = { showRawText = !showRawText }) {
                                     Text(if (showRawText) "整形後" else "原文")
@@ -714,6 +812,7 @@ fun HomeScreen(
                             }
                             FilledTonalButton(
                                 onClick = { copyToClipboard(if (showRawText) lastRawText else lastText) },
+                                shape = CircleShape,
                             ) {
                                 Icon(
                                     imageVector = if (copiedFeedback) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
@@ -729,12 +828,13 @@ fun HomeScreen(
                     Text(
                         text = if (showRawText) lastRawText else lastText,
                         style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
             }
         }
 
-        // Desktop-Parity 2x2 Quick Status Tiles
+        // 2x2 Quick Status Tiles
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -780,15 +880,18 @@ fun HomeScreen(
             }
         }
 
-        // Quick Keyboard Picker Action
-        OutlinedCard(
+        // Quick External Keyboard Picker Action
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
                 .clickable {
                     val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
                     imm?.showInputMethodPicker()
                 },
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         ) {
             Row(
                 modifier = Modifier
@@ -797,20 +900,29 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Keyboard,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(42.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Keyboard,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "外付け音声キーボード切替",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
                         text = if (isImeEnabled) {
-                            "有効化済み · Gboard 等から地球儀ボタンで切替可能"
+                            "有効化済み · 地球儀ボタンからすぐ切替可能"
                         } else {
                             "タップしてキーボード切替ピッカーを開く"
                         },
@@ -818,10 +930,109 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
+    }
+}
+
+@Composable
+private fun HomeLivePreviewBox(
+    phase: HomeVoicePhase,
+    partialText: String,
+    speechDetected: Boolean,
+) {
+    val isListening = phase == HomeVoicePhase.Listening
+    val isAi = phase == HomeVoicePhase.AiFormatting
+    val scrollState = rememberScrollState()
+
+    LaunchedEffect(partialText) {
+        if (partialText.isNotEmpty()) {
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
+
+    val pulse = rememberInfiniteTransition(label = "homeLivePulse")
+    val dotAlpha by pulse.animateFloat(
+        initialValue = 0.3f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "homeDotAlpha",
+    )
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(
+            width = 1.dp,
+            color = when {
+                isAi -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f)
+                isListening && speechDetected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+            },
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(
+                            (if (isAi) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)
+                                .copy(alpha = dotAlpha),
+                        ),
+                )
+                Text(
+                    text = when {
+                        isAi -> "AI 整形中…"
+                        phase == HomeVoicePhase.Finalizing -> "確定中…"
+                        else -> "リアルタイムプレビュー"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isAi) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 36.dp, max = 110.dp)
+                    .verticalScroll(scrollState),
+            ) {
+                Text(
+                    text = if (partialText.isNotBlank()) {
+                        if (isListening) "$partialText▍" else partialText
+                    } else {
+                        "話しかけるとここにリアルタイム表示されます…"
+                    },
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (partialText.isNotBlank()) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -836,38 +1047,49 @@ private fun StatusTile(
 ) {
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(22.dp))
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(
             width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
         ),
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .size(8.dp)
                         .clip(CircleShape)
                         .background(
-                            if (active) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.outline,
+                            if (active) MaterialTheme.colorScheme.tertiary
+                            else MaterialTheme.colorScheme.outlineVariant,
                         ),
                 )
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
-                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelMedium,
@@ -875,14 +1097,15 @@ private fun StatusTile(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Text(
-                text = value,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }

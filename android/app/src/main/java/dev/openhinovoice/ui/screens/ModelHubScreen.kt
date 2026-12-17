@@ -2,7 +2,9 @@ package dev.openhinovoice.ui.screens
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,20 +15,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -45,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import dev.openhinovoice.model.HaasModelManager
 import dev.openhinovoice.model.ModelState
 import dev.openhinovoice.ui.theme.OhvM3eMotion
+import dev.openhinovoice.ui.theme.OhvMonoTelemetryStyle
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -59,30 +61,29 @@ fun ModelHubScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = "音声認識モデル",
                 style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
                 text = "端末内で動作する日本語音声認識モデルを管理します。",
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
 
-        ElevatedCard(
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .animateContentSize(animationSpec = OhvM3eMotion.expressiveSpatial()),
             shape = RoundedCornerShape(28.dp),
-            colors = CardDefaults.elevatedCardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            ),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         ) {
             Column(
                 modifier = Modifier.padding(20.dp),
@@ -93,27 +94,29 @@ fun ModelHubScreen(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(54.dp),
+                        modifier = Modifier.size(50.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Memory,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(12.dp),
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Memory,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
                     }
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Haas-ja-v1.0 Ternary",
                             style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "StudioYebisu ・ 日本語特化・3値量子化",
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "StudioYebisu · 日本語特化 · 3値量子化",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -137,8 +140,10 @@ fun ModelHubScreen(
                         )
                         Button(
                             onClick = { scope.launch { modelManager.downloadModel() } },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                            shape = CircleShape,
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Download,
@@ -146,7 +151,7 @@ fun ModelHubScreen(
                                 modifier = Modifier.size(20.dp),
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("モデルをダウンロード（166.5 MB）")
+                            Text("モデルをダウンロード（166.5 MB）", fontWeight = FontWeight.SemiBold)
                         }
                     }
 
@@ -171,12 +176,11 @@ fun ModelHubScreen(
                                 Text(
                                     text = "ダウンロード中 $percent%",
                                     style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                                 Text(
                                     text = "${formatMegabytes(modelState.bytesRead)} / ${formatMegabytes(total)}",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = OhvMonoTelemetryStyle,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
@@ -185,14 +189,16 @@ fun ModelHubScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(10.dp)
-                                    .clip(RoundedCornerShape(999.dp)),
+                                    .clip(CircleShape),
                             )
                         }
 
                         OutlinedButton(
                             onClick = { modelManager.cancelDownload() },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp),
+                            shape = CircleShape,
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
@@ -213,20 +219,19 @@ fun ModelHubScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.Verified,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = MaterialTheme.colorScheme.tertiary,
                                     modifier = Modifier.size(20.dp),
                                 )
                                 Text(
                                     text = "SHA-256 検証中…",
                                     style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
                                 )
                             }
                             LinearProgressIndicator(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(10.dp)
-                                    .clip(RoundedCornerShape(999.dp)),
+                                    .clip(CircleShape),
                             )
                         }
                     }
@@ -239,7 +244,7 @@ fun ModelHubScreen(
                             Icon(
                                 imageVector = Icons.Rounded.CheckCircle,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = MaterialTheme.colorScheme.tertiary,
                                 modifier = Modifier.size(20.dp),
                             )
                             Text(
@@ -250,11 +255,13 @@ fun ModelHubScreen(
                         }
                         FilledTonalButton(
                             onClick = { modelManager.deleteModel() },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp),
+                            shape = CircleShape,
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Delete,
+                                imageVector = Icons.Rounded.DeleteOutline,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -289,8 +296,10 @@ fun ModelHubScreen(
 
                         Button(
                             onClick = { scope.launch { modelManager.downloadModel() } },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                            shape = CircleShape,
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Download,
@@ -298,7 +307,7 @@ fun ModelHubScreen(
                                 modifier = Modifier.size(20.dp),
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("再ダウンロード")
+                            Text("再ダウンロード", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -308,7 +317,8 @@ fun ModelHubScreen(
         // On-device Rust SIMD note
         Surface(
             shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
@@ -316,23 +326,30 @@ fun ModelHubScreen(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Security,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(24.dp),
-                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Security,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = "100% オンデバイス推論（Rust SIMD / NEON）",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "モデルのダウンロード完了後、音声認識と文字起こしデータの処理はすべて端末内の Rust SIMD（NEON）エンジンで完結します。音声が外部サーバーへ送信されることはありません。",
+                        text = "音声認識はすべて端末内の Rust SIMD（NEON）エンジンで完結します。音声が外部サーバーへ送信されることはありません。",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -343,12 +360,12 @@ fun ModelHubScreen(
 @Composable
 private fun ModelMetaChip(text: String) {
     Surface(
-        shape = RoundedCornerShape(999.dp),
+        shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelMedium,
+            style = OhvMonoTelemetryStyle,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
         )
@@ -360,7 +377,7 @@ private fun ModelStatusChip(state: ModelState) {
     val (label, containerColor, contentColor) = when (state) {
         is ModelState.NotDownloaded -> Triple(
             "未ダウンロード",
-            MaterialTheme.colorScheme.surfaceVariant,
+            MaterialTheme.colorScheme.surfaceContainerHigh,
             MaterialTheme.colorScheme.onSurfaceVariant,
         )
         is ModelState.Downloading -> Triple(
@@ -375,8 +392,8 @@ private fun ModelStatusChip(state: ModelState) {
         )
         is ModelState.Ready -> Triple(
             "準備完了",
-            MaterialTheme.colorScheme.primaryContainer,
-            MaterialTheme.colorScheme.onPrimaryContainer,
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.onTertiaryContainer,
         )
         is ModelState.Error -> Triple(
             "エラー",
@@ -386,7 +403,7 @@ private fun ModelStatusChip(state: ModelState) {
     }
 
     Surface(
-        shape = RoundedCornerShape(999.dp),
+        shape = CircleShape,
         color = containerColor,
     ) {
         Text(
