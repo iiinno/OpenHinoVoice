@@ -1,5 +1,8 @@
 //! Tier 0 (< 0.5ms) deterministic Japanese filler removal, width normalization, and profile formatting.
 
+use std::sync::OnceLock;
+
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 use serde::{Deserialize, Serialize};
 
 use crate::speculative::FormatProfile;
@@ -18,6 +21,18 @@ const FILLERS: &[&str] = &[
     "えっと、",
     "えっと",
 ];
+
+const FILLER_EMPTY: [&str; FILLERS.len()] = [""; FILLERS.len()];
+
+fn filler_automaton() -> &'static AhoCorasick {
+    static FILLER_AC: OnceLock<AhoCorasick> = OnceLock::new();
+    FILLER_AC.get_or_init(|| {
+        AhoCorasickBuilder::new()
+            .match_kind(MatchKind::LeftmostLongest)
+            .build(FILLERS)
+            .expect("static FILLERS automaton must compile")
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Tier0Config {
@@ -44,17 +59,18 @@ pub fn format_tier0(input: &str, profile: FormatProfile, cfg: &Tier0Config) -> S
     }
 
     if cfg.strip_fillers {
+        let ac = filler_automaton();
+        // Zero-alloc fast check; iterate only if stripping a filler joins
+        // surrounding characters into another filler (preserves idempotence).
         for _ in 0..8 {
-            let mut changed = false;
-            for filler in FILLERS {
-                if s.contains(filler) {
-                    s = s.replace(filler, "");
-                    changed = true;
-                }
-            }
-            if !changed {
+            if !ac.is_match(&s) {
                 break;
             }
+            let next = ac.replace_all(&s, &FILLER_EMPTY);
+            if next.len() == s.len() {
+                break;
+            }
+            s = next;
         }
     }
 
@@ -167,5 +183,30 @@ mod tests {
             Ok(())
         })
         .check();
+    }
+
+    #[test]
+    fn single_pass_aho_corasick_filler_stripping_handles_common_and_nested_cases() {
+        let cfg = Tier0Config::default();
+        assert_eq!(
+            format_tier0("えーっと、あのー、こんにちは！", FormatProfile::General, &cfg),
+            "こんにちは！"
+        );
+        assert_eq!(
+            format_tier0("えーっえーととテスト。", FormatProfile::Chat, &cfg),
+            "テスト"
+        );
+        assert_eq!(
+            format_tier0("フィラーなしの文章。", FormatProfile::General, &cfg),
+            "フィラーなしの文章。"
+        );
+        let disabled = Tier0Config {
+            strip_fillers: false,
+            ..Tier0Config::default()
+        };
+        assert_eq!(
+            format_tier0("えーっと、テスト", FormatProfile::General, &disabled),
+            "えーっと、テスト"
+        );
     }
 }

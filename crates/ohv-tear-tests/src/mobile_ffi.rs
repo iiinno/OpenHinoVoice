@@ -516,11 +516,8 @@ impl Test for MobileFfiTest {
             ),
             max_steps: Some(40),
             bug: Some(BUG_STALE_BUFFER.to_owned()),
-            services: None,
             hosts: vec!["mobile".to_owned()],
-            concurrency: None,
-            allow_pending: None,
-            processes: None,
+            ..TestInfo::default()
         }
     }
 

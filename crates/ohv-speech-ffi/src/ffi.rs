@@ -432,6 +432,10 @@ impl SpeechLibrary {
     pub fn load_model(&self, model_path: &Path, params: &LoadParams) -> Result<SpeechModel, FfiError> {
         let c_path = CString::new(model_path.to_string_lossy().as_ref())?;
         let raw_params = unsafe { (self.api.speech_load_params_new)() };
+        let _params_guard = LoadParamsGuard {
+            api: &self.api,
+            ptr: raw_params,
+        };
         if let Some(f) = self.api.speech_load_params_set_device {
             let c_dev = CString::new(params.device.as_str())?;
             unsafe { self.api.check(f(raw_params, c_dev.as_ptr()))? };
@@ -444,15 +448,28 @@ impl SpeechLibrary {
         }
 
         let mut model_ptr: *mut CSpeechModel = ptr::null_mut();
-        let load_res = unsafe {
+        unsafe {
             let code = (self.api.speech_model_load)(c_path.as_ptr(), raw_params, &mut model_ptr);
-            (self.api.speech_load_params_free)(raw_params);
-            self.api.check(code)
-        };
-        load_res?;
+            self.api.check(code)?;
+        }
+        if model_ptr.is_null() {
+            return Err(FfiError::Api {
+                status: SpeechStatus::Internal,
+                option: None,
+                message: "speech_model_load returned null model pointer".to_string(),
+            });
+        }
+        let inner = Arc::new(SpeechModelInner {
+            api: Arc::clone(&self.api),
+            ptr: model_ptr,
+        });
 
-        let info_ptr = unsafe { (self.api.speech_model_get_info)(model_ptr) };
-        let info_str = unsafe { cstr_opt((self.api.speech_model_info_json)(info_ptr)).unwrap_or_default() };
+        let info_ptr = unsafe { (self.api.speech_model_get_info)(inner.ptr) };
+        let info_str = if info_ptr.is_null() {
+            String::new()
+        } else {
+            unsafe { cstr_opt((self.api.speech_model_info_json)(info_ptr)).unwrap_or_default() }
+        };
         let info: ModelInfoJson = if info_str.is_empty() {
             ModelInfoJson::default()
         } else {
@@ -461,10 +478,7 @@ impl SpeechLibrary {
         let capabilities = ModelCapabilities::from_info(&info);
 
         Ok(SpeechModel {
-            inner: Arc::new(SpeechModelInner {
-                api: Arc::clone(&self.api),
-                ptr: model_ptr,
-            }),
+            inner,
             info,
             capabilities,
         })
@@ -547,6 +561,13 @@ impl SpeechModel {
             }
         }
 
+        if let Some(lang) = opts.language.as_deref().filter(|l| !l.trim().is_empty()) {
+            if let Some(opt_id) = api.resolve_option("language")? {
+                let c_lang = CString::new(lang)?;
+                unsafe { api.check((api.speech_request_set_string)(req, opt_id, c_lang.as_ptr()))? };
+            }
+        }
+
         if let (Some(dec), true) = (&opts.decoding, self.capabilities.supports_decoding) {
             if let Some(opt_id) = api.resolve_option("decoding")? {
                 let c_dec = CString::new(dec.as_str())?;
@@ -554,8 +575,29 @@ impl SpeechModel {
             }
         }
 
+        if let (Some(decode_on_cpu), true) =
+            (opts.decode_on_cpu, self.capabilities.supports_decode_on_cpu)
+        {
+            if let Some(opt_id) = api.resolve_option("decode_on_cpu")? {
+                unsafe {
+                    api.check((api.speech_request_set_bool)(
+                        req,
+                        opt_id,
+                        i32::from(decode_on_cpu),
+                    ))?
+                };
+            }
+        }
+
         unsafe { api.check((api.speech_transcribe)(req))? };
         let res = unsafe { (api.speech_request_result)(req) };
+        if res.is_null() {
+            return Err(FfiError::Api {
+                status: SpeechStatus::Internal,
+                option: None,
+                message: "speech_request_result returned null pointer".to_string(),
+            });
+        }
         let text = unsafe { cstr_opt((api.speech_result_text)(res)).unwrap_or_default() };
         let stop_code = unsafe { (api.speech_result_stop)(res) };
         let stop_name = unsafe { cstr_opt((api.speech_stop_name)(stop_code)).unwrap_or_default() };
@@ -601,6 +643,19 @@ impl SpeechModel {
             req,
             det,
         })
+    }
+}
+
+struct LoadParamsGuard<'a> {
+    api: &'a SpeechApiInner,
+    ptr: *mut CSpeechLoadParams,
+}
+
+impl Drop for LoadParamsGuard<'_> {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe { (self.api.speech_load_params_free)(self.ptr) };
+        }
     }
 }
 

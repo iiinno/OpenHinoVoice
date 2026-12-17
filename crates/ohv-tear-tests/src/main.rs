@@ -279,11 +279,8 @@ impl Test for DesktopSessionTest {
             ),
             max_steps: Some(40),
             bug: Some(BUG_SESSION_LEAK.to_owned()),
-            services: None,
             hosts: vec!["session".to_owned()],
-            concurrency: None,
-            allow_pending: None,
-            processes: None,
+            ..TestInfo::default()
         }
     }
 
@@ -609,11 +606,8 @@ impl Test for PcmRingConcurrentTest {
             ),
             max_steps: Some(32),
             bug: Some(BUG_RING_ORDER.to_owned()),
-            services: None,
             hosts: vec!["ring".to_owned()],
-            concurrency: None,
-            allow_pending: None,
-            processes: None,
+            ..TestInfo::default()
         }
     }
 
@@ -878,11 +872,8 @@ impl Test for StoragePersistenceTest {
             ),
             max_steps: Some(24),
             bug: Some(BUG_SHARED_TMP.to_owned()),
-            services: None,
             hosts: vec!["storage".to_owned()],
-            concurrency: None,
-            allow_pending: None,
-            processes: None,
+            ..TestInfo::default()
         }
     }
 
