@@ -1,6 +1,6 @@
 [package]
 name = "ohv-core"
-version = "1.0.0-alpha.1"
+version = "1.0.0"
 edition = "2021"
 license = "MIT"
 description = "Platform-independent core events, microsecond telemetry, and voice pipeline abstractions for OpenHinoVoice v1.0"
