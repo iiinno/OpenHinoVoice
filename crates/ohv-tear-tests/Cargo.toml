@@ -1,0 +1,17 @@
+[package]
+name = "ohv-tear-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "anomalyco/tear model-based testing host for OpenHinoVoice v1.0"
+
+[dependencies]
+ohv-desktop = { path = "../ohv-desktop" }
+ohv-haas-ternary = { path = "../ohv-haas-ternary" }
+ohv-mobile-ffi = { path = "../ohv-mobile-ffi" }
+ohv-speech-ffi = { path = "../ohv-speech-ffi" }
+ohv-ui-app = { path = "../ohv-ui-app" }
+ohv-win-io = { path = "../ohv-win-io" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tear-host = { git = "https://github.com/anomalyco/tear", branch = "dev" }

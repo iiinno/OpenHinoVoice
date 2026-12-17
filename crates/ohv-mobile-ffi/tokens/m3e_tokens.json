@@ -1,0 +1,310 @@
+{
+  "$schema": "https://openhinovoice.dev/schemas/m3e-tokens-v1.json",
+  "version": "1.0.0",
+  "updated": "2026-12-16",
+  "product": "OpenHinoVoice",
+  "designSystem": "Material 3 Expressive (M3E)",
+  "brandSeed": "#BC002D",
+  "targets": [
+    "gpui-windows",
+    "compose-android-m3e"
+  ],
+  "color": {
+    "light": {
+      "primary": "#BC002D",
+      "onPrimary": "#FFFFFF",
+      "primaryContainer": "#FFDAD9",
+      "onPrimaryContainer": "#40000A",
+      "secondary": "#775657",
+      "onSecondary": "#FFFFFF",
+      "secondaryContainer": "#FFDAD9",
+      "onSecondaryContainer": "#2C1516",
+      "tertiary": "#755A2F",
+      "onTertiary": "#FFFFFF",
+      "tertiaryContainer": "#FFDEA9",
+      "onTertiaryContainer": "#281800",
+      "error": "#BA1A1A",
+      "onError": "#FFFFFF",
+      "errorContainer": "#FFDAD6",
+      "onErrorContainer": "#410002",
+      "surface": "#FFF8F7",
+      "surfaceDim": "#E8D6D5",
+      "surfaceBright": "#FFF8F7",
+      "surfaceContainerLowest": "#FFFFFF",
+      "surfaceContainerLow": "#FFF0F0",
+      "surfaceContainer": "#FCEAE9",
+      "surfaceContainerHigh": "#F6E4E3",
+      "surfaceContainerHighest": "#F0DEDE",
+      "onSurface": "#231919",
+      "onSurfaceVariant": "#534343",
+      "outline": "#857373",
+      "outlineVariant": "#D7C1C1",
+      "inverseSurface": "#382E2E",
+      "inverseOnSurface": "#FFEDEC",
+      "inversePrimary": "#FFB3B4",
+      "scrim": "#000000"
+    },
+    "dark": {
+      "primary": "#FFB3B4",
+      "onPrimary": "#680016",
+      "primaryContainer": "#920022",
+      "onPrimaryContainer": "#FFDAD9",
+      "secondary": "#E6BDBC",
+      "onSecondary": "#44292A",
+      "secondaryContainer": "#5D3F40",
+      "onSecondaryContainer": "#FFDAD9",
+      "tertiary": "#E5C18D",
+      "onTertiary": "#422C05",
+      "tertiaryContainer": "#5B421A",
+      "onTertiaryContainer": "#FFDEA9",
+      "error": "#FFB4AB",
+      "onError": "#690005",
+      "errorContainer": "#93000A",
+      "onErrorContainer": "#FFDAD6",
+      "surface": "#1A1111",
+      "surfaceDim": "#1A1111",
+      "surfaceBright": "#423737",
+      "surfaceContainerLowest": "#140C0C",
+      "surfaceContainerLow": "#231919",
+      "surfaceContainer": "#271D1D",
+      "surfaceContainerHigh": "#322828",
+      "surfaceContainerHighest": "#3D3232",
+      "onSurface": "#F0DEDE",
+      "onSurfaceVariant": "#D7C1C1",
+      "outline": "#A08C8C",
+      "outlineVariant": "#534343",
+      "inverseSurface": "#F0DEDE",
+      "inverseOnSurface": "#382E2E",
+      "inversePrimary": "#BC002D",
+      "scrim": "#000000"
+    },
+    "semantic": {
+      "light": {
+        "idle": "#33363D",
+        "recording": "#BC002D",
+        "recognizing": "#596471",
+        "formatting": "#755A2F",
+        "editing": "#7B3F8C",
+        "warning": "#A64A00",
+        "waveformActive": "#BC002D",
+        "waveformMuted": "#C7B5B5",
+        "livePartialText": "#534343",
+        "committedText": "#231919"
+      },
+      "dark": {
+        "idle": "#E7EAF0",
+        "recording": "#FF8094",
+        "recognizing": "#BFC7D2",
+        "formatting": "#E5C18D",
+        "editing": "#DFB8EB",
+        "warning": "#FFBD66",
+        "waveformActive": "#FF8094",
+        "waveformMuted": "#6B5B5B",
+        "livePartialText": "#D7C1C1",
+        "committedText": "#F0DEDE"
+      }
+    }
+  },
+  "shape": {
+    "scaleDp": {
+      "none": 0,
+      "extraSmall": 4,
+      "small": 8,
+      "medium": 12,
+      "large": 16,
+      "largeIncreased": 20,
+      "extraLarge": 28,
+      "extraLargeIncreased": 32,
+      "extraExtraLarge": 48,
+      "full": 9999
+    },
+    "components": {
+      "floatingOverlayPill": "full",
+      "imeContainerTop": "extraLarge",
+      "imeVoiceBar": "extraLarge",
+      "micFabExpressive": "largeIncreased",
+      "micFabRecordingMorph": "full",
+      "candidateChip": "medium",
+      "lexiconChip": "small",
+      "settingsCard": "large",
+      "modalSheet": "extraLarge"
+    }
+  },
+  "motion": {
+    "springs": {
+      "expressiveFastSpatial": {
+        "dampingRatio": 0.6,
+        "stiffness": 800.0
+      },
+      "expressiveDefaultSpatial": {
+        "dampingRatio": 0.8,
+        "stiffness": 380.0
+      },
+      "expressiveSlowSpatial": {
+        "dampingRatio": 0.8,
+        "stiffness": 200.0
+      },
+      "expressiveFastEffects": {
+        "dampingRatio": 1.0,
+        "stiffness": 3800.0
+      },
+      "expressiveDefaultEffects": {
+        "dampingRatio": 1.0,
+        "stiffness": 1600.0
+      },
+      "expressiveSlowEffects": {
+        "dampingRatio": 1.0,
+        "stiffness": 800.0
+      },
+      "standardFastSpatial": {
+        "dampingRatio": 0.9,
+        "stiffness": 1400.0
+      },
+      "standardDefaultSpatial": {
+        "dampingRatio": 0.9,
+        "stiffness": 700.0
+      },
+      "standardFastEffects": {
+        "dampingRatio": 1.0,
+        "stiffness": 3800.0
+      }
+    },
+    "presets": {
+      "micMorphOnStart": "expressiveFastSpatial",
+      "waveformBarResponse": "expressiveFastSpatial",
+      "overlayStateTransition": "expressiveDefaultSpatial",
+      "candidateChipReveal": "expressiveDefaultSpatial",
+      "colorToneCrossfade": "expressiveFastEffects",
+      "settingsPaneSwitch": "standardDefaultSpatial"
+    },
+    "reducedMotionFallbackMs": {
+      "fast": 80,
+      "default": 150,
+      "slow": 220
+    }
+  },
+  "typography": {
+    "fontFamilies": {
+      "gpuiWindows": {
+        "ui": [
+          "BIZ UDPGothic",
+          "Yu Gothic UI",
+          "Segoe UI Variable",
+          "sans-serif"
+        ],
+        "display": [
+          "Segoe UI Variable Display",
+          "BIZ UDPGothic",
+          "sans-serif"
+        ],
+        "mono": [
+          "Cascadia Mono",
+          "Consolas",
+          "monospace"
+        ]
+      },
+      "composeAndroid": {
+        "ui": [
+          "Noto Sans CJK JP",
+          "Roboto Flex",
+          "sans-serif"
+        ],
+        "display": [
+          "Roboto Flex",
+          "Noto Sans CJK JP",
+          "sans-serif"
+        ],
+        "mono": [
+          "Roboto Mono",
+          "monospace"
+        ]
+      }
+    },
+    "scale": {
+      "displaySmall": {
+        "fontSizeSp": 36.0,
+        "lineHeightSp": 44.0,
+        "fontWeight": 500,
+        "letterSpacingEm": 0.0
+      },
+      "headlineMedium": {
+        "fontSizeSp": 28.0,
+        "lineHeightSp": 36.0,
+        "fontWeight": 500,
+        "letterSpacingEm": 0.0
+      },
+      "titleMedium": {
+        "fontSizeSp": 16.0,
+        "lineHeightSp": 24.0,
+        "fontWeight": 500,
+        "letterSpacingEm": 0.01
+      },
+      "titleMediumEmphasized": {
+        "fontSizeSp": 16.0,
+        "lineHeightSp": 24.0,
+        "fontWeight": 700,
+        "letterSpacingEm": 0.005
+      },
+      "bodyLarge": {
+        "fontSizeSp": 16.0,
+        "lineHeightSp": 24.0,
+        "fontWeight": 400,
+        "letterSpacingEm": 0.015
+      },
+      "bodyMedium": {
+        "fontSizeSp": 14.0,
+        "lineHeightSp": 20.0,
+        "fontWeight": 400,
+        "letterSpacingEm": 0.015
+      },
+      "labelLarge": {
+        "fontSizeSp": 14.0,
+        "lineHeightSp": 20.0,
+        "fontWeight": 500,
+        "letterSpacingEm": 0.01
+      },
+      "labelLargeEmphasized": {
+        "fontSizeSp": 14.0,
+        "lineHeightSp": 20.0,
+        "fontWeight": 700,
+        "letterSpacingEm": 0.01
+      },
+      "labelMedium": {
+        "fontSizeSp": 12.0,
+        "lineHeightSp": 16.0,
+        "fontWeight": 500,
+        "letterSpacingEm": 0.02
+      },
+      "monoTelemetry": {
+        "fontSizeSp": 12.0,
+        "lineHeightSp": 16.0,
+        "fontWeight": 500,
+        "letterSpacingEm": 0.0
+      }
+    }
+  },
+  "spacingDp": {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24,
+    "xxl": 32
+  },
+  "layoutDp": {
+    "minTouchTarget": 48,
+    "imeVoiceFab": 56,
+    "imeCandidateBarHeight": 44,
+    "imeVoiceStripHeight": 64,
+    "desktopOverlayMinWidth": 220,
+    "desktopOverlayHeight": 48
+  },
+  "elevationDp": {
+    "level0": 0,
+    "level1": 1,
+    "level2": 3,
+    "level3": 6,
+    "level4": 8,
+    "level5": 12
+  }
+}

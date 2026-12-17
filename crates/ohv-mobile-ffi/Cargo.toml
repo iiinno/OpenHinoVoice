@@ -1,0 +1,34 @@
+[package]
+name = "ohv-mobile-ffi"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+description = "Production C-ABI and Android JNI bridge for OpenHinoVoice (Haas-ja-v1.0-Ternary + ohv-format-fast)"
+repository = "https://github.com/iiinno/OpenHinoVoice"
+publish = false
+
+[lib]
+name = "ohv_mobile_ffi"
+crate-type = ["cdylib", "rlib", "staticlib"]
+
+[features]
+# Default builds expose the zero-overhead C-ABI entrypoints.
+default = ["c-abi"]
+c-abi = []
+# Enable UniFFI scaffolding for Kotlin/Swift binding generation (`uniffi-bindgen`).
+uniffi-bindings = ["dep:uniffi"]
+# Android ARM NEON ternary acceleration hook.
+android-neon = ["ohv-haas-ternary/android-neon"]
+# Compatibility feature flags retained for existing CI/build scripts.
+haas-ternary = []
+fast-format = []
+
+[dependencies]
+ohv-haas-ternary = { path = "../ohv-haas-ternary" }
+ohv-format-fast = { path = "../ohv-format-fast" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uniffi = { version = "0.28", optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"

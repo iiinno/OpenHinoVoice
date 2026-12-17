@@ -85,13 +85,31 @@ pub fn cancel_message(id: &str) -> String {
     serde_json::json!({ "type": "cancel", "id": id }).to_string()
 }
 
-// 0.9.4 installed on Windows uses protocol 3; current speech.cpp uses 4.
-fn parse_ready(line: &str) -> Result<Option<u64>, AsrError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReadyInfo {
+    protocol: u64,
+    supports_keywords: bool,
+}
+
+// 0.9.4 installed on Windows uses protocol 3; speech.cpp 0.10.0–0.18.1 uses 4.
+fn parse_ready_info(line: &str) -> Result<Option<ReadyInfo>, AsrError> {
     let value: serde_json::Value =
         serde_json::from_str(line).map_err(|e| AsrError::Protocol(e.to_string()))?;
     match value["type"].as_str() {
         Some("ready") => match value["protocol"].as_u64() {
-            Some(protocol @ (3 | 4)) => Ok(Some(protocol)),
+            Some(protocol @ (3 | 4)) => {
+                // speech.cpp 0.18+ の model.options が取得できた場合は、
+                // keywords/words に対応しないモデル（Kanaria, ReazonSpeech 等）へ
+                // 未対応オプションを送らないようにする。options が無い旧版は従来互換。
+                let supports_keywords = value["model"]["options"].as_array().is_none_or(|opts| {
+                    opts.iter()
+                        .any(|opt| matches!(opt["name"].as_str(), Some("keywords" | "words")))
+                });
+                Ok(Some(ReadyInfo {
+                    protocol,
+                    supports_keywords,
+                }))
+            }
             _ => Err(AsrError::Protocol(
                 "未対応の worker protocol です（3 または 4 が必要）".into(),
             )),
@@ -99,6 +117,11 @@ fn parse_ready(line: &str) -> Result<Option<u64>, AsrError> {
         Some("fatal" | "error") => Err(worker_error(&value)),
         _ => Ok(None),
     }
+}
+
+#[cfg(test)]
+fn parse_ready(line: &str) -> Result<Option<u64>, AsrError> {
+    Ok(parse_ready_info(line)?.map(|info| info.protocol))
 }
 
 fn worker_error(value: &serde_json::Value) -> AsrError {
@@ -303,6 +326,7 @@ pub struct Worker {
     seqs: HashMap<String, u64>,
     ready: bool,
     protocol: u64,
+    supports_keywords: bool,
 }
 
 impl Worker {
@@ -347,6 +371,7 @@ impl Worker {
             seqs: HashMap::new(),
             ready: false,
             protocol: 0,
+            supports_keywords: true,
         })
     }
 
@@ -363,8 +388,9 @@ impl Worker {
             }
             match self.lines.recv_timeout(remain) {
                 Ok(line) => {
-                    if let Some(protocol) = parse_ready(&line)? {
-                        self.protocol = protocol;
+                    if let Some(info) = parse_ready_info(&line)? {
+                        self.protocol = info.protocol;
+                        self.supports_keywords = info.supports_keywords;
                         self.ready = true;
                         return Ok(());
                     }
@@ -389,8 +415,9 @@ impl Worker {
         }
         match self.lines.try_recv() {
             Ok(line) => {
-                if let Some(protocol) = parse_ready(&line)? {
-                    self.protocol = protocol;
+                if let Some(info) = parse_ready_info(&line)? {
+                    self.protocol = info.protocol;
+                    self.supports_keywords = info.supports_keywords;
                     self.ready = true;
                 }
                 Ok(self.ready)
@@ -421,7 +448,8 @@ impl Worker {
         sample_rate: u32,
         words: &str,
     ) -> Result<bool, AsrError> {
-        let msg = transcribe_message(id, sample_rate, words, self.protocol);
+        let effective_words = if self.supports_keywords { words } else { "" };
+        let msg = transcribe_message(id, sample_rate, effective_words, self.protocol);
         self.writer.enqueue(msg)
     }
 
@@ -621,6 +649,7 @@ pub fn test_worker(lines: std::sync::mpsc::Receiver<String>, broken_stdin: bool)
         seqs: HashMap::new(),
         ready: true,
         protocol: 4,
+        supports_keywords: true,
     }
 }
 
@@ -670,6 +699,7 @@ pub fn test_worker_with_recorder(
         seqs: HashMap::new(),
         ready: true,
         protocol: 4,
+        supports_keywords: true,
     };
     (worker, buffer)
 }
@@ -803,10 +833,29 @@ pub fn transcribe_file_async(
     words: String,
     offline: bool,
 ) -> Receiver<Result<String, String>> {
+    transcribe_file_async_with_params(
+        path,
+        speech_exe,
+        model,
+        words,
+        offline,
+        crate::segment::SegmentParams::default(),
+    )
+}
+
+pub fn transcribe_file_async_with_params(
+    path: PathBuf,
+    speech_exe: String,
+    model: String,
+    words: String,
+    offline: bool,
+    segment_params: crate::segment::SegmentParams,
+) -> Receiver<Result<String, String>> {
     let (sender, receiver) = channel();
     std::thread::spawn(move || {
-        let result = check_offline_model(&speech_exe, &model, offline)
-            .and_then(|()| transcribe_file(&path, &speech_exe, &model, &words));
+        let result = check_offline_model(&speech_exe, &model, offline).and_then(|()| {
+            transcribe_file_with_params(&path, &speech_exe, &model, &words, segment_params)
+        });
         let _ = sender.send(result);
     });
     receiver
@@ -821,6 +870,22 @@ pub fn transcribe_file(
     model: &str,
     words: &str,
 ) -> Result<String, String> {
+    transcribe_file_with_params(
+        path,
+        speech_exe,
+        model,
+        words,
+        crate::segment::SegmentParams::default(),
+    )
+}
+
+pub fn transcribe_file_with_params(
+    path: &Path,
+    speech_exe: &str,
+    model: &str,
+    words: &str,
+    segment_params: crate::segment::SegmentParams,
+) -> Result<String, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("音声ファイルを開けません: {e}"))?;
     if file.metadata().map_err(|e| e.to_string())?.len() > MAX_FILE_BYTES {
         return Err("音声ファイルは128 MiB以下にしてください".into());
@@ -833,7 +898,8 @@ pub fn transcribe_file(
     let wav = parse_wav(&bytes)?;
     drop(bytes);
 
-    let mut intervals = FileIntervals::new(&wav.pcm_le, wav.sample_rate).peekable();
+    let mut intervals =
+        FileIntervals::with_params(&wav.pcm_le, wav.sample_rate, segment_params).peekable();
     if intervals.peek().is_none() {
         return Err("話している部分が見つかりませんでした".into());
     }
@@ -862,11 +928,16 @@ struct FileIntervals<'a> {
 }
 
 impl<'a> FileIntervals<'a> {
+    #[cfg(test)]
     fn new(pcm: &'a [u8], sample_rate: u32) -> Self {
+        Self::with_params(pcm, sample_rate, crate::segment::SegmentParams::default())
+    }
+
+    fn with_params(pcm: &'a [u8], sample_rate: u32, params: crate::segment::SegmentParams) -> Self {
         let frame_samples = (sample_rate as usize / 5).max(1);
         Self {
             pcm: pcm.chunks(frame_samples * 2),
-            segmenter: crate::segment::Segmenter::new(sample_rate),
+            segmenter: crate::segment::Segmenter::with_params(sample_rate, params),
             samples: Vec::with_capacity(frame_samples),
             ready: VecDeque::new(),
             finished: false,
@@ -1084,6 +1155,38 @@ mod tests {
     }
 
     #[test]
+    fn ready_info_detects_keyword_support_from_model_options() {
+        let haas = parse_ready_info(
+            r#"{"type":"ready","protocol":4,"version":"0.18.1","model":{"options":[{"name":"keywords","type":"string"}]}}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            haas,
+            ReadyInfo {
+                protocol: 4,
+                supports_keywords: true
+            }
+        );
+        let kanaria = parse_ready_info(
+            r#"{"type":"ready","protocol":4,"version":"0.18.1","model":{"options":[{"name":"beam_size","type":"int"}]}}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            kanaria,
+            ReadyInfo {
+                protocol: 4,
+                supports_keywords: false
+            }
+        );
+        let legacy = parse_ready_info(r#"{"type":"ready","protocol":4,"version":"0.10.0"}"#)
+            .unwrap()
+            .unwrap();
+        assert!(legacy.supports_keywords);
+    }
+
+    #[test]
     fn recognition_terminal_carries_id_and_distinguishes_empty_text() {
         let terminal =
             parse_terminal(r#"{"type":"end","id":"s0","text":"おはよう。","stop":"complete"}"#)
@@ -1281,6 +1384,7 @@ mod tests {
             seqs: HashMap::new(),
             ready: true,
             protocol: 3,
+            supports_keywords: true,
         };
         assert!(worker.send_chunk("r", &vec![1; 256 * 1024]).unwrap());
         std::thread::sleep(Duration::from_millis(100));
@@ -1377,6 +1481,7 @@ mod tests {
             seqs: HashMap::new(),
             ready: true,
             protocol: 4,
+            supports_keywords: true,
         };
         assert!(worker.send_chunk("s0", &[1, 2]).unwrap());
         assert!(worker.send_chunk("s0", &[3, 4]).unwrap());
@@ -1456,6 +1561,7 @@ mod tests {
             seqs: HashMap::new(),
             ready: true,
             protocol: 4,
+            supports_keywords: true,
         };
         let sent_lines = || -> Vec<String> {
             buffer
@@ -1519,6 +1625,7 @@ mod tests {
             seqs: HashMap::new(),
             ready: false,
             protocol: 0,
+            supports_keywords: true,
         };
         assert!(worker.child.try_wait().unwrap().is_none());
         worker.request_stop();
