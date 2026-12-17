@@ -95,6 +95,7 @@ run_local_android_build() {
   export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}"
   export ANDROID_NDK_ROOT="${ANDROID_NDK_HOME}"
   export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/content/ohv-cache/target-android}"
+  export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+${JAVA_TOOL_OPTIONS} }-XX:-UseContainerSupport"
   export PATH="${HOME}/.cargo/bin:${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin:${ANDROID_SDK_ROOT}/platform-tools:${PATH}"
 
   echo "[ohv-android-build] Work root: ${work_root}"
@@ -172,6 +173,19 @@ run_local_android_build() {
   if [[ ! -d "${work_root}/android" ]]; then
     echo "[ohv-android-build] ERROR: android/ project directory not found at ${work_root}/android" >&2
     exit 1
+  fi
+
+  local gradle_home="${ANDROID_SDK_ROOT}/gradle-8.10.2"
+  if [[ ! -f "${work_root}/android/gradlew" ]] && ! command -v gradle >/dev/null 2>&1; then
+    if [[ ! -x "${gradle_home}/bin/gradle" ]]; then
+      echo "[ohv-android-build] Installing Gradle 8.10.2..."
+      local g_zip
+      g_zip="$(mktemp /tmp/gradle-8.10.2-XXXXXX.zip)"
+      curl -fsSL "https://services.gradle.org/distributions/gradle-8.10.2-bin.zip" -o "${g_zip}"
+      unzip -q "${g_zip}" -d "${ANDROID_SDK_ROOT}"
+      rm -f "${g_zip}"
+    fi
+    export PATH="${gradle_home}/bin:${PATH}"
   fi
 
   echo "[ohv-android-build] Running Gradle :app:assembleDebug..."
@@ -274,7 +288,17 @@ with tarfile.open(SRC_TAR, "r:gz") as tf:
 
 script = WORK_DIR / "scripts" / "colab_android_build.sh"
 script.chmod(0o755)
-rc = subprocess.call(["bash", str(script), "--local"], cwd=str(WORK_DIR))
+p = subprocess.Popen(
+    ["bash", str(script), "--local"],
+    cwd=str(WORK_DIR),
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True,
+    bufsize=1,
+)
+for line in p.stdout:
+    print(line, end="", flush=True)
+rc = p.wait()
 sys.exit(rc)
 PYEOF
 
