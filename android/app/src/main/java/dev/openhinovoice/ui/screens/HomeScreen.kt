@@ -47,8 +47,10 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Stop
@@ -82,6 +84,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.openhinovoice.audio.SoundCue
+import dev.openhinovoice.audio.SoundCuePlayer
 import dev.openhinovoice.audio.VoiceAudioRecorder
 import dev.openhinovoice.data.AiFormatterClient
 import dev.openhinovoice.data.HistoryEntry
@@ -89,6 +93,7 @@ import dev.openhinovoice.data.LexiconEntry
 import dev.openhinovoice.data.OhvPreferences
 import dev.openhinovoice.data.OhvSettings
 import dev.openhinovoice.ffi.OhvEngineClient
+import dev.openhinovoice.ffi.OhvSharedEngine
 import dev.openhinovoice.model.HaasModelManager
 import dev.openhinovoice.model.ModelState
 import dev.openhinovoice.ui.theme.OhvM3eMotion
@@ -118,9 +123,11 @@ fun HomeScreen(
     lexicon: List<LexiconEntry>,
     history: List<HistoryEntry>,
     hasMicPermission: Boolean,
+    isDarkTheme: Boolean,
     modelManager: HaasModelManager,
     modelState: ModelState,
     resumeTick: Int,
+    onToggleTheme: () -> Unit,
     onRequestMicPermission: () -> Unit,
     onRecordHistory: (HistoryEntry) -> Unit,
     onOpenModelHub: () -> Unit,
@@ -150,6 +157,8 @@ fun HomeScreen(
     var lastText by remember { mutableStateOf(history.firstOrNull()?.text.orEmpty()) }
     var lastRawText by remember { mutableStateOf(history.firstOrNull()?.rawText.orEmpty()) }
     var lastElapsedMs by remember { mutableLongStateOf(history.firstOrNull()?.elapsedMs ?: 0L) }
+    var lastAsrMs by remember { mutableLongStateOf(history.firstOrNull()?.asrMs ?: 0L) }
+    var lastAiMs by remember { mutableLongStateOf(history.firstOrNull()?.aiMs ?: 0L) }
     var lastUsedAi by remember { mutableStateOf(history.firstOrNull()?.usedAi == true) }
     var showRawText by remember { mutableStateOf(false) }
     var copiedFeedback by remember { mutableStateOf(false) }
@@ -174,8 +183,8 @@ fun HomeScreen(
             frameChannel?.close()
             consumerJob?.cancel()
             activeJob?.cancel()
-            runCatching { engineClient?.close() }
             engineClient = null
+            OhvSharedEngine.scheduleIdleUnload(settings.keepModelMinutes)
         }
     }
 
@@ -207,27 +216,32 @@ fun HomeScreen(
             return
         }
         var finalText = committed
-        var totalMs = asrMs
+        var aiMs = 0L
         var usedAi = false
         if (settings.aiProvider != "local-tier0") {
             phase = HomeVoicePhase.AiFormatting
             partialText = committed
             val aiOutcome = AiFormatterClient.formatIfEnabled(settings, committed)
             finalText = aiOutcome.text
-            totalMs += aiOutcome.elapsedMs
+            aiMs = aiOutcome.elapsedMs
             usedAi = aiOutcome.usedAi
             if (aiOutcome.warning != null) {
                 statusBanner = aiOutcome.warning
             }
         }
+        val totalMs = asrMs + aiMs
         lastText = finalText
         lastRawText = raw.ifBlank { committed }
         lastElapsedMs = totalMs
+        lastAsrMs = asrMs
+        lastAiMs = aiMs
         lastUsedAi = usedAi
         showRawText = false
         copiedFeedback = false
         partialText = ""
         phase = HomeVoicePhase.Idle
+        SoundCuePlayer.triggerHaptic(context, settings.enableHaptics)
+        SoundCuePlayer.play(settings, SoundCue.Commit)
 
         if (settings.autoCopy) {
             copyToClipboard(finalText)
@@ -238,6 +252,8 @@ fun HomeScreen(
                     text = finalText,
                     rawText = lastRawText,
                     elapsedMs = totalMs,
+                    asrMs = asrMs,
+                    aiMs = aiMs,
                     source = "アプリ",
                     usedAi = usedAi,
                 ),
@@ -259,6 +275,8 @@ fun HomeScreen(
         partialText = ""
         resetWaveform()
         phase = HomeVoicePhase.Idle
+        SoundCuePlayer.triggerHaptic(context, settings.enableHaptics)
+        SoundCuePlayer.play(settings, SoundCue.Cancel)
         engineClient?.let { client ->
             scope.launch(engineDispatcher) { runCatching { client.cancelSession() } }
         }
@@ -318,19 +336,8 @@ fun HomeScreen(
 
         activeJob?.cancel()
         activeJob = scope.launch {
-            val configJson = OhvPreferences.encodeEngineConfigJson(settings)
             val client = withContext(engineDispatcher) {
-                val existing = engineClient
-                if (existing != null) {
-                    existing.updateConfig(configJson)
-                    existing.updateLexicon(lexicon)
-                    existing
-                } else {
-                    OhvEngineClient(configJson).also { created ->
-                        created.updateLexicon(lexicon)
-                        engineClient = created
-                    }
-                }
+                OhvSharedEngine.acquire(settings, lexicon).also { engineClient = it }
             }
 
             val loaded = withContext(engineDispatcher) { client.isModelLoaded() }
@@ -357,6 +364,8 @@ fun HomeScreen(
 
             isListeningRef.set(true)
             phase = HomeVoicePhase.Listening
+            SoundCuePlayer.triggerHaptic(context, settings.enableHaptics)
+            SoundCuePlayer.play(settings, SoundCue.RecordingStart)
 
             val channel = Channel<Pair<ShortArray, Float>>(
                 capacity = 64,
@@ -381,7 +390,8 @@ fun HomeScreen(
                             liveRms = 0f
                             speechDetected = false
                             resetWaveform()
-                            finalizeWithAiAndRecord(result.committedText, result.rawText, pushMs)
+                            val asrMs = result.elapsedMs.takeIf { it > 0L } ?: pushMs
+                            finalizeWithAiAndRecord(result.committedText, result.rawText, asrMs)
                         }
                         break
                     } else if (isListeningRef.get()) {
@@ -472,25 +482,45 @@ fun HomeScreen(
                     )
                 }
             }
-            Surface(
-                shape = CircleShape,
-                color = if (isAllReady) {
-                    MaterialTheme.colorScheme.tertiaryContainer
-                } else {
-                    MaterialTheme.colorScheme.secondaryContainer
-                },
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = if (isAllReady) "準備完了" else "要設定",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
+                FilledTonalIconButton(
+                    onClick = onToggleTheme,
+                    modifier = Modifier.size(36.dp),
+                    shape = CircleShape,
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = if (isDarkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                        contentDescription = "テーマを切り替え",
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Surface(
+                    shape = CircleShape,
                     color = if (isAllReady) {
-                        MaterialTheme.colorScheme.onTertiaryContainer
+                        MaterialTheme.colorScheme.tertiaryContainer
                     } else {
-                        MaterialTheme.colorScheme.onSecondaryContainer
+                        MaterialTheme.colorScheme.secondaryContainer
                     },
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                )
+                ) {
+                    Text(
+                        text = if (isAllReady) "準備完了" else "要設定",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isAllReady) {
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
             }
         }
 
@@ -776,10 +806,15 @@ fun HomeScreen(
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             ) {
+                                val latencyLabel = when {
+                                    lastAsrMs > 0L && lastAiMs > 0L -> "計${lastElapsedMs}ms (ASR ${lastAsrMs} / AI ${lastAiMs})"
+                                    else -> "${lastElapsedMs}ms"
+                                }
                                 Text(
-                                    text = "${lastElapsedMs}ms",
+                                    text = latencyLabel,
                                     style = OhvMonoTelemetryStyle,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                 )
                             }

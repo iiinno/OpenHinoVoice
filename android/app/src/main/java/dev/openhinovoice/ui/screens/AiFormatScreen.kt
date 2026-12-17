@@ -286,6 +286,31 @@ fun AiFormatScreen(
                         placeholder = { Text("例: sarashina3-nano / gpt-4o-mini") },
                     )
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "音声編集モード（選択テキストを書き換え）",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = "IME でテキストを選択した状態で話すと、音声指示どおりに書き換え",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = settings.editMode,
+                            onCheckedChange = { enabled ->
+                                onUpdateSettings(settings.copy(editMode = enabled))
+                            },
+                        )
+                    }
+
                     // Live /models Picker
                     Surface(
                         modifier = Modifier.fillMaxWidth(),

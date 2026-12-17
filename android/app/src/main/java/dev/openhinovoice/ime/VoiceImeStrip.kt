@@ -112,16 +112,9 @@ fun VoiceImeStrip(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 14.dp, vertical = if (state.isCompactStyle) 8.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (state.isCompactStyle) 6.dp else 8.dp),
         ) {
-            TopStatusAndChipsRow(
-                state = state,
-                onUndoClick = onUndoClick,
-                onSwapToRawClick = onSwapToRawClick,
-                onOpenSettingsClick = onOpenSettingsClick,
-            )
-
             if (isSetupIncomplete) {
                 MissingRequirementBanner(
                     hasPermission = state.hasRecordAudioPermission,
@@ -129,21 +122,19 @@ fun VoiceImeStrip(
                     onOpenSettingsClick = onOpenSettingsClick,
                 )
             } else {
-                // Always-mounted stable-height live preview panel so InputMethodService
-                // never clips or jumps when transitioning between Idle and Listening.
+                // Unified live preview + status + quick-action panel (eliminates duplicate status chrome)
                 LiveTranscriptionPreviewPanel(
-                    phase = state.phase,
-                    partialText = state.partialText,
-                    lastCommittedPreview = state.lastCommittedPreview,
-                    statusMessage = state.statusMessage,
-                    rms = state.rms,
-                    speechActive = state.speechActive,
+                    state = state,
+                    onUndoClick = onUndoClick,
+                    onSwapToRawClick = onSwapToRawClick,
+                    onOpenSettingsClick = onOpenSettingsClick,
                 )
 
                 CenterVoiceHero(
                     phase = state.phase,
                     rms = state.rms,
                     speechActive = state.speechActive,
+                    isCompact = state.isCompactStyle,
                     onMicToggle = onMicToggle,
                 )
             }
@@ -166,19 +157,26 @@ fun VoiceImeStrip(
  */
 @Composable
 private fun LiveTranscriptionPreviewPanel(
-    phase: VoiceImePhase,
-    partialText: String,
-    lastCommittedPreview: String,
-    statusMessage: String?,
-    rms: Float,
-    speechActive: Boolean,
+    state: VoiceImeUiState,
+    onUndoClick: () -> Unit,
+    onSwapToRawClick: () -> Unit,
+    onOpenSettingsClick: () -> Unit,
 ) {
+    val phase = state.phase
+    val partialText = state.partialText
+    val lastCommittedPreview = state.lastCommittedPreview
+    val statusMessage = state.statusMessage
+    val rms = state.rms
+    val speechActive = state.speechActive
     val isListening = phase == VoiceImePhase.Listening
     val isFinalizing = phase == VoiceImePhase.Finalizing
+    val isLoading = phase == VoiceImePhase.LoadingModel
+    val isError = phase == VoiceImePhase.Error
     val isAiFormatting = isFinalizing && statusMessage?.contains("AI") == true
     val scrollState = rememberScrollState()
 
     val shownText = when {
+        isError && !statusMessage.isNullOrBlank() -> statusMessage
         partialText.isNotBlank() -> partialText
         phase == VoiceImePhase.Idle && lastCommittedPreview.isNotBlank() -> lastCommittedPreview
         else -> ""
@@ -203,30 +201,32 @@ private fun LiveTranscriptionPreviewPanel(
 
     val borderColor by animateColorAsState(
         targetValue = when {
+            isError -> MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
             isAiFormatting -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.65f)
-            isListening && speechActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
-            isListening -> MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+            isListening && speechActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
+            isListening -> MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
+            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
         },
         animationSpec = tween(180),
         label = "previewBorder",
     )
 
     val rmsDb = if (rms > 1e-5f) (20.0 * log10(rms.toDouble())).toInt() else -60
+    val panelHeight = if (state.isCompactStyle) 68.dp else 94.dp
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .height(92.dp),
-        shape = RoundedCornerShape(20.dp),
+            .height(panelHeight),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         border = BorderStroke(1.25.dp, borderColor),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -234,51 +234,70 @@ private fun LiveTranscriptionPreviewPanel(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     when {
-                        isAiFormatting -> {
+                        isError -> {
                             Icon(
-                                imageVector = Icons.Rounded.AutoFixHigh,
+                                imageVector = Icons.Rounded.WarningAmber,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.tertiary,
+                                tint = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        isLoading || isFinalizing -> {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(12.dp),
+                                strokeWidth = 1.8.dp,
+                                color = if (isAiFormatting) {
+                                    MaterialTheme.colorScheme.tertiary
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
                             )
                         }
                         isListening -> {
                             PulsingAccentDot(color = MaterialTheme.colorScheme.primary)
-                        }
-                        phase == VoiceImePhase.Idle && lastCommittedPreview.isNotBlank() -> {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.tertiary),
-                            )
                         }
                         else -> {
                             Box(
                                 modifier = Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.outlineVariant),
+                                    .background(
+                                        if (lastCommittedPreview.isNotBlank()) {
+                                            MaterialTheme.colorScheme.tertiary
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant
+                                        },
+                                    ),
                             )
                         }
                     }
                     Text(
                         text = when {
-                            isAiFormatting -> "AI 整形中…"
+                            isError -> "エラー"
+                            isLoading -> "モデル読み込み中…"
+                            isAiFormatting -> statusMessage ?: "AI 整形中…"
                             isFinalizing -> "確定処理中…"
-                            isListening && speechActive -> "LIVE 認識中"
-                            isListening -> "LIVE プレビュー"
-                            lastCommittedPreview.isNotBlank() -> "直前の確定テキスト"
-                            else -> "リアルタイムプレビュー"
+                            isListening && state.isVoiceEditTarget -> "選択テキストを音声編集"
+                            isListening && speechActive -> "音声を検出中"
+                            isListening -> "話しかけてください"
+                            !state.warningMessage.isNullOrBlank() -> "AIフォールバック: ${state.warningMessage}"
+                            lastCommittedPreview.isNotBlank() -> "確定済み"
+                            else -> "タップして音声入力"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         color = when {
-                            isAiFormatting -> MaterialTheme.colorScheme.tertiary
+                            isError -> MaterialTheme.colorScheme.error
+                            !state.warningMessage.isNullOrBlank() && phase == VoiceImePhase.Idle ->
+                                MaterialTheme.colorScheme.error
+                            isAiFormatting || state.isVoiceEditTarget -> MaterialTheme.colorScheme.tertiary
                             isListening -> MaterialTheme.colorScheme.primary
                             lastCommittedPreview.isNotBlank() -> MaterialTheme.colorScheme.tertiary
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -286,12 +305,37 @@ private fun LiveTranscriptionPreviewPanel(
                     )
                 }
 
-                if (isListening) {
-                    Text(
-                        text = "$rmsDb dB",
-                        style = OhvMonoTelemetryStyle,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (isListening) {
+                        Text(
+                            text = "$rmsDb dB",
+                            style = OhvMonoTelemetryStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        if (state.canUndo && phase == VoiceImePhase.Idle) {
+                            CompactInlineChip(
+                                label = "戻す",
+                                icon = Icons.AutoMirrored.Rounded.Undo,
+                                onClick = onUndoClick,
+                            )
+                        }
+                        if (state.canSwapToRawTranscript && phase == VoiceImePhase.Idle) {
+                            CompactInlineChip(
+                                label = "原文",
+                                icon = Icons.Rounded.SwapHoriz,
+                                onClick = onSwapToRawClick,
+                            )
+                        }
+                        CompactInlineChip(
+                            label = "設定",
+                            icon = Icons.Rounded.Settings,
+                            onClick = onOpenSettingsClick,
+                        )
+                    }
                 }
             }
 
@@ -306,12 +350,16 @@ private fun LiveTranscriptionPreviewPanel(
                     val displayText = if (isListening) "$shownText▍" else shownText
                     Text(
                         text = displayText,
-                        style = MaterialTheme.typography.bodyLarge.copy(
+                        style = MaterialTheme.typography.bodyMedium.copy(
                             fontWeight = FontWeight.Medium,
                         ),
-                        color = MaterialTheme.colorScheme.onSurface.copy(
-                            alpha = if (isListening) 0.98f else 0.82f,
-                        ),
+                        color = if (isError) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(
+                                alpha = if (isListening) 0.98f else 0.84f,
+                            )
+                        },
                     )
                 } else {
                     Row(
@@ -320,17 +368,19 @@ private fun LiveTranscriptionPreviewPanel(
                     ) {
                         Text(
                             text = if (isListening) {
-                                "話しかけるとここにリアルタイム表示されます"
+                                "ここにリアルタイム文字起こしが表示されます"
                             } else {
-                                "マイクを押して話すとここに文字起こしが表示されます"
+                                "下のマイクを押して話すか、話し終えると自動確定します"
                             },
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         if (isListening) {
                             Box(
                                 modifier = Modifier
-                                    .size(width = 2.dp, height = 16.dp)
+                                    .size(width = 2.dp, height = 14.dp)
                                     .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.primary.copy(alpha = caretAlpha)),
                             )
@@ -338,6 +388,38 @@ private fun LiveTranscriptionPreviewPanel(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CompactInlineChip(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(12.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -502,6 +584,7 @@ private fun CenterVoiceHero(
     phase: VoiceImePhase,
     rms: Float,
     speechActive: Boolean,
+    isCompact: Boolean,
     onMicToggle: () -> Unit,
 ) {
     val isListening = phase == VoiceImePhase.Listening
@@ -510,7 +593,7 @@ private fun CenterVoiceHero(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(84.dp),
+            .height(if (isCompact) 66.dp else 78.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
@@ -803,38 +886,64 @@ private fun BottomUtilityRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        UtilityActionButton(
-            icon = Icons.Rounded.Language,
-            contentDescription = "キーボードを切り替え",
+        Surface(
             onClick = onSwitchKeyboardClick,
-        )
-
-        UtilityActionButton(
-            icon = Icons.Rounded.Close,
-            contentDescription = if (isListening) "音声入力をキャンセル" else "クリア",
-            onClick = onClearOrCancelClick,
-        )
-
-        UtilityActionButton(
-            icon = Icons.AutoMirrored.Rounded.Backspace,
-            contentDescription = "1文字削除",
-            onClick = onBackspaceClick,
-        )
-
-        FilledTonalIconButton(
-            onClick = onEnterClick,
-            modifier = Modifier.size(width = 68.dp, height = 48.dp),
             shape = CircleShape,
-            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            ),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.height(44.dp),
         ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardReturn,
-                contentDescription = "確定・改行",
-                modifier = Modifier.size(22.dp),
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Language,
+                    contentDescription = "キーボードを切り替え",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "キーボード",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            UtilityActionButton(
+                icon = Icons.Rounded.Close,
+                contentDescription = if (isListening) "音声入力をキャンセル" else "クリア",
+                onClick = onClearOrCancelClick,
             )
+
+            UtilityActionButton(
+                icon = Icons.AutoMirrored.Rounded.Backspace,
+                contentDescription = "1文字削除",
+                onClick = onBackspaceClick,
+            )
+
+            FilledTonalIconButton(
+                onClick = onEnterClick,
+                modifier = Modifier.size(width = 64.dp, height = 44.dp),
+                shape = CircleShape,
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardReturn,
+                    contentDescription = "確定・改行",
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
 }
@@ -847,7 +956,7 @@ private fun UtilityActionButton(
 ) {
     FilledTonalIconButton(
         onClick = onClick,
-        modifier = Modifier.size(48.dp),
+        modifier = Modifier.size(44.dp),
         shape = CircleShape,
         colors = IconButtonDefaults.filledTonalIconButtonColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -857,7 +966,7 @@ private fun UtilityActionButton(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.size(20.dp),
         )
     }
 }

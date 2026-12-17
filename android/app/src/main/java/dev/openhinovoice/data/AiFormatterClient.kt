@@ -41,21 +41,38 @@ object AiFormatterClient {
             "明らかな同音異義語の誤変換だけを自然な日本語に整えてください。" +
             "意味を変えたり、説明や前置きを付け加えたりせず、整形後のテキストのみを出力してください。"
 
+    const val DEFAULT_EDIT_SYSTEM_PROMPT =
+        "あなたは日本語テキスト編集エンジンです。" +
+            "ユーザーから与えられた「選択テキスト」を「音声指示」に従って自然に書き換えてください。" +
+            "説明や前置き、引用符は一切付けず、書き換え後のテキストのみを出力してください。"
+
     private const val CONNECT_TIMEOUT_MS = 5_000
     private const val READ_TIMEOUT_MS = 15_000
 
-    suspend fun formatIfEnabled(settings: OhvSettings, input: String): AiFormatResult {
+    suspend fun formatIfEnabled(
+        settings: OhvSettings,
+        input: String,
+        selectedText: String? = null,
+    ): AiFormatResult {
         val trimmed = input.trim()
         if (trimmed.isEmpty() || settings.aiProvider == "local-tier0") {
             return AiFormatResult(text = input, usedAi = false, elapsedMs = 0L)
+        }
+
+        val isVoiceEdit = settings.editMode && !selectedText.isNullOrBlank()
+        val systemPrompt = if (isVoiceEdit) DEFAULT_EDIT_SYSTEM_PROMPT else effectivePrompt(settings)
+        val userContent = if (isVoiceEdit) {
+            "【選択テキスト】\n${selectedText!!.trim()}\n\n【音声指示】\n$trimmed"
+        } else {
+            trimmed
         }
 
         return withContext(Dispatchers.IO) {
             val startNs = System.nanoTime()
             val result = runCatching {
                 when (settings.aiProvider) {
-                    "openai-compat" -> callOpenAiCompat(settings, trimmed)
-                    "anthropic" -> callAnthropic(settings, trimmed)
+                    "openai-compat" -> callOpenAiCompat(settings, userContent, systemPrompt)
+                    "anthropic" -> callAnthropic(settings, userContent, systemPrompt)
                     else -> trimmed
                 }
             }
@@ -126,7 +143,11 @@ object AiFormatterClient {
     private fun effectivePrompt(settings: OhvSettings): String =
         settings.aiCustomPrompt.trim().ifEmpty { DEFAULT_SYSTEM_PROMPT }
 
-    private fun callOpenAiCompat(settings: OhvSettings, input: String): String {
+    private fun callOpenAiCompat(
+        settings: OhvSettings,
+        input: String,
+        systemPrompt: String = effectivePrompt(settings),
+    ): String {
         val base = settings.aiBaseUrl.trim().trimEnd('/')
         require(base.isNotEmpty()) { "Base URL が未設定です" }
         val model = settings.aiModel.trim()
@@ -139,7 +160,7 @@ object AiFormatterClient {
             .put(
                 "messages",
                 JSONArray()
-                    .put(JSONObject().put("role", "system").put("content", effectivePrompt(settings)))
+                    .put(JSONObject().put("role", "system").put("content", systemPrompt))
                     .put(JSONObject().put("role", "user").put("content", input)),
             )
 
@@ -164,7 +185,11 @@ object AiFormatterClient {
         return content
     }
 
-    private fun callAnthropic(settings: OhvSettings, input: String): String {
+    private fun callAnthropic(
+        settings: OhvSettings,
+        input: String,
+        systemPrompt: String = effectivePrompt(settings),
+    ): String {
         val base = settings.aiBaseUrl.trim().trimEnd('/').ifEmpty { "https://api.anthropic.com/v1" }
         val model = settings.aiModel.trim()
         require(model.isNotEmpty()) { "モデル名が未設定です" }
@@ -176,7 +201,7 @@ object AiFormatterClient {
             .put("model", model)
             .put("max_tokens", 1024)
             .put("temperature", 0.1)
-            .put("system", effectivePrompt(settings))
+            .put("system", systemPrompt)
             .put(
                 "messages",
                 JSONArray().put(JSONObject().put("role", "user").put("content", input)),
@@ -233,13 +258,16 @@ object AiFormatterClient {
 
     private fun parseModelsJson(body: String): List<AiModelOption> {
         val json = JSONObject(body)
-        val data = json.optJSONArray("data") ?: return emptyList()
+        val data = json.optJSONArray("data") ?: json.optJSONArray("models") ?: return emptyList()
         return buildList(data.length()) {
             for (i in 0 until data.length()) {
                 val obj = data.optJSONObject(i) ?: continue
                 val id = obj.optString("id", "").trim()
+                    .ifEmpty { obj.optString("name", "").trim().removePrefix("models/") }
                 if (id.isEmpty()) continue
-                val displayName = obj.optString("display_name", "").trim().ifEmpty { id }
+                val displayName = obj.optString("display_name", "").trim()
+                    .ifEmpty { obj.optString("displayName", "").trim() }
+                    .ifEmpty { id }
                 add(AiModelOption(id = id, label = displayName))
             }
         }.distinctBy { it.id }.sortedBy { it.id }

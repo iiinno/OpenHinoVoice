@@ -3,6 +3,7 @@ package dev.openhinovoice.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -44,6 +46,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.openhinovoice.data.HistoryEntry
+import dev.openhinovoice.data.OhvHistoryStore
 import dev.openhinovoice.ui.theme.OhvMonoTelemetryStyle
 
 private enum class HistoryFilterMode(val label: String) {
@@ -103,8 +106,29 @@ fun HistoryScreen(
                 )
             }
             if (entries.isNotEmpty()) {
-                TextButton(onClick = onClearAll) {
-                    Text("全クリア")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = {
+                            val exportText = OhvHistoryStore.exportAsPlainText(filtered.ifEmpty { entries })
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "OpenHinoVoice 履歴")
+                                putExtra(Intent.EXTRA_TEXT, exportText)
+                            }
+                            runCatching {
+                                context.startActivity(Intent.createChooser(shareIntent, "履歴をエクスポート"))
+                            }
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = "履歴をエクスポート",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = onClearAll) {
+                        Text("全クリア")
+                    }
                 }
             }
         }
