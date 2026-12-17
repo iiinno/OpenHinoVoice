@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -213,11 +214,12 @@ fun SettingsScreen(
                         }
                     },
                     shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     modifier = Modifier
                         .weight(1f)
                         .height(44.dp),
                 ) {
-                    Text("キーボード設定")
+                    Text("キーボード設定", maxLines = 1)
                 }
                 FilledTonalButton(
                     onClick = {
@@ -239,11 +241,12 @@ fun SettingsScreen(
                         }
                     },
                     shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     modifier = Modifier
                         .weight(1f)
                         .height(44.dp),
                 ) {
-                    Text("OS 音声認識設定")
+                    Text("OS 音声認識", maxLines = 1)
                 }
             }
         }
@@ -281,9 +284,9 @@ fun SettingsScreen(
             )
         }
 
-        // 音声検出（VAD）
+        // マイク・音声検出（VAD）
         SettingsSectionCard(
-            title = "音声検出（VAD）",
+            title = "マイク・音声検出（VAD）",
             icon = Icons.Rounded.Mic,
             headerAction = {
                 TextButton(
@@ -291,6 +294,8 @@ fun SettingsScreen(
                         val defaults = OhvSettings()
                         onUpdateSettings(
                             settings.copy(
+                                micGain = defaults.micGain,
+                                micSource = defaults.micSource,
                                 vadAutoCommit = defaults.vadAutoCommit,
                                 vadSilenceMs = defaults.vadSilenceMs,
                                 vadThreshold = defaults.vadThreshold,
@@ -303,6 +308,84 @@ fun SettingsScreen(
                 }
             },
         ) {
+            // マイク感度（入力ゲイン）
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "マイク感度（入力ゲイン）",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "声が小さい・精度が低い場合は高めに設定（ソフトリミッター付き）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Text(
+                            text = String.format(java.util.Locale.US, "%.1fx", settings.micGain),
+                            style = OhvMonoTelemetryStyle,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                Slider(
+                    value = settings.micGain.coerceIn(0.5f, 4.0f),
+                    onValueChange = { raw ->
+                        val snapped = ((raw * 10f).roundToInt() / 10f).coerceIn(0.5f, 4.0f)
+                        onUpdateSettings(settings.copy(micGain = snapped))
+                    },
+                    valueRange = 0.5f..4.0f,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(1.0f to "1.0x", 1.8f to "1.8x (標準)", 2.5f to "2.5x", 3.5f to "3.5x").forEach { (gain, label) ->
+                        FilterChip(
+                            selected = kotlin.math.abs(settings.micGain - gain) < 0.05f,
+                            onClick = { onUpdateSettings(settings.copy(micGain = gain)) },
+                            shape = CircleShape,
+                            label = { Text(label) },
+                        )
+                    }
+                }
+            }
+
+            // マイク入力ソース
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "マイク入力ソース",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+                val micSources = listOf(
+                    "mic" to "標準マイク（AGC有）",
+                    "voice_recognition" to "音声認識用（生音）",
+                )
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    micSources.forEachIndexed { index, (value, label) ->
+                        SegmentedButton(
+                            selected = settings.micSource == value,
+                            onClick = { onUpdateSettings(settings.copy(micSource = value)) },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = micSources.size,
+                            ),
+                        ) {
+                            Text(label, maxLines = 1)
+                        }
+                    }
+                }
+            }
+
             SettingsToggleRow(
                 title = "VAD 自動確定",
                 subtitle = "話終わりの無音を検知して自動で確定",
