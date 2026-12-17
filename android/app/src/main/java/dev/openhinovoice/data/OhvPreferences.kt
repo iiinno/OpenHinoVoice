@@ -15,7 +15,7 @@ data class OhvSettings(
     // Voice & VAD
     val vadAutoCommit: Boolean = true,
     val vadSilenceMs: Int = 900,
-    val vadThreshold: Float = 0.015f,
+    val vadThreshold: Float = 0.008f,
     val maxRecordingMinutes: Int = 5,
     // Tier-0 fast formatting
     val enableFormatter: Boolean = true,

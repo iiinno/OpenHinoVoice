@@ -69,6 +69,7 @@ data class VoiceImeUiState(
     val phase: VoiceImePhase = VoiceImePhase.Idle,
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val partialText: String = "",
+    val lastCommittedPreview: String = "",
     val statusMessage: String? = null,
     val rms: Float = 0f,
     val speechActive: Boolean = false,
@@ -558,7 +559,12 @@ class OhvInputMethodService :
             var usedAi = false
             var totalElapsedMs = finish.elapsedMs
             if (finalCommitted.isNotBlank() && finalizeSettings.aiProvider != "local-tier0") {
-                _uiState.update { it.copy(statusMessage = "AI 整形中…") }
+                _uiState.update {
+                    it.copy(
+                        partialText = finalCommitted,
+                        statusMessage = "AI 整形中…",
+                    )
+                }
                 val aiOutcome = AiFormatterClient.formatIfEnabled(finalizeSettings, finalCommitted)
                 finalCommitted = aiOutcome.text
                 usedAi = aiOutcome.usedAi
@@ -621,6 +627,7 @@ class OhvInputMethodService :
 
         _uiState.update {
             it.copy(
+                lastCommittedPreview = committedText,
                 canUndo = lastCommittedText.isNotEmpty(),
                 canSwapToRawTranscript = lastRawText.isNotEmpty() && lastRawText != lastCommittedText,
             )
@@ -721,6 +728,7 @@ class OhvInputMethodService :
         _uiState.update {
             it.copy(
                 partialText = "",
+                lastCommittedPreview = "",
                 statusMessage = null,
                 canUndo = false,
                 canSwapToRawTranscript = false,

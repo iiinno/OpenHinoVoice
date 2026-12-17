@@ -448,10 +448,12 @@ impl LinearDownsampler16k {
     }
 }
 
-/// Minimum 16 kHz samples buffered before emitting the first live streaming partial (0.5 s).
-const STREAMING_MIN_SAMPLES: usize = 8_000;
-/// Minimum new 16 kHz samples between incremental streaming partial ticks (350 ms).
-const STREAMING_PARTIAL_STEP_SAMPLES: usize = 5_600;
+/// Minimum 16 kHz samples buffered before emitting the first live streaming partial (0.4 s).
+const STREAMING_MIN_SAMPLES: usize = 6_400;
+/// Minimum new 16 kHz samples between incremental streaming partial ticks (300 ms).
+const STREAMING_PARTIAL_STEP_SAMPLES: usize = 4_800;
+/// Minimum RMS floor for triggering live partial preview even when strict VAD threshold isn't crossed yet.
+const STREAMING_PARTIAL_RMS_FLOOR: f32 = 0.0025;
 
 struct AudioState {
     config: MobileConfig,
@@ -858,7 +860,13 @@ impl MobileVoiceEngine {
                 && guard.silence_samples >= close_samples;
 
             if !should_auto_commit {
-                let maybe_partial_pcm = if guard.speech_detected
+                let has_preview_energy = if guard.speech_detected || rms >= STREAMING_PARTIAL_RMS_FLOOR {
+                    true
+                } else {
+                    let window_start = guard.pcm_buffer.len().saturating_sub(STREAMING_PARTIAL_STEP_SAMPLES);
+                    compute_rms(&guard.pcm_buffer[window_start..]) >= STREAMING_PARTIAL_RMS_FLOOR
+                };
+                let maybe_partial_pcm = if has_preview_energy
                     && self.model_loaded.load(Ordering::Acquire)
                     && guard.pcm_buffer.len() >= STREAMING_MIN_SAMPLES
                     && guard.pcm_buffer.len().saturating_sub(guard.last_partial_samples)
