@@ -3,7 +3,6 @@ package dev.openhinovoice.ime
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -15,11 +14,9 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -32,7 +29,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -81,7 +77,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.openhinovoice.ui.theme.OhvM3eMotion
 import dev.openhinovoice.ui.theme.OhvMonoTelemetryStyle
 import kotlin.math.PI
 import kotlin.math.log10
@@ -101,11 +96,6 @@ fun VoiceImeStrip(
     modifier: Modifier = Modifier,
 ) {
     val isSetupIncomplete = !state.hasRecordAudioPermission || !state.isModelAvailable
-    val showLivePreview = !isSetupIncomplete && (
-        state.phase == VoiceImePhase.Listening ||
-            state.phase == VoiceImePhase.Finalizing ||
-            state.partialText.isNotBlank()
-        )
 
     Surface(
         modifier = modifier
@@ -122,7 +112,6 @@ fun VoiceImeStrip(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .animateContentSize(animationSpec = OhvM3eMotion.expressiveSpatial())
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -133,33 +122,24 @@ fun VoiceImeStrip(
                 onOpenSettingsClick = onOpenSettingsClick,
             )
 
-            AnimatedVisibility(
-                visible = showLivePreview,
-                enter = fadeIn(tween(150)) + expandVertically(OhvM3eMotion.expressiveSpatial()),
-                exit = fadeOut(tween(120)) + shrinkVertically(OhvM3eMotion.expressiveSpatial()),
-            ) {
-                LiveTranscriptionPreviewPanel(
-                    phase = state.phase,
-                    partialText = state.partialText,
-                    statusMessage = state.statusMessage,
-                    rms = state.rms,
-                    speechActive = state.speechActive,
-                )
-            }
-
-            AnimatedVisibility(
-                visible = isSetupIncomplete,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically(),
-            ) {
+            if (isSetupIncomplete) {
                 MissingRequirementBanner(
                     hasPermission = state.hasRecordAudioPermission,
                     isModelAvailable = state.isModelAvailable,
                     onOpenSettingsClick = onOpenSettingsClick,
                 )
-            }
+            } else {
+                // Always-mounted stable-height live preview panel so InputMethodService
+                // never clips or jumps when transitioning between Idle and Listening.
+                LiveTranscriptionPreviewPanel(
+                    phase = state.phase,
+                    partialText = state.partialText,
+                    lastCommittedPreview = state.lastCommittedPreview,
+                    statusMessage = state.statusMessage,
+                    rms = state.rms,
+                    speechActive = state.speechActive,
+                )
 
-            if (!isSetupIncomplete) {
                 CenterVoiceHero(
                     phase = state.phase,
                     rms = state.rms,
@@ -188,16 +168,24 @@ fun VoiceImeStrip(
 private fun LiveTranscriptionPreviewPanel(
     phase: VoiceImePhase,
     partialText: String,
+    lastCommittedPreview: String,
     statusMessage: String?,
     rms: Float,
     speechActive: Boolean,
 ) {
     val isListening = phase == VoiceImePhase.Listening
-    val isAiFormatting = phase == VoiceImePhase.Finalizing && statusMessage?.contains("AI") == true
+    val isFinalizing = phase == VoiceImePhase.Finalizing
+    val isAiFormatting = isFinalizing && statusMessage?.contains("AI") == true
     val scrollState = rememberScrollState()
 
-    LaunchedEffect(partialText) {
-        if (partialText.isNotEmpty()) {
+    val shownText = when {
+        partialText.isNotBlank() -> partialText
+        phase == VoiceImePhase.Idle && lastCommittedPreview.isNotBlank() -> lastCommittedPreview
+        else -> ""
+    }
+
+    LaunchedEffect(shownText) {
+        if (shownText.isNotEmpty()) {
             scrollState.animateScrollTo(scrollState.maxValue)
         }
     }
@@ -216,8 +204,8 @@ private fun LiveTranscriptionPreviewPanel(
     val borderColor by animateColorAsState(
         targetValue = when {
             isAiFormatting -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.65f)
-            isListening && speechActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-            isListening -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            isListening && speechActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+            isListening -> MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
             else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
         },
         animationSpec = tween(180),
@@ -227,7 +215,9 @@ private fun LiveTranscriptionPreviewPanel(
     val rmsDb = if (rms > 1e-5f) (20.0 * log10(rms.toDouble())).toInt() else -60
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(92.dp),
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         border = BorderStroke(1.25.dp, borderColor),
@@ -235,8 +225,8 @@ private fun LiveTranscriptionPreviewPanel(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -247,29 +237,51 @@ private fun LiveTranscriptionPreviewPanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (isAiFormatting) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoFixHigh,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    } else if (isListening) {
-                        PulsingAccentDot(color = MaterialTheme.colorScheme.primary)
+                    when {
+                        isAiFormatting -> {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoFixHigh,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        isListening -> {
+                            PulsingAccentDot(color = MaterialTheme.colorScheme.primary)
+                        }
+                        phase == VoiceImePhase.Idle && lastCommittedPreview.isNotBlank() -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.tertiary),
+                            )
+                        }
+                        else -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.outlineVariant),
+                            )
+                        }
                     }
                     Text(
                         text = when {
                             isAiFormatting -> "AI 整形中…"
-                            phase == VoiceImePhase.Finalizing -> "確定処理中…"
-                            speechActive -> "LIVE 認識中"
-                            else -> "LIVE プレビュー"
+                            isFinalizing -> "確定処理中…"
+                            isListening && speechActive -> "LIVE 認識中"
+                            isListening -> "LIVE プレビュー"
+                            lastCommittedPreview.isNotBlank() -> "直前の確定テキスト"
+                            else -> "リアルタイムプレビュー"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = if (isAiFormatting) {
-                            MaterialTheme.colorScheme.tertiary
-                        } else {
-                            MaterialTheme.colorScheme.primary
+                        color = when {
+                            isAiFormatting -> MaterialTheme.colorScheme.tertiary
+                            isListening -> MaterialTheme.colorScheme.primary
+                            lastCommittedPreview.isNotBlank() -> MaterialTheme.colorScheme.tertiary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
                     )
                 }
@@ -286,19 +298,19 @@ private fun LiveTranscriptionPreviewPanel(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp, max = 108.dp)
+                    .weight(1f)
                     .verticalScroll(scrollState),
                 contentAlignment = Alignment.TopStart,
             ) {
-                if (partialText.isNotBlank()) {
-                    val displayText = if (isListening) "$partialText▍" else partialText
+                if (shownText.isNotBlank()) {
+                    val displayText = if (isListening) "$shownText▍" else shownText
                     Text(
                         text = displayText,
                         style = MaterialTheme.typography.bodyLarge.copy(
                             fontWeight = FontWeight.Medium,
                         ),
                         color = MaterialTheme.colorScheme.onSurface.copy(
-                            alpha = if (isListening) 0.96f else 0.85f,
+                            alpha = if (isListening) 0.98f else 0.82f,
                         ),
                     )
                 } else {
@@ -307,7 +319,11 @@ private fun LiveTranscriptionPreviewPanel(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
-                            text = "話しかけるとここにリアルタイム表示されます",
+                            text = if (isListening) {
+                                "話しかけるとここにリアルタイム表示されます"
+                            } else {
+                                "マイクを押して話すとここに文字起こしが表示されます"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                         )
