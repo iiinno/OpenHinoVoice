@@ -71,6 +71,12 @@ object AiFormatterClient {
             val startNs = System.nanoTime()
             val result = runCatching {
                 when (settings.aiProvider) {
+                    "chatgpt" -> ChatGptAuthClient.formatText(
+                        model = settings.aiChatGptModel.ifBlank { ChatGptAuthClient.DEFAULT_MODEL },
+                        instructions = systemPrompt,
+                        input = userContent,
+                        fast = settings.aiFast,
+                    )
                     "openai-compat" -> callOpenAiCompat(settings, userContent, systemPrompt)
                     "anthropic" -> callAnthropic(settings, userContent, systemPrompt)
                     else -> trimmed
@@ -103,6 +109,12 @@ object AiFormatterClient {
             val sample = "えーと今日はいい天気ですね"
             val result = runCatching {
                 when (settings.aiProvider) {
+                    "chatgpt" -> ChatGptAuthClient.formatText(
+                        model = settings.aiChatGptModel.ifBlank { ChatGptAuthClient.DEFAULT_MODEL },
+                        instructions = effectivePrompt(settings),
+                        input = sample,
+                        fast = settings.aiFast,
+                    )
                     "openai-compat" -> callOpenAiCompat(settings, sample)
                     "anthropic" -> callAnthropic(settings, sample)
                     else -> "ルール整形モード（オフライン・接続不要）"
@@ -132,6 +144,7 @@ object AiFormatterClient {
         return withContext(Dispatchers.IO) {
             runCatching {
                 when (settings.aiProvider) {
+                    "chatgpt" -> ChatGptAuthClient.listModels()
                     "openai-compat" -> fetchOpenAiModels(settings)
                     "anthropic" -> fetchAnthropicModels(settings)
                     else -> emptyList()
@@ -163,6 +176,9 @@ object AiFormatterClient {
                     .put(JSONObject().put("role", "system").put("content", systemPrompt))
                     .put(JSONObject().put("role", "user").put("content", input)),
             )
+        if (settings.aiFast && base.contains("api.openai.com")) {
+            payload.put("service_tier", "priority")
+        }
 
         val headers = buildMap {
             put("Content-Type", "application/json")

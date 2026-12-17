@@ -18,7 +18,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Login
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
@@ -28,6 +32,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -42,6 +47,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -49,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import dev.openhinovoice.data.AiConnectionTestResult
 import dev.openhinovoice.data.AiFormatterClient
 import dev.openhinovoice.data.AiModelOption
+import dev.openhinovoice.data.ChatGptAuthClient
 import dev.openhinovoice.data.OhvSettings
 import kotlinx.coroutines.launch
 
@@ -58,6 +65,7 @@ fun AiFormatScreen(
     settings: OhvSettings,
     onUpdateSettings: (OhvSettings) -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showApiKey by remember { mutableStateOf(false) }
     var models by remember { mutableStateOf<List<AiModelOption>>(emptyList()) }
@@ -65,9 +73,13 @@ fun AiFormatScreen(
     var modelsError by remember { mutableStateOf<String?>(null) }
     var testingConnection by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<AiConnectionTestResult?>(null) }
+    var chatGptStatus by remember { mutableStateOf(ChatGptAuthClient.status(context)) }
+    var chatGptBusy by remember { mutableStateOf(false) }
+    var chatGptError by remember { mutableStateOf<String?>(null) }
 
     val providers = listOf(
         "local-tier0" to "ルール整形（LLM なし）",
+        "chatgpt" to "ChatGPT でログイン",
         "openai-compat" to "OpenAI 互換 API",
         "anthropic" to "Anthropic 互換 API",
     )
@@ -202,7 +214,12 @@ fun AiFormatScreen(
                                 )
                                 onUpdateSettings(next)
                                 testResult = null
+                                models = emptyList()
                                 modelsError = null
+                                chatGptError = null
+                                if (value == "chatgpt") {
+                                    chatGptStatus = ChatGptAuthClient.status(context)
+                                }
                             },
                             shape = CircleShape,
                             label = { Text(label) },
@@ -217,74 +234,301 @@ fun AiFormatScreen(
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     ) {
                         Text(
-                            text = "句読点・フィラー除去・辞書置換のみ（完全オフライン / < 0.1ms）。Sarashina・OpenAI・ローカル LLM を使う場合は「OpenAI 互換 API」を選択してください。",
+                            text = "句読点・フィラー除去・辞書置換のみ（完全オフライン / < 0.1ms）。ChatGPT アカウントや Sarashina・OpenAI・ローカル LLM を使う場合は上のチップから選択してください。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(12.dp),
                         )
                     }
                 } else {
-                    OutlinedTextField(
-                        value = settings.aiBaseUrl,
-                        onValueChange = { onUpdateSettings(settings.copy(aiBaseUrl = it)) },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = fieldColors,
-                        label = { Text("Base URL") },
-                        placeholder = {
-                            Text(
-                                if (settings.aiProvider == "anthropic") {
-                                    "https://api.anthropic.com/v1"
+                    if (settings.aiProvider == "chatgpt") {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            ),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                if (!chatGptStatus.signedIn) {
+                                    Text(
+                                        text = "ChatGPT の Plus / Pro プランの範囲で整形します。OpenHinoVoice の追加料金はかかりません。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Button(
+                                        onClick = {
+                                            scope.launch {
+                                                chatGptBusy = true
+                                                chatGptError = null
+                                                val res = ChatGptAuthClient.signIn(context)
+                                                res.fold(
+                                                    onSuccess = { st ->
+                                                        chatGptStatus = st
+                                                        val updated = if (settings.aiChatGptModel.isBlank()) {
+                                                            settings.copy(aiChatGptModel = ChatGptAuthClient.DEFAULT_MODEL)
+                                                                .also(onUpdateSettings)
+                                                        } else {
+                                                            settings
+                                                        }
+                                                        refreshModels(updated)
+                                                    },
+                                                    onFailure = { err ->
+                                                        chatGptError = err.message ?: "ChatGPT ログインに失敗しました"
+                                                        chatGptStatus = ChatGptAuthClient.status(context)
+                                                    },
+                                                )
+                                                chatGptBusy = false
+                                            }
+                                        },
+                                        enabled = !chatGptBusy,
+                                        shape = CircleShape,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.Login,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.size(8.dp))
+                                        Text(
+                                            text = if (chatGptBusy) {
+                                                "ブラウザでログイン完了を待機中…"
+                                            } else {
+                                                "ブラウザで ChatGPT にログイン"
+                                            },
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    if (chatGptBusy) {
+                                        TextButton(
+                                            onClick = { ChatGptAuthClient.cancelSignIn() },
+                                            modifier = Modifier.align(Alignment.End),
+                                        ) {
+                                            Text("ログインをキャンセル")
+                                        }
+                                    }
                                 } else {
-                                    "https://api.sarashina.ai/v1 など"
-                                },
-                            )
-                        },
-                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = null,
+                                            tint = if (chatGptStatus.planUsage) {
+                                                MaterialTheme.colorScheme.tertiary
+                                            } else {
+                                                MaterialTheme.colorScheme.error
+                                            },
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = chatGptStatus.email.ifBlank { "ChatGPT ログイン済み" },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Text(
+                                                text = if (chatGptStatus.planUsage) {
+                                                    "ChatGPT プラン利用中"
+                                                } else {
+                                                    "プラン利用権限が未許可です。再ログインして許可してください"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (chatGptStatus.planUsage) {
+                                                    MaterialTheme.colorScheme.tertiary
+                                                } else {
+                                                    MaterialTheme.colorScheme.error
+                                                },
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { ChatGptAuthClient.openUsagePage(context) },
+                                            shape = CircleShape,
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(Modifier.size(4.dp))
+                                            Text("利用状況", maxLines = 1, softWrap = false)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    chatGptBusy = true
+                                                    chatGptError = null
+                                                    ChatGptAuthClient.signOut(context).onFailure { err ->
+                                                        chatGptError = err.message
+                                                    }
+                                                    chatGptStatus = ChatGptAuthClient.status(context)
+                                                    models = emptyList()
+                                                    testResult = null
+                                                    chatGptBusy = false
+                                                }
+                                            },
+                                            enabled = !chatGptBusy,
+                                            shape = CircleShape,
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(Modifier.size(4.dp))
+                                            Text("ログアウト", maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                }
 
-                    OutlinedTextField(
-                        value = settings.aiApiKey,
-                        onValueChange = { onUpdateSettings(settings.copy(aiApiKey = it)) },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = fieldColors,
-                        label = { Text("API キー") },
-                        placeholder = {
-                            Text(
-                                if (settings.aiProvider == "anthropic") {
-                                    "sk-ant-..."
-                                } else {
-                                    "ローカルサーバーで不要な場合は空欄"
-                                },
-                            )
-                        },
-                        visualTransformation = if (showApiKey) {
-                            VisualTransformation.None
-                        } else {
-                            PasswordVisualTransformation()
-                        },
-                        trailingIcon = {
-                            IconButton(onClick = { showApiKey = !showApiKey }) {
-                                Icon(
-                                    imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    contentDescription = if (showApiKey) "隠す" else "表示",
-                                )
+                                chatGptError?.let { err ->
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.errorContainer,
+                                    ) {
+                                        Text(
+                                            text = err,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.padding(10.dp),
+                                        )
+                                    }
+                                }
                             }
-                        },
-                    )
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = settings.aiBaseUrl,
+                            onValueChange = { onUpdateSettings(settings.copy(aiBaseUrl = it)) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = fieldColors,
+                            label = { Text("Base URL") },
+                            placeholder = {
+                                Text(
+                                    if (settings.aiProvider == "anthropic") {
+                                        "https://api.anthropic.com/v1"
+                                    } else {
+                                        "https://api.sarashina.ai/v1 など"
+                                    },
+                                )
+                            },
+                        )
 
+                        OutlinedTextField(
+                            value = settings.aiApiKey,
+                            onValueChange = { onUpdateSettings(settings.copy(aiApiKey = it)) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = fieldColors,
+                            label = { Text("API キー") },
+                            placeholder = {
+                                Text(
+                                    if (settings.aiProvider == "anthropic") {
+                                        "sk-ant-..."
+                                    } else {
+                                        "ローカルサーバーで不要な場合は空欄"
+                                    },
+                                )
+                            },
+                            visualTransformation = if (showApiKey) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                IconButton(onClick = { showApiKey = !showApiKey }) {
+                                    Icon(
+                                        imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = if (showApiKey) "隠す" else "表示",
+                                    )
+                                }
+                            },
+                        )
+                    }
+
+                    val activeModel = if (settings.aiProvider == "chatgpt") {
+                        settings.aiChatGptModel
+                    } else {
+                        settings.aiModel
+                    }
                     OutlinedTextField(
-                        value = settings.aiModel,
-                        onValueChange = { onUpdateSettings(settings.copy(aiModel = it)) },
+                        value = activeModel,
+                        onValueChange = { value ->
+                            onUpdateSettings(
+                                if (settings.aiProvider == "chatgpt") {
+                                    settings.copy(aiChatGptModel = value)
+                                } else {
+                                    settings.copy(aiModel = value)
+                                },
+                            )
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                         colors = fieldColors,
                         label = { Text("モデル名") },
-                        placeholder = { Text("例: sarashina3-nano / gpt-4o-mini") },
+                        placeholder = {
+                            Text(
+                                if (settings.aiProvider == "chatgpt") {
+                                    "例: gpt-5.4-mini / gpt-5.4-nano"
+                                } else {
+                                    "例: sarashina3-nano / gpt-4o-mini"
+                                },
+                            )
+                        },
                     )
+
+                    if (settings.aiProvider == "chatgpt" ||
+                        (settings.aiProvider == "openai-compat" && settings.aiBaseUrl.contains("api.openai.com"))
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Fast モード（優先処理）",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = "応答を高速化（OpenAI / ChatGPT の利用枠消費は 2 倍になります）",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = settings.aiFast,
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings(settings.copy(aiFast = enabled))
+                                },
+                            )
+                        }
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -356,8 +600,13 @@ fun AiFormatScreen(
                             }
 
                             if (models.isNotEmpty()) {
-                                val query = settings.aiModel.trim().lowercase()
-                                val exact = models.any { it.id == settings.aiModel.trim() }
+                                val currentModel = if (settings.aiProvider == "chatgpt") {
+                                    settings.aiChatGptModel
+                                } else {
+                                    settings.aiModel
+                                }
+                                val query = currentModel.trim().lowercase()
+                                val exact = models.any { it.id == currentModel.trim() }
                                 val visible = if (query.isEmpty() || exact) {
                                     models.take(16)
                                 } else {
@@ -369,8 +618,16 @@ fun AiFormatScreen(
                                 ) {
                                     visible.forEach { option ->
                                         FilterChip(
-                                            selected = settings.aiModel.trim() == option.id,
-                                            onClick = { onUpdateSettings(settings.copy(aiModel = option.id)) },
+                                            selected = currentModel.trim() == option.id,
+                                            onClick = {
+                                                onUpdateSettings(
+                                                    if (settings.aiProvider == "chatgpt") {
+                                                        settings.copy(aiChatGptModel = option.id)
+                                                    } else {
+                                                        settings.copy(aiModel = option.id)
+                                                    },
+                                                )
+                                            },
                                             shape = CircleShape,
                                             label = { Text(option.label) },
                                         )
