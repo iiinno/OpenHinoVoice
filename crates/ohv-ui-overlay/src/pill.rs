@@ -115,7 +115,7 @@ impl VoiceOverlayPill {
             }
             OverlayState::Transcribing => {
                 let w = match self.hud_style {
-                    HudStyle::Minimal => 116.0,
+                    HudStyle::Minimal => 136.0,
                     HudStyle::Compact => 176.0,
                     HudStyle::Standard => 212.0,
                 };
@@ -267,6 +267,7 @@ impl Render for VoiceOverlayPill {
             .h(height)
             .px(if is_idle { px(0.0) } else { px(16.0) })
             .rounded(radius)
+            .overflow_hidden()
             .bg(bg)
             .text_color(fg)
             .border_1()
@@ -278,16 +279,23 @@ impl Render for VoiceOverlayPill {
             OverlayState::Listening { partial_text } => {
                 pill = pill.child(self.waveform.render_bars(fg));
                 if self.hud_style != HudStyle::Minimal {
+                    let max_chars = match self.hud_style {
+                        HudStyle::Compact => 22,
+                        HudStyle::Standard => 24,
+                        HudStyle::Minimal => 0,
+                    };
+                    let caption = if partial_text.is_empty() {
+                        "聞いています...".to_string()
+                    } else {
+                        truncate_tail_chars(partial_text, max_chars)
+                    };
                     pill = pill.child(
                         div()
                             .flex_1()
-                            .truncate()
+                            .min_w_0()
+                            .overflow_hidden()
                             .text_size(theme.typography.body_medium.font_size)
-                            .child(if partial_text.is_empty() {
-                                "聞いています...".to_string()
-                            } else {
-                                partial_text.clone()
-                            }),
+                            .child(caption),
                     );
                     if self.hud_style == HudStyle::Standard {
                         if let Some(infer_ms) = self.last_partial_infer_ms {
@@ -344,6 +352,20 @@ impl Render for VoiceOverlayPill {
     }
 }
 
+/// Preserves the newest trailing characters of live streaming captions, prefixing `"…"` when clipped.
+pub(crate) fn truncate_tail_chars(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let tail: String = text.chars().skip(count.saturating_sub(keep)).collect();
+    format!("…{tail}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,5 +399,28 @@ mod tests {
         }
         assert!(pill.springs_settled());
         assert!(!pill.is_animating());
+    }
+
+    #[test]
+    fn truncate_tail_chars_preserves_newest_japanese_text() {
+        assert_eq!(truncate_tail_chars("こんにちは", 10), "こんにちは");
+        assert_eq!(truncate_tail_chars("こんにちは", 5), "こんにちは");
+        assert_eq!(
+            truncate_tail_chars("あいうえおかきくけこ", 6),
+            "…かきくけこ"
+        );
+        assert_eq!(truncate_tail_chars("abc", 1), "…");
+        assert_eq!(truncate_tail_chars("abc", 0), "");
+    }
+
+    #[test]
+    fn minimal_transcribing_width_fits_label() {
+        let mut pill = VoiceOverlayPill::new();
+        pill.set_hud_style(HudStyle::Minimal);
+        pill.apply_event(OverlayEvent::TranscribingStarted);
+        for _ in 0..240 {
+            pill.tick(1.0 / 120.0, 0.0);
+        }
+        assert!((pill.current_width() - 136.0).abs() < 0.5);
     }
 }

@@ -2,10 +2,11 @@
 //!
 //! Embeds the official 16-bit 44.1kHz mono PCM WAV cues from `assets/sounds/`
 //! (`classic`, `soft`, `minimal`, `rich`), applies perceptual quadratic volume
-//! scaling, and plays them asynchronously via PipeWire/PulseAudio/ALSA on Linux
-//! or WinMM on Windows.
+//! scaling, and plays them asynchronously via a single persistent worker thread
+//! with latest-only coalescing so rapid previews never spawn unbounded threads
+//! or audio player processes.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 
 use crate::storage::AppConfig;
@@ -18,6 +19,70 @@ pub enum SoundCue {
     Commit,
     Cancel,
     Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SoundRequest {
+    sound_set: String,
+    volume: u8,
+    cue: SoundCue,
+}
+
+/// Latest-only coalescing slot: pushing a new request replaces any unplayed pending
+/// request so rapid slider drags play only the most recent preview.
+struct LatestSlot<T> {
+    pending: Mutex<Option<T>>,
+    cv: Condvar,
+}
+
+impl<T> LatestSlot<T> {
+    fn new() -> Self {
+        Self {
+            pending: Mutex::new(None),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn push(&self, item: T) {
+        let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(item);
+        self.cv.notify_one();
+    }
+
+    fn take_blocking(&self) -> T {
+        let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(item) = guard.take() {
+                return item;
+            }
+            guard = self.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    #[cfg(test)]
+    fn try_take(&self) -> Option<T> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
+fn sound_slot() -> &'static Arc<LatestSlot<SoundRequest>> {
+    static SLOT: OnceLock<Arc<LatestSlot<SoundRequest>>> = OnceLock::new();
+    SLOT.get_or_init(|| {
+        let slot = Arc::new(LatestSlot::<SoundRequest>::new());
+        let worker_slot = Arc::clone(&slot);
+        if let Err(err) = thread::Builder::new()
+            .name("ohv-sound".to_string())
+            .spawn(move || loop {
+                let req = worker_slot.take_blocking();
+                let raw = cue_wav_bytes(&req.sound_set, req.cue);
+                let wav = scale_wav(raw, req.volume);
+                play_wav_blocking(&wav);
+            })
+        {
+            eprintln!("[ohv-sound] failed to spawn sound worker thread: {err}");
+        }
+        slot
+    })
 }
 
 fn cue_wav_bytes(sound_set: &str, cue: SoundCue) -> &'static [u8] {
@@ -81,15 +146,16 @@ fn find_data_chunk(w: &[u8]) -> Option<std::ops::Range<usize>> {
         return None;
     }
     let mut pos = 12usize;
-    while pos + 8 <= w.len() {
+    while pos.checked_add(8).is_some_and(|hdr_end| hdr_end <= w.len()) {
         let id = &w[pos..pos + 4];
         let len = u32::from_le_bytes([w[pos + 4], w[pos + 5], w[pos + 6], w[pos + 7]]) as usize;
         let start = pos + 8;
-        let end = (start + len).min(w.len());
+        let end = start.saturating_add(len).min(w.len());
         if id == b"data" {
             return Some(start..end);
         }
-        pos = start + len + (len & 1);
+        let padded = len.checked_add(len & 1)?;
+        pos = start.checked_add(padded)?;
     }
     None
 }
@@ -110,28 +176,23 @@ pub fn play_cue(sound_set: &str, volume: u8, cue: SoundCue) {
     if volume == 0 {
         return;
     }
-    let raw = cue_wav_bytes(sound_set, cue);
-    let wav = scale_wav(raw, volume);
-    thread::Builder::new()
-        .name("ohv-sound".to_string())
-        .spawn(move || {
-            play_wav_blocking(&wav);
-        })
-        .ok();
+    sound_slot().push(SoundRequest {
+        sound_set: sound_set.to_string(),
+        volume: volume.min(100),
+        cue,
+    });
 }
 
 #[cfg(target_os = "linux")]
 fn play_wav_blocking(wav: &[u8]) {
     use std::process::{Command, Stdio};
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(std::path::PathBuf::from)
         .filter(|p| p.is_dir())
         .unwrap_or_else(std::env::temp_dir);
-    let tmp_path = dir.join(format!("ohv-sound-{pid}-{seq}.wav"));
+    let tmp_path = dir.join(format!("ohv-sound-{pid}.wav"));
 
     if std::fs::write(&tmp_path, wav).is_err() {
         return;
@@ -165,10 +226,8 @@ fn play_wav_blocking(wav: &[u8]) {
 fn play_wav_blocking(wav: &[u8]) {
     use std::process::{Command, Stdio};
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    let tmp_path = std::env::temp_dir().join(format!("ohv-sound-{pid}-{seq}.wav"));
+    let tmp_path = std::env::temp_dir().join(format!("ohv-sound-{pid}.wav"));
     if std::fs::write(&tmp_path, wav).is_err() {
         return;
     }
@@ -185,3 +244,44 @@ fn play_wav_blocking(wav: &[u8]) {
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 fn play_wav_blocking(_wav: &[u8]) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn latest_slot_coalesces_rapid_pushes() {
+        let slot = LatestSlot::new();
+        slot.push(1u8);
+        slot.push(2u8);
+        slot.push(3u8);
+        assert_eq!(slot.try_take(), Some(3u8));
+        assert_eq!(slot.try_take(), None);
+    }
+
+    #[test]
+    fn find_data_chunk_handles_corrupt_length_without_overflow() {
+        let mut bad = Vec::new();
+        bad.extend_from_slice(b"RIFF\x24\x00\x00\x00WAVE");
+        bad.extend_from_slice(b"JUNK");
+        bad.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(find_data_chunk(&bad), None);
+    }
+
+    #[test]
+    fn scale_wav_attenuates_pcm_samples() {
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF\x24\x00\x00\x00WAVE");
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&4u32.to_le_bytes());
+        wav.extend_from_slice(&1000i16.to_le_bytes());
+        wav.extend_from_slice(&(-1000i16).to_le_bytes());
+
+        let scaled = scale_wav(&wav, 50); // 0.5^2 = 0.25 -> +/-250
+        let range = find_data_chunk(&scaled).expect("data chunk");
+        let s0 = i16::from_le_bytes([scaled[range.start], scaled[range.start + 1]]);
+        let s1 = i16::from_le_bytes([scaled[range.start + 2], scaled[range.start + 3]]);
+        assert_eq!(s0, 250);
+        assert_eq!(s1, -250);
+    }
+}

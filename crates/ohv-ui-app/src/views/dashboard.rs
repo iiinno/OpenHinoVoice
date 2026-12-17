@@ -57,6 +57,8 @@ fn status_tile(
         .flex()
         .flex_col()
         .flex_1()
+        .min_w_0()
+        .overflow_hidden()
         .gap(px(4.0))
         .px(px(14.0))
         .py(px(11.0))
@@ -93,6 +95,8 @@ fn status_tile(
         )
         .child(
             div()
+                .min_w_0()
+                .truncate()
                 .text_size(theme.typography.body_medium.font_size)
                 .text_color(c.on_surface)
                 .child(value),
@@ -192,6 +196,7 @@ pub fn render_dashboard(
         .variant(M3ButtonVariant::ExpressiveFab {
             active_morph: state.is_listening,
         })
+        .disabled(state.is_recognizing)
         .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
             this.toggle_listening(cx);
         })),

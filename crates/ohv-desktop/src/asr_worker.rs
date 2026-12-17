@@ -416,6 +416,7 @@ pub struct AsrEngineManager {
     speech_lib: Option<SpeechLibrary>,
     loaded_model_id: Option<String>,
     loaded_engine: Option<LoadedEngine>,
+    streaming_session: ohv_haas_ternary::HaasStreamingSession,
 }
 
 impl AsrEngineManager {
@@ -425,6 +426,7 @@ impl AsrEngineManager {
             speech_lib,
             loaded_model_id: None,
             loaded_engine: None,
+            streaming_session: ohv_haas_ternary::HaasStreamingSession::new(),
         }
     }
 
@@ -432,9 +434,121 @@ impl AsrEngineManager {
         self.loaded_engine.is_some()
     }
 
+    pub fn reset_streaming(&mut self) {
+        self.streaming_session.reset();
+    }
+
     pub fn unload(&mut self) {
         self.loaded_engine = None;
         self.loaded_model_id = None;
+        self.streaming_session.reset();
+    }
+
+    /// Pre-loads the active Haas Ternary engine (e.g. when recording starts) so model
+    /// load time (~250 ms) never adds to Stop-to-Paste latency.
+    pub fn ensure_loaded(&mut self, model_id: &str, models_dir: &Path) -> Result<(), String> {
+        let Some(entry) = find_catalog_entry(model_id) else {
+            return Ok(());
+        };
+        let Some(path) = resolve_installed_model_path(models_dir, entry) else {
+            return Ok(());
+        };
+        if is_haas_ternary_model(model_id, &path) {
+            let needs_load = self.loaded_model_id.as_deref() != Some(model_id)
+                || !matches!(self.loaded_engine, Some(LoadedEngine::HaasTernary(_)));
+            if needs_load {
+                self.loaded_engine = None;
+                self.loaded_model_id = None;
+                self.streaming_session.reset();
+                let engine = HaasTernaryEngine::load(&path)
+                    .map_err(|e| format!("Haas Ternary モデル読込失敗: {e}"))?;
+                self.loaded_engine = Some(LoadedEngine::HaasTernary(engine));
+                self.loaded_model_id = Some(model_id.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    /// Incremental streaming partial transcription (commits stable pauses, decodes only
+    /// the short active tail for Haas Ternary; falls back to full `transcribe` otherwise).
+    pub fn transcribe_partial_streaming(
+        &mut self,
+        model_id: &str,
+        models_dir: &Path,
+        full_pcm_16k: &[f32],
+    ) -> Result<AsrTranscription, String> {
+        if full_pcm_16k.len() < 1600 {
+            return Err("音声が短すぎます（0.1秒以上話してください）。".to_string());
+        }
+        let entry = find_catalog_entry(model_id)
+            .ok_or_else(|| format!("不明なモデル ID: {model_id}"))?;
+        let Some(path) = resolve_installed_model_path(models_dir, entry) else {
+            return Err(format!(
+                "モデル「{}」がまだダウンロードされていません。「音声認識」からダウンロードしてください。",
+                entry.name
+            ));
+        };
+        if is_haas_ternary_model(model_id, &path) {
+            self.ensure_loaded(model_id, models_dir)?;
+            if let Some(LoadedEngine::HaasTernary(ref engine)) = self.loaded_engine {
+                let res = self
+                    .streaming_session
+                    .update_partial(engine, full_pcm_16k)
+                    .map_err(|e| format!("Haas Ternary ストリーミング推論失敗: {e}"))?;
+                return Ok(AsrTranscription {
+                    raw_text: res.text.trim().to_string(),
+                    asr_ms: res.elapsed_ms as f32,
+                });
+            }
+        }
+        let tail_start = full_pcm_16k.len().saturating_sub(16_000 * 10);
+        self.transcribe(model_id, models_dir, &full_pcm_16k[tail_start..])
+    }
+
+    /// Finalizes a recording with near-instant Stop-to-Text latency by reusing any
+    /// pause-committed prefix (and 0 ms fast path on silent trailing audio).
+    pub fn finalize_streaming(
+        &mut self,
+        model_id: &str,
+        models_dir: &Path,
+        full_pcm_16k: &[f32],
+    ) -> Result<AsrTranscription, String> {
+        if full_pcm_16k.len() < 1600 {
+            self.streaming_session.reset();
+            return Err("音声が短すぎます（0.1秒以上話してください）。".to_string());
+        }
+        let entry = find_catalog_entry(model_id)
+            .ok_or_else(|| format!("不明なモデル ID: {model_id}"))?;
+        let Some(path) = resolve_installed_model_path(models_dir, entry) else {
+            self.streaming_session.reset();
+            return Err(format!(
+                "モデル「{}」がまだダウンロードされていません。「音声認識」からダウンロードしてください。",
+                entry.name
+            ));
+        };
+        if is_haas_ternary_model(model_id, &path) {
+            self.ensure_loaded(model_id, models_dir)?;
+            if let Some(LoadedEngine::HaasTernary(ref engine)) = self.loaded_engine {
+                let t0 = Instant::now();
+                let res = self
+                    .streaming_session
+                    .finalize(engine, full_pcm_16k)
+                    .map_err(|e| format!("Haas Ternary 確定推論失敗: {e}"));
+                self.streaming_session.reset();
+                let res = res?;
+                let asr_ms = if res.elapsed_ms.is_finite() && res.elapsed_ms >= 0.0 {
+                    res.elapsed_ms as f32
+                } else {
+                    t0.elapsed().as_secs_f32() * 1000.0
+                };
+                return Ok(AsrTranscription {
+                    raw_text: res.text.trim().to_string(),
+                    asr_ms,
+                });
+            }
+        }
+        self.streaming_session.reset();
+        self.transcribe(model_id, models_dir, full_pcm_16k)
     }
 
     pub fn transcribe(

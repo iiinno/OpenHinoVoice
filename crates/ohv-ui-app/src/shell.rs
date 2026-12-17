@@ -12,7 +12,11 @@ use ohv_m3e_theme::{
     SpringState, ThemeMode,
 };
 
+#[path = "hotkey.rs"]
+mod hotkey;
+
 use crate::views::{ai_edit, dashboard, display, history, models, settings};
+use hotkey::{format_hotkey, is_modifier_only_key};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AppRoute {
@@ -297,6 +301,7 @@ pub struct DesktopAppShell {
     pub active_format_field: Option<FormatTextField>,
     pub recording_hotkey: bool,
     pub show_api_key: bool,
+    focused_once: bool,
     notice_seq: u64,
     last_notice_seen: Option<String>,
     route_slide_spring: SpringState,
@@ -316,6 +321,7 @@ impl DesktopAppShell {
             active_format_field: None,
             recording_hotkey: false,
             show_api_key: false,
+            focused_once: false,
             notice_seq: 0,
             last_notice_seen: None,
             route_slide_spring: SpringState::new(0.0, SpringPreset::ExpressiveFastSpatial),
@@ -436,12 +442,18 @@ impl DesktopAppShell {
                 self.dispatch_desktop(DesktopCommand::QuitApp);
                 return;
             }
+            if (mods.control || mods.platform) && !mods.alt && !mods.shift {
+                if let Some(target_route) = route_for_digit(key) {
+                    self.navigate_to(target_route, cx);
+                    return;
+                }
+            }
             if key == "escape" && self.state.is_listening {
                 self.cancel_listening(cx);
                 return;
             }
             if key == "enter" && self.state.is_listening {
-                self.dispatch_desktop(DesktopCommand::StopAndRecognize);
+                self.confirm_listening(cx);
                 return;
             }
             if !is_modifier_only_key(key) {
@@ -589,13 +601,36 @@ impl DesktopAppShell {
         f: impl FnOnce(&mut DesktopAppState),
         cx: &mut Context<Self>,
     ) {
+        let prev_ptr = self
+            .state
+            .notice_message
+            .as_ref()
+            .map(|s| s.as_ptr() as usize);
         f(&mut self.state);
-        if self.state.notice_message != self.last_notice_seen {
-            self.last_notice_seen = self.state.notice_message.clone();
-            if self.state.notice_message.is_some() {
+        let next_ptr = self
+            .state
+            .notice_message
+            .as_ref()
+            .map(|s| s.as_ptr() as usize);
+
+        if self.state.notice_message.is_some() {
+            if self.state.notice_message != self.last_notice_seen || next_ptr != prev_ptr {
+                self.last_notice_seen = self.state.notice_message.clone();
                 self.schedule_notice_dismiss(self.state.notice_is_error, cx);
             }
+        } else if self.last_notice_seen.is_some() {
+            self.notice_seq = self.notice_seq.wrapping_add(1);
+            self.last_notice_seen = None;
         }
+        cx.notify();
+    }
+
+    pub fn confirm_listening(&mut self, cx: &mut Context<Self>) {
+        if self.state.is_recognizing || !self.state.is_listening {
+            return;
+        }
+        self.dispatch_command(UiCommand::ConfirmUtterance);
+        self.dispatch_desktop(DesktopCommand::StopAndRecognize);
         cx.notify();
     }
 
@@ -604,13 +639,12 @@ impl DesktopAppShell {
             return;
         }
         if self.state.is_listening {
-            self.dispatch_command(UiCommand::ConfirmUtterance);
-            self.dispatch_desktop(DesktopCommand::StopAndRecognize);
+            self.confirm_listening(cx);
         } else {
             self.dispatch_command(UiCommand::StartRecording);
             self.dispatch_desktop(DesktopCommand::StartRecording);
+            cx.notify();
         }
-        cx.notify();
     }
 
     pub fn cancel_listening(&mut self, cx: &mut Context<Self>) {
@@ -621,7 +655,11 @@ impl DesktopAppShell {
 }
 
 impl Render for DesktopAppShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focused_once {
+            self.focused_once = true;
+            window.focus(&self.focus_handle, cx);
+        }
         let theme = M3ETheme::current(cx);
         let c = theme.colors;
 
@@ -803,6 +841,7 @@ impl Render for DesktopAppShell {
                             .text_size(theme.typography.label_medium.font_size)
                             .text_color(banner_fg)
                             .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                                this.notice_seq = this.notice_seq.wrapping_add(1);
                                 this.state.notice_message = None;
                                 this.state.notice_is_error = false;
                                 this.last_notice_seen = None;
@@ -856,60 +895,16 @@ impl Render for DesktopAppShell {
     }
 }
 
-fn is_modifier_only_key(key: &str) -> bool {
-    matches!(
-        key.to_ascii_lowercase().as_str(),
-        "control" | "ctrl" | "shift" | "alt" | "meta" | "super" | "platform" | "command" | "win"
-    )
-}
-
-fn format_hotkey(key: &str, mods: &gpui::Modifiers) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if mods.control {
-        parts.push("Ctrl".to_string());
+fn route_for_digit(key: &str) -> Option<AppRoute> {
+    match key {
+        "1" => Some(AppRoute::Dashboard),
+        "2" => Some(AppRoute::Input),
+        "3" => Some(AppRoute::Display),
+        "4" => Some(AppRoute::Models),
+        "5" => Some(AppRoute::AiEdit),
+        "6" => Some(AppRoute::History),
+        _ => None,
     }
-    if mods.alt {
-        parts.push("Alt".to_string());
-    }
-    if mods.shift {
-        parts.push("Shift".to_string());
-    }
-    if mods.platform {
-        parts.push("Super".to_string());
-    }
-    let key_label = match key.to_ascii_lowercase().as_str() {
-        "space" | " " => "Space".to_string(),
-        "enter" | "return" => "Enter".to_string(),
-        "tab" => "Tab".to_string(),
-        "backspace" => "Backspace".to_string(),
-        "delete" => "Delete".to_string(),
-        "insert" => "Insert".to_string(),
-        "home" => "Home".to_string(),
-        "end" => "End".to_string(),
-        "pageup" => "PageUp".to_string(),
-        "pagedown" => "PageDown".to_string(),
-        "up" => "Up".to_string(),
-        "down" => "Down".to_string(),
-        "left" => "Left".to_string(),
-        "right" => "Right".to_string(),
-        "pause" => "Pause".to_string(),
-        other if other.starts_with('f') && other[1..].chars().all(|c| c.is_ascii_digit()) => {
-            other.to_ascii_uppercase()
-        }
-        other if other.len() == 1 => other.to_ascii_uppercase(),
-        other => {
-            let mut chars = other.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().to_string() + chars.as_str(),
-                None => String::new(),
-            }
-        }
-    };
-    if key_label.is_empty() {
-        return String::new();
-    }
-    parts.push(key_label);
-    parts.join("+")
 }
 
 fn route_index(route: AppRoute) -> usize {
@@ -920,5 +915,28 @@ fn route_index(route: AppRoute) -> usize {
         AppRoute::Models => 3,
         AppRoute::AiEdit => 4,
         AppRoute::History => 5,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_digit_shortcuts_match_navigation_rail_order() {
+        let expected = [
+            ("1", AppRoute::Dashboard, 0),
+            ("2", AppRoute::Input, 1),
+            ("3", AppRoute::Display, 2),
+            ("4", AppRoute::Models, 3),
+            ("5", AppRoute::AiEdit, 4),
+            ("6", AppRoute::History, 5),
+        ];
+        for (digit, route, idx) in expected {
+            assert_eq!(route_for_digit(digit), Some(route));
+            assert_eq!(route_index(route), idx);
+        }
+        assert_eq!(route_for_digit("0"), None);
+        assert_eq!(route_for_digit("7"), None);
     }
 }
