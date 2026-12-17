@@ -1,9 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    ".",
+    "crates/ohv-core",
+    "crates/ohv-haas-ternary",
+    "crates/ohv-speech-ffi",
+    "crates/ohv-format-fast",
+    "crates/ohv-m3e-theme",
+    "crates/ohv-ui-app",
+    "crates/ohv-ui-overlay",
+    "crates/ohv-win-io",
+    "crates/ohv-mobile-ffi",
+    "crates/ohv-desktop",
+    "crates/ohv-e2e-harness",
+    "crates/ohv-tear-tests",
+]
+
 [package]
 name = "openhinovoice"
-version = "0.5.0"
+version = "1.0.0"
 edition = "2021"
 license = "MIT"
-description = "Japanese voice input for Windows with local speech recognition"
+description = "Cross-platform Japanese voice input with local Haas-ja-v1.0-Ternary speech recognition"
 repository = "https://github.com/iiinno/OpenHinoVoice"
 
 [package.metadata.winresource]
@@ -63,3 +81,20 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+[profile.release.package.ohv-haas-ternary]
+opt-level = 3
+
+[profile.release.package.rustfft]
+opt-level = 3
+
+[profile.release.package.half]
+opt-level = 3
+
+[profile.bench-fast]
+inherits = "release"
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+incremental = true
+strip = false

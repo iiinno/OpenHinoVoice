@@ -1,0 +1,23 @@
+[package]
+name = "ohv-haas-ternary"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Native pure-Rust SIMD ternary inference engine for Haas-ja-v1.0-Ternary (OpenHinoVoice v1.0)"
+publish = false
+
+[features]
+default = ["simd"]
+simd = []
+android-neon = ["simd"]
+
+[dependencies]
+half = "2.4"
+memmap2 = "0.9"
+rayon = "1.10"
+rustfft = "6.2"
+safetensors = "0.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"

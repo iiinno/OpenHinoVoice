@@ -1,0 +1,14 @@
+[package]
+name = "ohv-ui-overlay"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "60-120fps GPU-accelerated M3E Expressive floating voice overlay pill in GPUI for OpenHinoVoice v1.0"
+publish = false
+
+[dependencies]
+gpui = "0.3.0"
+ohv-m3e-theme = { path = "../ohv-m3e-theme" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

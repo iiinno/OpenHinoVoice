@@ -1,0 +1,27 @@
+[package]
+name = "ohv-e2e-harness"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Primitive, fundamental, real-behavior E2E smoke verification harness (ohv-smoke) for OpenHinoVoice v1.0"
+publish = false
+
+[[bin]]
+name = "ohv-smoke"
+path = "src/main.rs"
+
+[dependencies]
+ohv-win-io = { path = "../ohv-win-io" }
+ohv-speech-ffi = { path = "../ohv-speech-ffi" }
+ohv-format-fast = { path = "../ohv-format-fast" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+ohv-ui-overlay = { path = "../ohv-ui-overlay" }
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }

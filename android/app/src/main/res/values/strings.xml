@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OpenHinoVoice</string>
+    <string name="ime_name">OpenHinoVoice 音声入力 (Beta)</string>
+    <string name="recognition_service_name">OpenHinoVoice オフライン音声認識</string>
+    <string name="ime_subtype_ja_voice">日本語 (音声入力)</string>
+    <string name="theme_system">システム設定</string>
+    <string name="theme_light">ライト</string>
+    <string name="theme_dark">ダーク</string>
+    <string name="ime_status_idle">タップして音声入力</string>
+    <string name="ime_status_recording">録音中…</string>
+    <string name="ime_status_recognizing">認識中…</string>
+    <string name="ime_status_formatting">整形中…</string>
+    <string name="ime_action_done">確定</string>
+    <string name="ime_action_cancel">キャンセル</string>
+    <string name="ime_action_undo">元に戻す</string>
+    <string name="ime_action_settings">設定</string>
+    <string name="permission_mic_required">音声入力にはマイク権限が必要です</string>
+    <string name="permission_mic_grant">権限を許可</string>
+</resources>
