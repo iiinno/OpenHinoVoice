@@ -13,6 +13,8 @@ data class LexiconEntry(
 data class OhvSettings(
     val themeMode: String = "system",
     // Voice & VAD
+    val micGain: Float = 1.8f,
+    val micSource: String = "mic",
     val vadAutoCommit: Boolean = true,
     val vadSilenceMs: Int = 900,
     val vadThreshold: Float = 0.008f,
@@ -46,6 +48,8 @@ class OhvPreferences(context: Context) {
         val defaults = OhvSettings()
         return OhvSettings(
             themeMode = prefs.getString(KEY_THEME_MODE, defaults.themeMode) ?: defaults.themeMode,
+            micGain = prefs.getFloat(KEY_MIC_GAIN, defaults.micGain).coerceIn(0.5f, 4.0f),
+            micSource = prefs.getString(KEY_MIC_SOURCE, defaults.micSource) ?: defaults.micSource,
             vadAutoCommit = prefs.getBoolean(KEY_VAD_AUTO_COMMIT, defaults.vadAutoCommit),
             vadSilenceMs = prefs.getInt(KEY_VAD_SILENCE_MS, defaults.vadSilenceMs),
             vadThreshold = prefs.getFloat(KEY_VAD_THRESHOLD, defaults.vadThreshold),
@@ -85,6 +89,8 @@ class OhvPreferences(context: Context) {
     fun saveSettings(settings: OhvSettings) {
         prefs.edit()
             .putString(KEY_THEME_MODE, settings.themeMode)
+            .putFloat(KEY_MIC_GAIN, settings.micGain.coerceIn(0.5f, 4.0f))
+            .putString(KEY_MIC_SOURCE, settings.micSource)
             .putBoolean(KEY_VAD_AUTO_COMMIT, settings.vadAutoCommit)
             .putInt(KEY_VAD_SILENCE_MS, settings.vadSilenceMs)
             .putFloat(KEY_VAD_THRESHOLD, settings.vadThreshold)
@@ -137,6 +143,8 @@ class OhvPreferences(context: Context) {
     companion object {
         private const val PREFS_NAME = "ohv_preferences"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_MIC_GAIN = "mic_gain"
+        private const val KEY_MIC_SOURCE = "mic_source"
         private const val KEY_VAD_AUTO_COMMIT = "vad_auto_commit"
         private const val KEY_VAD_SILENCE_MS = "vad_silence_ms"
         private const val KEY_VAD_THRESHOLD = "vad_threshold"

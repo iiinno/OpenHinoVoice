@@ -196,6 +196,8 @@ class OhvRecognitionService : RecognitionService() {
 
             audioRecorder.start(
                 scope = serviceScope,
+                micGain = settings.micGain,
+                micSource = settings.micSource,
                 onFrame = { pcm16Frame, frameRms ->
                     channel.trySend(pcm16Frame to frameRms)
                 },

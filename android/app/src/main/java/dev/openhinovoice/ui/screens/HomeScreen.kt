@@ -401,6 +401,8 @@ fun HomeScreen(
 
             audioRecorder.start(
                 scope = scope,
+                micGain = settings.micGain,
+                micSource = settings.micSource,
                 onFrame = { pcm, rms ->
                     if (isListeningRef.get()) {
                         channel.trySend(pcm to rms)
@@ -761,66 +763,38 @@ fun HomeScreen(
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "直前の結果",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            if (lastElapsedMs > 0L) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                ) {
-                                    Text(
-                                        text = "${lastElapsedMs}ms",
-                                        style = OhvMonoTelemetryStyle,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    )
-                                }
-                            }
-                            if (lastUsedAi) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                                ) {
-                                    Text(
-                                        text = "AI整形",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    )
-                                }
+                        Text(
+                            text = "直前の結果",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (lastElapsedMs > 0L) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ) {
+                                Text(
+                                    text = "${lastElapsedMs}ms",
+                                    style = OhvMonoTelemetryStyle,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
                             }
                         }
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (lastRawText.isNotBlank() && lastRawText != lastText) {
-                                TextButton(onClick = { showRawText = !showRawText }) {
-                                    Text(if (showRawText) "整形後" else "原文")
-                                }
-                            }
-                            FilledTonalButton(
-                                onClick = { copyToClipboard(if (showRawText) lastRawText else lastText) },
+                        if (lastUsedAi) {
+                            Surface(
                                 shape = CircleShape,
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
                             ) {
-                                Icon(
-                                    imageVector = if (copiedFeedback) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
+                                Text(
+                                    text = "AI整形",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                 )
-                                Spacer(Modifier.size(4.dp))
-                                Text(if (copiedFeedback) "コピー済" else "コピー")
                             }
                         }
                     }
@@ -830,6 +804,36 @@ fun HomeScreen(
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (lastRawText.isNotBlank() && lastRawText != lastText) {
+                            TextButton(onClick = { showRawText = !showRawText }) {
+                                Text(
+                                    text = if (showRawText) "整形後を見る" else "原文を見る",
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = { copyToClipboard(if (showRawText) lastRawText else lastText) },
+                            shape = CircleShape,
+                        ) {
+                            Icon(
+                                imageVector = if (copiedFeedback) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.size(4.dp))
+                            Text(
+                                text = if (copiedFeedback) "コピー済" else "コピー",
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
             }
         }

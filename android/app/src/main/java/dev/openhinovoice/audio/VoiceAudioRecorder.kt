@@ -17,7 +17,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import kotlin.math.sqrt
+import kotlin.math.tanh
 
 class VoiceAudioRecorder(context: Context) {
 
@@ -33,6 +35,8 @@ class VoiceAudioRecorder(context: Context) {
     @SuppressLint("MissingPermission")
     fun start(
         scope: CoroutineScope,
+        micGain: Float = 1.8f,
+        micSource: String = "mic",
         onFrame: (ShortArray, Float) -> Unit,
         onError: (String) -> Unit,
     ) {
@@ -52,13 +56,18 @@ class VoiceAudioRecorder(context: Context) {
         }
 
         val bufferSizeBytes = maxOf(minBufBytes, FRAME_SAMPLES * BYTES_PER_SAMPLE * 4)
+        val effectiveGain = micGain.coerceIn(0.5f, 4.0f)
+        val audioSource = when (micSource) {
+            "voice_recognition" -> MediaRecorder.AudioSource.VOICE_RECOGNITION
+            else -> MediaRecorder.AudioSource.MIC
+        }
 
         captureJob = scope.launch(Dispatchers.IO) {
             var recorder: AudioRecord? = null
             var smoothedRms = 0f
             try {
                 recorder = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    audioSource,
                     SAMPLE_RATE_HZ,
                     CHANNEL_CONFIG,
                     AUDIO_FORMAT,
@@ -94,6 +103,14 @@ class VoiceAudioRecorder(context: Context) {
 
                     if (readFailed) break
                     if (offset < FRAME_SAMPLES) break
+
+                    if (abs(effectiveGain - 1.0f) > 0.01f) {
+                        for (i in frameBuffer.indices) {
+                            val scaled = (frameBuffer[i] / 32768.0) * effectiveGain
+                            val limited = if (abs(scaled) > 0.85) tanh(scaled) else scaled
+                            frameBuffer[i] = (limited * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
+                        }
+                    }
 
                     val rawRms = computeNormalizedRms(frameBuffer)
                     val alpha = if (rawRms > smoothedRms) RMS_ATTACK_ALPHA else RMS_DECAY_ALPHA
