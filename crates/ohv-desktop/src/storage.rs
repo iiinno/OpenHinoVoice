@@ -1,7 +1,8 @@
 //! Persistent OS-native configuration, history, and model directory management.
 
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -352,10 +353,39 @@ impl AppPaths {
     }
 
     pub fn load_config(&self) -> AppConfig {
-        let mut cfg: AppConfig = fs::read_to_string(&self.config_file)
-            .ok()
-            .and_then(|raw| toml::from_str(&raw).ok())
-            .unwrap_or_default();
+        let raw = match fs::read_to_string(&self.config_file) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let mut cfg = AppConfig::default();
+                cfg.sanitize();
+                return cfg;
+            }
+            Err(e) => {
+                eprintln!(
+                    "[ohv-storage] failed to read {}: {e}; using defaults",
+                    self.config_file.display()
+                );
+                let mut cfg = AppConfig::default();
+                cfg.sanitize();
+                return cfg;
+            }
+        };
+
+        let mut cfg = match toml::from_str::<AppConfig>(&raw) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                let backup = self.config_file.with_extension("toml.bak");
+                eprintln!(
+                    "[ohv-storage] corrupt {} ({err}); backing up to {} and using defaults",
+                    self.config_file.display(),
+                    backup.display()
+                );
+                if let Err(copy_err) = fs::copy(&self.config_file, &backup) {
+                    eprintln!("[ohv-storage] failed to write config backup: {copy_err}");
+                }
+                AppConfig::default()
+            }
+        };
         cfg.sanitize();
         cfg
     }
@@ -364,13 +394,7 @@ impl AppPaths {
         let mut clean = cfg.clone();
         clean.sanitize();
         let body = toml::to_string_pretty(&clean).map_err(|e| e.to_string())?;
-        atomic_write(&self.config_file, body.as_bytes())?;
-        #[cfg(unix)]
-        if !clean.format.api_key.is_empty() {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&self.config_file, fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
+        atomic_write(&self.config_file, body.as_bytes(), true)
     }
 
     pub fn load_history(&self) -> Vec<HistoryItem> {
@@ -394,11 +418,11 @@ impl AppPaths {
             .map(PersistedHistoryItem::from)
             .collect();
         let body = serde_json::to_string_pretty(&persisted).map_err(|e| e.to_string())?;
-        atomic_write(&self.history_file, body.as_bytes())
+        atomic_write(&self.history_file, body.as_bytes(), false)
     }
 }
 
-fn atomic_write(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
+fn atomic_write(path: &Path, bytes: &[u8], restricted_mode: bool) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -409,7 +433,24 @@ fn atomic_write(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
         .and_then(|n| n.to_str())
         .unwrap_or("ohv_state");
     let tmp = path.with_file_name(format!(".{file_name}.{pid}.{seq}.tmp"));
-    if let Err(e) = fs::write(&tmp, bytes) {
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        if restricted_mode {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = restricted_mode;
+        let mut file = opts.open(&tmp)?;
+        file.write_all(bytes)?;
+        file.flush()?;
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
         let _ = fs::remove_file(&tmp);
         return Err(e.to_string());
     }
@@ -420,24 +461,116 @@ fn atomic_write(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Formats local-ish HH:MM:SS timestamp without pulling in `chrono`.
-pub fn now_hms() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    // Offset +09:00 JST when TZ is Asia/Tokyo or default UTC fallback.
-    let tz_offset: u64 = if std::env::var("TZ")
-        .map(|t| t.contains("Tokyo") || t.contains("JST"))
-        .unwrap_or(true)
-    {
-        9 * 3600
-    } else {
-        0
+#[cfg(unix)]
+fn local_hms_unix(unix_secs: i64) -> Option<(u32, u32, u32)> {
+    use std::ffi::{c_int, c_long};
+
+    // ISO C / POSIX guarantees tm_sec, tm_min, tm_hour are the first 3 `int` fields.
+    #[repr(C)]
+    struct Tm {
+        tm_sec: c_int,
+        tm_min: c_int,
+        tm_hour: c_int,
+        _pad: [c_long; 12],
+    }
+
+    extern "C" {
+        fn localtime_r(timep: *const c_long, result: *mut Tm) -> *mut Tm;
+    }
+
+    let t = c_long::try_from(unix_secs).ok()?;
+    let mut tm = Tm {
+        tm_sec: 0,
+        tm_min: 0,
+        tm_hour: 0,
+        _pad: [0; 12],
     };
-    let day_secs = (secs + tz_offset) % 86_400;
+    let ptr = unsafe { localtime_r(&t, &mut tm) };
+    if ptr.is_null() {
+        return None;
+    }
+    Some((
+        tm.tm_hour.clamp(0, 23) as u32,
+        tm.tm_min.clamp(0, 59) as u32,
+        tm.tm_sec.clamp(0, 59) as u32,
+    ))
+}
+
+fn format_hms_from_unix(unix_secs: i64, utc_offset_secs: i64) -> String {
+    let day_secs = (unix_secs + utc_offset_secs).rem_euclid(86_400) as u64;
     let h = day_secs / 3600;
     let m = (day_secs % 3600) / 60;
     let s = day_secs % 60;
     format!("{h:02}:{m:02}:{s:02}")
+}
+
+/// Formats local HH:MM:SS timestamp using the OS local timezone without pulling in `chrono`.
+pub fn now_hms() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    #[cfg(unix)]
+    if let Some((h, m, s)) = local_hms_unix(secs) {
+        return format!("{h:02}:{m:02}:{s:02}");
+    }
+    format_hms_from_unix(secs, 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_hms_handles_positive_and_negative_offsets() {
+        // 2026-01-01 00:05:09 UTC
+        assert_eq!(format_hms_from_unix(309, 0), "00:05:09");
+        assert_eq!(format_hms_from_unix(309, 9 * 3600), "09:05:09");
+        assert_eq!(format_hms_from_unix(309, -5 * 3600), "19:05:09");
+    }
+
+    #[test]
+    fn corrupt_config_is_backed_up_before_default_fallback() {
+        let root = std::env::temp_dir().join(format!(
+            "ohv_storage_corrupt_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let paths = AppPaths::from_root(root.clone());
+        fs::write(&paths.config_file, "this is = [not valid toml").expect("seed corrupt");
+
+        let cfg = paths.load_config();
+        assert_eq!(cfg.active_model_id, DEFAULT_MODEL_ID);
+        let backup = paths.config_file.with_extension("toml.bak");
+        assert!(backup.is_file());
+        assert_eq!(
+            fs::read_to_string(&backup).expect("read backup"),
+            "this is = [not valid toml"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_config_creates_0600_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "ohv_storage_mode_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let paths = AppPaths::from_root(root.clone());
+        let mut cfg = AppConfig::default();
+        cfg.format.api_key = "sk-test-secret".to_string();
+        paths.save_config(&cfg).expect("save_config");
+
+        let mode = fs::metadata(&paths.config_file)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        let _ = fs::remove_dir_all(&root);
+    }
 }

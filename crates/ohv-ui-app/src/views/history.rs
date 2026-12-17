@@ -4,6 +4,7 @@ use ohv_m3e_theme::{
 };
 
 use crate::shell::{DesktopAppShell, DesktopCommand, HistoryFilter};
+use crate::views::common::page_title;
 
 pub fn render_history(
     shell: &DesktopAppShell,
@@ -58,11 +59,7 @@ pub fn render_history(
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(
-                    div()
-                        .text_size(theme.typography.title_large.font_size)
-                        .child("履歴"),
-                )
+                .child(page_title("履歴", &theme))
                 .child(filter_bar),
         );
 

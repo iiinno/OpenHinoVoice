@@ -8,14 +8,15 @@ use ohv_ui_app::DesktopCommand;
 #[cfg(target_os = "linux")]
 mod imp {
     use std::collections::HashMap;
-    use std::sync::mpsc::Sender;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::mpsc::{self, Sender};
     use std::sync::{Arc, Mutex};
     use std::thread;
 
     use ohv_ui_app::DesktopCommand;
     use zbus::blocking::connection::Builder;
     use zbus::interface;
-    use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
+    use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Str, Value};
 
     const MENU_TOGGLE: i32 = 1;
     const MENU_SHOW: i32 = 2;
@@ -26,6 +27,7 @@ mod imp {
     struct SharedTrayState {
         status_tooltip: Arc<Mutex<String>>,
         recording: Arc<Mutex<bool>>,
+        menu_revision: Arc<AtomicU32>,
     }
 
     struct StatusNotifierItem {
@@ -121,29 +123,29 @@ mod imp {
     type MenuProps = HashMap<String, OwnedValue>;
     type MenuItem = (i32, MenuProps, Vec<OwnedValue>);
 
-    fn prop_str(val: &str) -> OwnedValue {
-        Value::from(val).try_to_owned().unwrap()
+    pub(super) fn prop_str(val: &str) -> OwnedValue {
+        OwnedValue::from(Str::from(val.to_owned()))
     }
 
-    fn prop_bool(val: bool) -> OwnedValue {
-        Value::from(val).try_to_owned().unwrap()
+    pub(super) fn prop_bool(val: bool) -> OwnedValue {
+        OwnedValue::from(val)
     }
 
-    fn make_item(id: i32, label: &str) -> OwnedValue {
+    pub(super) fn make_item(id: i32, label: &str) -> Option<OwnedValue> {
         let mut props: MenuProps = HashMap::new();
         props.insert("label".to_string(), prop_str(label));
         props.insert("enabled".to_string(), prop_bool(true));
         props.insert("visible".to_string(), prop_bool(true));
         let tuple: (i32, MenuProps, Vec<OwnedValue>) = (id, props, Vec::new());
-        Value::from(tuple).try_to_owned().unwrap()
+        Value::from(tuple).try_to_owned().ok()
     }
 
-    fn make_sep(id: i32) -> OwnedValue {
+    pub(super) fn make_sep(id: i32) -> Option<OwnedValue> {
         let mut props: MenuProps = HashMap::new();
         props.insert("type".to_string(), prop_str("separator"));
         props.insert("visible".to_string(), prop_bool(true));
         let tuple: (i32, MenuProps, Vec<OwnedValue>) = (id, props, Vec::new());
-        Value::from(tuple).try_to_owned().unwrap()
+        Value::from(tuple).try_to_owned().ok()
     }
 
     #[interface(name = "com.canonical.dbusmenu")]
@@ -165,6 +167,7 @@ mod imp {
             _property_names: Vec<String>,
         ) -> (u32, MenuItem) {
             let is_rec = self.state.recording.lock().map(|g| *g).unwrap_or(false);
+            let rev = self.state.menu_revision.load(Ordering::Relaxed);
             let toggle_label = if is_rec {
                 "録音を確定して文字起こし"
             } else {
@@ -172,13 +175,16 @@ mod imp {
             };
             let mut root_props: MenuProps = HashMap::new();
             root_props.insert("children-display".to_string(), prop_str("submenu"));
-            let children = vec![
+            let children: Vec<OwnedValue> = [
                 make_item(MENU_TOGGLE, toggle_label),
                 make_item(MENU_SHOW, "OpenHinoVoice を開く"),
                 make_sep(MENU_SEP),
                 make_item(MENU_QUIT, "終了"),
-            ];
-            (1, (0, root_props, children))
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            (rev, (0, root_props, children))
         }
 
         fn get_group_properties(
@@ -214,6 +220,7 @@ mod imp {
 
     pub struct TrayHandle {
         state: SharedTrayState,
+        notify_tx: Option<Sender<u32>>,
         active: bool,
     }
 
@@ -222,12 +229,14 @@ mod imp {
             let state = SharedTrayState {
                 status_tooltip: Arc::new(Mutex::new(format!("待機中 · キー {initial_hotkey}"))),
                 recording: Arc::new(Mutex::new(false)),
+                menu_revision: Arc::new(AtomicU32::new(1)),
             };
 
-            let (ready_tx, ready_rx) = std::sync::mpsc::channel::<bool>();
+            let (ready_tx, ready_rx) = mpsc::channel::<bool>();
+            let (notify_tx, notify_rx) = mpsc::channel::<u32>();
             let state_bg = state.clone();
 
-            thread::Builder::new()
+            let spawn_ok = thread::Builder::new()
                 .name("ohv-tray".to_string())
                 .spawn(move || {
                     let sni = StatusNotifierItem {
@@ -269,20 +278,45 @@ mod imp {
                         return;
                     }
 
-                    // Keep the D-Bus connection alive for the lifetime of the process.
-                    loop {
-                        thread::sleep(std::time::Duration::from_secs(3600));
+                    // Keep the D-Bus connection alive and emit change signals on status updates.
+                    for rev in notify_rx {
+                        let _ = conn.emit_signal(
+                            None::<&str>,
+                            "/StatusNotifierItem",
+                            "org.kde.StatusNotifierItem",
+                            "NewToolTip",
+                            &(),
+                        );
+                        let _ = conn.emit_signal(
+                            None::<&str>,
+                            "/StatusNotifierItem",
+                            "org.kde.StatusNotifierItem",
+                            "NewStatus",
+                            &("Active",),
+                        );
+                        let _ = conn.emit_signal(
+                            None::<&str>,
+                            "/MenuBar",
+                            "com.canonical.dbusmenu",
+                            "LayoutUpdated",
+                            &(rev, 0i32),
+                        );
                     }
                 })
-                .ok();
+                .is_ok();
 
-            let active = ready_rx
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .unwrap_or(false);
+            let active = spawn_ok
+                && ready_rx
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .unwrap_or(false);
             if active {
                 eprintln!("[ohv-tray] StatusNotifierItem registered");
             }
-            Self { state, active }
+            Self {
+                state,
+                notify_tx: if active { Some(notify_tx) } else { None },
+                active,
+            }
         }
 
         pub fn is_active(&self) -> bool {
@@ -295,6 +329,10 @@ mod imp {
             }
             if let Ok(mut g) = self.state.recording.lock() {
                 *g = is_recording;
+            }
+            let rev = self.state.menu_revision.fetch_add(1, Ordering::Relaxed) + 1;
+            if let Some(ref tx) = self.notify_tx {
+                let _ = tx.send(rev);
             }
         }
     }
@@ -324,4 +362,17 @@ pub use imp::TrayHandle;
 
 pub fn start_tray(cmd_tx: Sender<DesktopCommand>, initial_hotkey: &str) -> TrayHandle {
     TrayHandle::start(cmd_tx, initial_hotkey)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::imp::{make_item, make_sep, prop_bool, prop_str};
+
+    #[test]
+    fn dbusmenu_helpers_construct_values_without_panicking() {
+        let _s = prop_str("音声入力を開始");
+        let _b = prop_bool(true);
+        assert!(make_item(1, "テスト").is_some());
+        assert!(make_sep(3).is_some());
+    }
 }

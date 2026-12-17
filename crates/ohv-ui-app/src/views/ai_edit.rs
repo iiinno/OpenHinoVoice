@@ -4,46 +4,9 @@ use ohv_m3e_theme::{
 };
 
 use crate::shell::{AvailableModel, DesktopAppShell, DesktopCommand, FormatTextField};
+use crate::views::common::{page_title, section_header, setting_toggle_row, status_pill};
 
 const MAX_VISIBLE_MODEL_CHIPS: usize = 20;
-
-fn ai_toggle_row(
-    title: &'static str,
-    note: Option<&'static str>,
-    control: impl IntoElement,
-    dimmed: bool,
-    theme: &M3ETheme,
-) -> impl IntoElement {
-    let title_color = if dimmed {
-        theme.colors.on_surface_variant
-    } else {
-        theme.colors.on_surface
-    };
-
-    let mut left = div().flex().flex_col().flex_1().gap(px(2.0)).child(
-        div()
-            .text_size(theme.typography.body_medium.font_size)
-            .text_color(title_color)
-            .child(title),
-    );
-    if let Some(sub) = note {
-        left = left.child(
-            div()
-                .text_size(theme.typography.label_medium.font_size)
-                .text_color(theme.colors.on_surface_variant)
-                .child(sub),
-        );
-    }
-
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(16.0))
-        .py(px(4.0))
-        .child(left)
-        .child(control)
-}
 
 fn mask_secret(raw: &str) -> String {
     let chars: Vec<char> = raw.chars().collect();
@@ -139,6 +102,9 @@ fn editable_field_row(
     let input_box = div()
         .id(SharedString::from(format!("{id_prefix}-input")))
         .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .truncate()
         .px(px(12.0))
         .py(px(9.0))
         .rounded(px(10.0))
@@ -251,6 +217,7 @@ fn render_model_picker(
                         if loading { "取得中..." } else { "再取得" },
                     )
                     .variant(M3ButtonVariant::Text)
+                    .disabled(loading)
                     .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
                         this.active_format_field = None;
                         this.request_format_models(cx);
@@ -299,6 +266,82 @@ fn render_model_picker(
     container
 }
 
+#[allow(clippy::too_many_arguments)]
+fn append_api_provider_form(
+    card: M3Card,
+    url_id: &'static str,
+    url_placeholder: &'static str,
+    key_id: &'static str,
+    key_placeholder: &'static str,
+    model_id: &'static str,
+    test_id: &'static str,
+    shell: &DesktopAppShell,
+    theme: &M3ETheme,
+    cx: &mut Context<DesktopAppShell>,
+) -> M3Card {
+    let f = &shell.state.format;
+    let active_field = shell.active_format_field;
+    let show_api_key = shell.show_api_key;
+
+    card.child(editable_field_row(
+        url_id,
+        "Base URL",
+        url_placeholder,
+        FormatTextField::BaseUrl,
+        &f.base_url,
+        false,
+        true,
+        active_field == Some(FormatTextField::BaseUrl),
+        theme,
+        cx,
+    ))
+    .child(editable_field_row(
+        key_id,
+        "API キー",
+        key_placeholder,
+        FormatTextField::ApiKey,
+        &f.api_key,
+        true,
+        show_api_key,
+        active_field == Some(FormatTextField::ApiKey),
+        theme,
+        cx,
+    ))
+    .child(editable_field_row(
+        model_id,
+        "モデル",
+        "モデル名を入力または下の候補から選択",
+        FormatTextField::Model,
+        &f.model,
+        false,
+        true,
+        active_field == Some(FormatTextField::Model),
+        theme,
+        cx,
+    ))
+    .child(render_model_picker(
+        &shell.state.format_models,
+        shell.state.format_models_loading,
+        shell.state.format_models_error.as_deref(),
+        &f.model,
+        theme,
+        cx,
+    ))
+    .child(
+        div().flex().justify_end().pt(px(2.0)).child(
+            M3Button::new(test_id, "接続テスト")
+                .variant(M3ButtonVariant::Filled)
+                .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                    this.active_format_field = None;
+                    this.dispatch_desktop(DesktopCommand::TestFormatConnection(
+                        this.state.format.clone(),
+                    ));
+                    cx.notify();
+                })),
+        ),
+    )
+}
+
 pub fn render_ai_edit(
     shell: &DesktopAppShell,
     cx: &mut Context<DesktopAppShell>,
@@ -307,7 +350,6 @@ pub fn render_ai_edit(
     let c = theme.colors;
     let f = &shell.state.format;
     let active_field = shell.active_format_field;
-    let show_api_key = shell.show_api_key;
     let is_chatgpt = f.provider == "chatgpt";
     let auth = &shell.state.chatgpt_auth;
 
@@ -344,11 +386,7 @@ pub fn render_ai_edit(
         );
 
     let mut format_card = M3Card::new(M3CardVariant::Elevated)
-        .child(
-            div()
-                .text_size(theme.typography.title_medium.font_size)
-                .child("文章整形"),
-        )
+        .child(section_header("文章整形", &theme))
         .child(provider_chips);
 
     match f.provider.as_str() {
@@ -364,124 +402,32 @@ pub fn render_ai_edit(
             );
         }
         "openai-compat" => {
-            format_card = format_card
-                .child(editable_field_row(
-                    "fmt-base-url",
-                    "Base URL",
-                    "https://api.example.com/v1 / http://127.0.0.1:8080/v1",
-                    FormatTextField::BaseUrl,
-                    &f.base_url,
-                    false,
-                    true,
-                    active_field == Some(FormatTextField::BaseUrl),
-                    &theme,
-                    cx,
-                ))
-                .child(editable_field_row(
-                    "fmt-api-key",
-                    "API キー",
-                    "ローカル接続で不要な場合は空欄",
-                    FormatTextField::ApiKey,
-                    &f.api_key,
-                    true,
-                    show_api_key,
-                    active_field == Some(FormatTextField::ApiKey),
-                    &theme,
-                    cx,
-                ))
-                .child(editable_field_row(
-                    "fmt-model",
-                    "モデル",
-                    "モデル名を入力または下の候補から選択",
-                    FormatTextField::Model,
-                    &f.model,
-                    false,
-                    true,
-                    active_field == Some(FormatTextField::Model),
-                    &theme,
-                    cx,
-                ))
-                .child(render_model_picker(
-                    &shell.state.format_models,
-                    shell.state.format_models_loading,
-                    shell.state.format_models_error.as_deref(),
-                    &f.model,
-                    &theme,
-                    cx,
-                ))
-                .child(
-                    div().flex().justify_end().pt(px(2.0)).child(
-                        M3Button::new("fmt-test-conn", "接続テスト")
-                            .variant(M3ButtonVariant::Filled)
-                            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
-                                this.active_format_field = None;
-                                this.dispatch_desktop(DesktopCommand::TestFormatConnection(
-                                    this.state.format.clone(),
-                                ));
-                                cx.notify();
-                            })),
-                    ),
-                );
+            format_card = append_api_provider_form(
+                format_card,
+                "fmt-base-url",
+                "https://api.example.com/v1 / http://127.0.0.1:8080/v1",
+                "fmt-api-key",
+                "ローカル接続で不要な場合は空欄",
+                "fmt-model",
+                "fmt-test-conn",
+                shell,
+                &theme,
+                cx,
+            );
         }
         "anthropic" => {
-            format_card = format_card
-                .child(editable_field_row(
-                    "fmt-anth-url",
-                    "Base URL",
-                    "https://api.anthropic.com/v1",
-                    FormatTextField::BaseUrl,
-                    &f.base_url,
-                    false,
-                    true,
-                    active_field == Some(FormatTextField::BaseUrl),
-                    &theme,
-                    cx,
-                ))
-                .child(editable_field_row(
-                    "fmt-anth-key",
-                    "API キー",
-                    "API キーを入力",
-                    FormatTextField::ApiKey,
-                    &f.api_key,
-                    true,
-                    show_api_key,
-                    active_field == Some(FormatTextField::ApiKey),
-                    &theme,
-                    cx,
-                ))
-                .child(editable_field_row(
-                    "fmt-anth-model",
-                    "モデル",
-                    "モデル名を入力または下の候補から選択",
-                    FormatTextField::Model,
-                    &f.model,
-                    false,
-                    true,
-                    active_field == Some(FormatTextField::Model),
-                    &theme,
-                    cx,
-                ))
-                .child(render_model_picker(
-                    &shell.state.format_models,
-                    shell.state.format_models_loading,
-                    shell.state.format_models_error.as_deref(),
-                    &f.model,
-                    &theme,
-                    cx,
-                ))
-                .child(
-                    div().flex().justify_end().pt(px(2.0)).child(
-                        M3Button::new("fmt-anth-test", "接続テスト")
-                            .variant(M3ButtonVariant::Filled)
-                            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
-                                this.active_format_field = None;
-                                this.dispatch_desktop(DesktopCommand::TestFormatConnection(
-                                    this.state.format.clone(),
-                                ));
-                                cx.notify();
-                            })),
-                    ),
-                );
+            format_card = append_api_provider_form(
+                format_card,
+                "fmt-anth-url",
+                "https://api.anthropic.com/v1",
+                "fmt-anth-key",
+                "API キーを入力",
+                "fmt-anth-model",
+                "fmt-anth-test",
+                shell,
+                &theme,
+                cx,
+            );
         }
         "chatgpt" => {
             let (badge_text, badge_bg, badge_fg) = if auth.signing_in {
@@ -525,6 +471,7 @@ pub fn render_ai_edit(
                         },
                     )
                     .variant(M3ButtonVariant::Filled)
+                    .disabled(auth.signing_in)
                     .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
                         if !this.state.chatgpt_auth.signing_in {
                             this.state.chatgpt_auth.signing_in = true;
@@ -560,16 +507,7 @@ pub fn render_ai_edit(
                                 .text_color(c.on_surface)
                                 .child(account_label),
                         )
-                        .child(
-                            div()
-                                .px(px(10.0))
-                                .py(px(3.0))
-                                .rounded(px(999.0))
-                                .bg(badge_bg)
-                                .text_color(badge_fg)
-                                .text_size(theme.typography.label_medium.font_size)
-                                .child(badge_text),
-                        ),
+                        .child(status_pill(badge_text, badge_bg, badge_fg, &theme)),
                 )
                 .child(auth_actions);
 
@@ -602,33 +540,31 @@ pub fn render_ai_edit(
         _ => {}
     }
 
-    format_card = format_card.child(ai_toggle_row(
+    format_card = format_card.child(setting_toggle_row(
         "Fast モード（ChatGPT ログイン限定）",
         Some(if is_chatgpt {
             "応答高速化 · プラン利用枠の消費増"
         } else {
             "ChatGPT ログイン選択時のみ有効"
         }),
-        M3Switch::new("fmt-fast-switch", f.fast).on_toggle(move |checked, _w, cx| {
-            fast_view.update(cx, |this, cx| {
-                this.state.format.fast = checked;
-                this.dispatch_desktop(DesktopCommand::UpdateFormat(
-                    this.state.format.clone(),
-                ));
-                cx.notify();
-            });
-        }),
+        M3Switch::new("fmt-fast-switch", f.fast)
+            .disabled(!is_chatgpt)
+            .on_toggle(move |checked, _w, cx| {
+                fast_view.update(cx, |this, cx| {
+                    this.state.format.fast = checked;
+                    this.dispatch_desktop(DesktopCommand::UpdateFormat(
+                        this.state.format.clone(),
+                    ));
+                    cx.notify();
+                });
+            }),
         !is_chatgpt,
         &theme,
     ));
 
     let voice_edit_card = M3Card::new(M3CardVariant::Outlined)
-        .child(
-            div()
-                .text_size(theme.typography.title_medium.font_size)
-                .child("音声編集"),
-        )
-        .child(ai_toggle_row(
+        .child(section_header("音声編集", &theme))
+        .child(setting_toggle_row(
             "Edit モード",
             Some("選択テキストを音声指示で書き換え"),
             M3Switch::new("edit-mode-switch", f.edit_mode).on_toggle(move |checked, _w, cx| {
@@ -645,12 +581,8 @@ pub fn render_ai_edit(
         ));
 
     let logs_card = M3Card::new(M3CardVariant::Outlined)
-        .child(
-            div()
-                .text_size(theme.typography.title_medium.font_size)
-                .child("ログとデータ保存"),
-        )
-        .child(ai_toggle_row(
+        .child(section_header("ログとデータ保存", &theme))
+        .child(setting_toggle_row(
             "文字起こしデータと AI 整形結果を保存",
             Some("ローカル保存のみ（外部送信なし）"),
             M3Switch::new("fmt-save-hist-switch", f.save_history).on_toggle(
@@ -667,7 +599,7 @@ pub fn render_ai_edit(
             false,
             &theme,
         ))
-        .child(ai_toggle_row(
+        .child(setting_toggle_row(
             "動作ログを PC 内に記録",
             None,
             M3Switch::new("usage-log-switch", f.usage_log).on_toggle(move |checked, _w, cx| {
@@ -687,12 +619,22 @@ pub fn render_ai_edit(
         .flex()
         .flex_col()
         .gap(px(16.0))
-        .child(
-            div()
-                .text_size(theme.typography.title_large.font_size)
-                .child("AI 整形・音声編集・ログ"),
-        )
+        .child(page_title("AI 整形・音声編集・ログ", &theme))
         .child(format_card)
         .child(voice_edit_card)
         .child(logs_card)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mask_secret_handles_empty_short_and_long_keys() {
+        assert_eq!(mask_secret(""), "");
+        assert_eq!(mask_secret("abc"), "•••");
+        assert_eq!(mask_secret("123456"), "••••••");
+        assert_eq!(mask_secret("sk-1234567890abcd"), "••••••••abcd");
+        assert_eq!(mask_secret("秘密キー12345"), "••••••••2345");
+    }
 }

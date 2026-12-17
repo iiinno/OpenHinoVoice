@@ -1,30 +1,10 @@
-use gpui::{div, prelude::*, px, ClickEvent, Context, IntoElement, SharedString};
+use gpui::{div, prelude::*, px, Context, IntoElement};
 use ohv_m3e_theme::{
-    M3Button, M3ButtonVariant, M3Card, M3CardVariant, M3Chip, M3ETheme, M3Slider, M3Switch,
-    ThemeMode,
+    M3Button, M3ButtonVariant, M3Card, M3CardVariant, M3ETheme, M3Slider, M3Switch, ThemeMode,
 };
 
 use crate::shell::{DesktopAppShell, DesktopAppState, DesktopCommand};
-
-fn display_toggle_row(
-    title: &'static str,
-    control: impl IntoElement,
-    theme: &M3ETheme,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(16.0))
-        .py(px(4.0))
-        .child(
-            div()
-                .text_size(theme.typography.body_medium.font_size)
-                .text_color(theme.colors.on_surface)
-                .child(title),
-        )
-        .child(control)
-}
+use crate::views::common::{page_title, section_header, setting_chip_row, setting_toggle_row};
 
 pub fn render_display(
     state: &DesktopAppState,
@@ -37,168 +17,95 @@ pub fn render_display(
     let partial_cap_view = cx.entity();
     let sounds_view = cx.entity();
     let startup_sound_view = cx.entity();
+    let vol_view = cx.entity();
 
-    let theme_chips = div()
-        .flex()
-        .flex_wrap()
-        .gap(px(8.0))
-        .children(
-            [("light", "ライト"), ("dark", "ダーク")]
-                .into_iter()
-                .map(|(val, label)| {
-                    let selected = if val == "dark" {
-                        d.theme == "dark"
-                    } else {
-                        d.theme != "dark"
-                    };
-                    M3Chip::new(label, selected)
-                        .id(SharedString::from(format!("theme-opt-{val}")))
-                        .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-                            this.state.display.theme = val.to_string();
-                            let mode = if val == "dark" {
-                                ThemeMode::Dark
-                            } else {
-                                ThemeMode::Light
-                            };
-                            let seed = M3ETheme::current(cx).seed;
-                            cx.set_global(M3ETheme::from_seed(seed, mode));
-                            this.dispatch_desktop(DesktopCommand::UpdateDisplay(
-                                this.state.display.clone(),
-                            ));
-                            cx.notify();
-                        }))
-                }),
-        );
+    let theme_row = setting_chip_row(
+        "テーマ",
+        "theme-opt",
+        [
+            ("ライト".into(), "light", d.theme != "dark"),
+            ("ダーク".into(), "dark", d.theme == "dark"),
+        ],
+        |val, this, cx| {
+            this.state.display.theme = val.to_string();
+            let mode = if val == "dark" {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            };
+            let seed = M3ETheme::current(cx).seed;
+            cx.set_global(M3ETheme::from_seed(seed, mode));
+            this.dispatch_desktop(DesktopCommand::UpdateDisplay(this.state.display.clone()));
+            cx.notify();
+        },
+        &theme,
+        cx,
+    );
 
-    let hud_chips = div()
-        .flex()
-        .flex_wrap()
-        .gap(px(8.0))
-        .children(
-            [
-                ("standard", "標準"),
-                ("compact", "コンパクト"),
-                ("minimal", "最小"),
-            ]
-            .into_iter()
-            .map(|(val, label)| {
-                let selected = d.hud_style == val;
-                M3Chip::new(label, selected)
-                    .id(SharedString::from(format!("hud-{val}")))
-                    .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-                        this.state.display.hud_style = val.to_string();
-                        this.dispatch_desktop(DesktopCommand::UpdateDisplay(
-                            this.state.display.clone(),
-                        ));
-                        cx.notify();
-                    }))
-            }),
-        );
+    let hud_row = setting_chip_row(
+        "オーバーレイサイズ",
+        "hud",
+        [
+            ("標準".into(), "standard", d.hud_style == "standard"),
+            ("コンパクト".into(), "compact", d.hud_style == "compact"),
+            ("最小".into(), "minimal", d.hud_style == "minimal"),
+        ],
+        |val, this, cx| {
+            this.state.display.hud_style = val.to_string();
+            this.dispatch_desktop(DesktopCommand::UpdateDisplay(this.state.display.clone()));
+            cx.notify();
+        },
+        &theme,
+        cx,
+    );
 
-    let cap_pos_chips = div()
-        .flex()
-        .flex_wrap()
-        .gap(px(8.0))
-        .children(
-            [("top", "画面上端"), ("bottom", "画面下端")]
-                .into_iter()
-                .map(|(val, label)| {
-                    let selected = if val == "bottom" {
-                        d.caption_position == "bottom"
-                    } else {
-                        d.caption_position != "bottom"
-                    };
-                    M3Chip::new(label, selected)
-                        .id(SharedString::from(format!("cappos-{val}")))
-                        .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-                            this.state.display.caption_position = val.to_string();
-                            this.dispatch_desktop(DesktopCommand::UpdateDisplay(
-                                this.state.display.clone(),
-                            ));
-                            cx.notify();
-                        }))
-                }),
-        );
+    let cap_pos_row = setting_chip_row(
+        "表示位置",
+        "cappos",
+        [
+            ("画面上端".into(), "top", d.caption_position != "bottom"),
+            ("画面下端".into(), "bottom", d.caption_position == "bottom"),
+        ],
+        |val, this, cx| {
+            this.state.display.caption_position = val.to_string();
+            this.dispatch_desktop(DesktopCommand::UpdateDisplay(this.state.display.clone()));
+            cx.notify();
+        },
+        &theme,
+        cx,
+    );
 
-    let sound_set_chips = div()
-        .flex()
-        .flex_wrap()
-        .gap(px(8.0))
-        .children(
-            [
-                ("classic", "クラシック"),
-                ("soft", "ソフト"),
-                ("minimal", "ミニマル"),
-            ]
-            .into_iter()
-            .map(|(val, label)| {
-                let selected = d.sound_set == val;
-                M3Chip::new(label, selected)
-                    .id(SharedString::from(format!("sndset-{val}")))
-                    .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-                        this.state.display.sound_set = val.to_string();
-                        this.dispatch_desktop(DesktopCommand::UpdateDisplay(
-                            this.state.display.clone(),
-                        ));
-                        cx.notify();
-                    }))
-            }),
-        );
+    let sound_set_row = setting_chip_row(
+        "音色",
+        "sndset",
+        [
+            ("クラシック".into(), "classic", d.sound_set == "classic"),
+            ("ソフト".into(), "soft", d.sound_set == "soft"),
+            ("ミニマル".into(), "minimal", d.sound_set == "minimal"),
+        ],
+        |val, this, cx| {
+            this.state.display.sound_set = val.to_string();
+            this.dispatch_desktop(DesktopCommand::UpdateDisplay(this.state.display.clone()));
+            cx.notify();
+        },
+        &theme,
+        cx,
+    );
 
     div()
         .flex()
         .flex_col()
         .gap(px(16.0))
-        .child(
-            div()
-                .text_size(theme.typography.title_large.font_size)
-                .child("表示と音"),
-        )
+        .child(page_title("表示と音", &theme))
         .child(
             M3Card::new(M3CardVariant::Elevated)
-                .child(
-                    div()
-                        .text_size(theme.typography.title_medium.font_size)
-                        .child("外観・オーバーレイ"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(theme.typography.body_medium.font_size)
-                                .child("テーマ"),
-                        )
-                        .child(theme_chips),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(theme.typography.body_medium.font_size)
-                                .child("オーバーレイサイズ"),
-                        )
-                        .child(hud_chips),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(theme.typography.body_medium.font_size)
-                                .child("表示位置"),
-                        )
-                        .child(cap_pos_chips),
-                )
-                .child(display_toggle_row(
+                .child(section_header("外観・オーバーレイ", &theme))
+                .child(theme_row)
+                .child(hud_row)
+                .child(cap_pos_row)
+                .child(setting_toggle_row(
                     "リアルタイム字幕",
+                    None,
                     M3Switch::new("live-caption-switch", d.live_caption).on_toggle(
                         move |checked, _w, cx| {
                             live_cap_view.update(cx, |this, cx| {
@@ -210,10 +117,12 @@ pub fn render_display(
                             });
                         },
                     ),
+                    false,
                     &theme,
                 ))
-                .child(display_toggle_row(
+                .child(setting_toggle_row(
                     "途中結果の逐次表示（1秒ごと）",
+                    None,
                     M3Switch::new("partial-caption-switch", d.partial_caption).on_toggle(
                         move |checked, _w, cx| {
                             partial_cap_view.update(cx, |this, cx| {
@@ -225,18 +134,16 @@ pub fn render_display(
                             });
                         },
                     ),
+                    false,
                     &theme,
                 )),
         )
         .child(
             M3Card::new(M3CardVariant::Outlined)
-                .child(
-                    div()
-                        .text_size(theme.typography.title_medium.font_size)
-                        .child("効果音"),
-                )
-                .child(display_toggle_row(
+                .child(section_header("効果音", &theme))
+                .child(setting_toggle_row(
                     "操作音",
+                    None,
                     M3Switch::new("sounds-switch", d.sounds).on_toggle(move |checked, _w, cx| {
                         sounds_view.update(cx, |this, cx| {
                             this.state.display.sounds = checked;
@@ -246,10 +153,12 @@ pub fn render_display(
                             cx.notify();
                         });
                     }),
+                    false,
                     &theme,
                 ))
-                .child(display_toggle_row(
+                .child(setting_toggle_row(
                     "起動音",
+                    None,
                     M3Switch::new("startup-sound-switch", d.startup_sound).on_toggle(
                         move |checked, _w, cx| {
                             startup_sound_view.update(cx, |this, cx| {
@@ -261,6 +170,7 @@ pub fn render_display(
                             });
                         },
                     ),
+                    false,
                     &theme,
                 ))
                 .child(
@@ -270,8 +180,7 @@ pub fn render_display(
                         .justify_between()
                         .gap(px(12.0))
                         .pt(px(4.0))
-                        .child({
-                            let vol_view = cx.entity();
+                        .child(
                             M3Slider::new("音量", d.volume as f32, 0.0, 100.0, "%")
                                 .id("vol-slider-track")
                                 .step(5.0)
@@ -285,8 +194,8 @@ pub fn render_display(
                                         ));
                                         cx.notify();
                                     });
-                                })
-                        })
+                                }),
+                        )
                         .child(
                             div()
                                 .flex()
@@ -317,18 +226,6 @@ pub fn render_display(
                                 ),
                         ),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .pt(px(4.0))
-                        .child(
-                            div()
-                                .text_size(theme.typography.body_medium.font_size)
-                                .child("音色"),
-                        )
-                        .child(sound_set_chips),
-                ),
+                .child(sound_set_row),
         )
 }

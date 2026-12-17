@@ -23,15 +23,17 @@ mod imp {
     use zbus::MatchRule;
 
     const COMPONENT_UNIQUE: &str = "openhinovoice";
-    const ACTION_TOGGLE: &str = "toggle_recording";
-    const ACTION_FINISH: &str = "finish_recording";
-    const ACTION_CANCEL: &str = "cancel_recording";
+    pub(super) const ACTION_TOGGLE: &str = "toggle_recording";
+    pub(super) const ACTION_FINISH: &str = "finish_recording";
+    pub(super) const ACTION_CANCEL: &str = "cancel_recording";
     const COMPONENT_FRIENDLY: &str = "OpenHinoVoice";
     const COMPONENT_PATH: &str = "/component/openhinovoice";
 
     const QT_KEY_ESCAPE: i32 = 0x0100_0000;
     const QT_KEY_RETURN: i32 = 0x0100_0004;
     const QT_KEY_ENTER: i32 = 0x0100_0005;
+
+    const ACTION_DEBOUNCE: Duration = Duration::from_millis(140);
 
     fn toggle_action_id() -> [&'static str; 4] {
         [
@@ -58,6 +60,33 @@ mod imp {
             COMPONENT_FRIENDLY,
             "録音を中止",
         ]
+    }
+
+    /// Per-action debouncer so rapid `TOGGLE` presses are debounced without ever
+    /// blocking an immediate `FINISH` (`Enter`) or `CANCEL` (`Escape`) after `TOGGLE`.
+    #[derive(Debug, Default)]
+    pub(super) struct HotkeyDebouncer {
+        last_toggle: Option<Instant>,
+        last_finish: Option<Instant>,
+        last_cancel: Option<Instant>,
+    }
+
+    impl HotkeyDebouncer {
+        pub(super) fn should_accept(&mut self, action: &str, now: Instant) -> bool {
+            let slot = match action {
+                ACTION_TOGGLE => &mut self.last_toggle,
+                ACTION_FINISH => &mut self.last_finish,
+                ACTION_CANCEL => &mut self.last_cancel,
+                _ => return false,
+            };
+            if let Some(prev) = *slot {
+                if now.saturating_duration_since(prev) < ACTION_DEBOUNCE {
+                    return false;
+                }
+            }
+            *slot = Some(now);
+            true
+        }
     }
 
     pub struct GlobalHotkeyManager {
@@ -93,7 +122,7 @@ mod imp {
 
             if let Some(listen_conn) = mgr.conn.clone() {
                 let stop_bg = Arc::clone(&stop_flag);
-                thread::Builder::new()
+                if let Err(err) = thread::Builder::new()
                     .name("ohv-global-hotkey".to_string())
                     .spawn(move || {
                         let rule = match MatchRule::builder()
@@ -121,7 +150,7 @@ mod imp {
                         };
 
                         eprintln!("[ohv-hotkey] listening on D-Bus {COMPONENT_PATH}");
-                        let mut last_trigger: Option<Instant> = None;
+                        let mut debouncer = HotkeyDebouncer::default();
 
                         for msg_res in iter {
                             if stop_bg.load(Ordering::Relaxed) {
@@ -145,14 +174,9 @@ mod imp {
                                 _ => None,
                             };
                             if let Some(cmd) = cmd {
-                                let now = Instant::now();
-                                if last_trigger
-                                    .map(|prev| now.duration_since(prev) < Duration::from_millis(140))
-                                    .unwrap_or(false)
-                                {
+                                if !debouncer.should_accept(shortcut.as_str(), Instant::now()) {
                                     continue;
                                 }
-                                last_trigger = Some(now);
                                 eprintln!("[ohv-hotkey] globalShortcutPressed ({shortcut})");
                                 if cmd_tx.send(cmd).is_err() {
                                     break;
@@ -160,7 +184,9 @@ mod imp {
                             }
                         }
                     })
-                    .ok();
+                {
+                    eprintln!("[ohv-hotkey] failed to spawn listener thread: {err}");
+                }
             }
 
             mgr
@@ -187,13 +213,15 @@ mod imp {
             // Plasma 6 native API: setShortcutKeys + setForeignShortcutKeys (a(ai))
             let keys_v6: Vec<(Vec<i32>,)> =
                 qt_codes.iter().map(|&c| (vec![c, 0, 0, 0],)).collect();
-            let _ = conn.call_method(
+            if let Err(err) = conn.call_method(
                 Some("org.kde.kglobalaccel"),
                 "/kglobalaccel",
                 Some("org.kde.KGlobalAccel"),
                 "setShortcutKeys",
                 &(id.as_slice(), &keys_v6, 2u32),
-            );
+            ) {
+                eprintln!("[ohv-hotkey] setShortcutKeys({}) note: {err}", id[1]);
+            }
             let set_v6 = conn.call_method(
                 Some("org.kde.kglobalaccel"),
                 "/kglobalaccel",
@@ -204,13 +232,15 @@ mod imp {
 
             if set_v6.is_err() {
                 let keys_v5: Vec<i32> = qt_codes.to_vec();
-                let _ = conn.call_method(
+                if let Err(err) = conn.call_method(
                     Some("org.kde.kglobalaccel"),
                     "/kglobalaccel",
                     Some("org.kde.KGlobalAccel"),
                     "setShortcut",
                     &(id.as_slice(), &keys_v5, 2u32),
-                );
+                ) {
+                    eprintln!("[ohv-hotkey] setShortcut({}) note: {err}", id[1]);
+                }
                 conn.call_method(
                     Some("org.kde.kglobalaccel"),
                     "/kglobalaccel",
@@ -235,13 +265,34 @@ mod imp {
             let finish_id = finish_action_id();
             let cancel_id = cancel_action_id();
             if active {
-                let _ = Self::bind_action_keys(conn, &finish_id, &[QT_KEY_RETURN, QT_KEY_ENTER]);
-                let _ = Self::bind_action_keys(conn, &cancel_id, &[QT_KEY_ESCAPE]);
-                self.recording_hotkeys_active = true;
-                eprintln!("[ohv-hotkey] bound recording keys: Enter (commit) / Escape (cancel)");
+                let finish_ok =
+                    match Self::bind_action_keys(conn, &finish_id, &[QT_KEY_RETURN, QT_KEY_ENTER]) {
+                        Ok(()) => true,
+                        Err(err) => {
+                            eprintln!("[ohv-hotkey] failed to bind Enter finish hotkey: {err}");
+                            false
+                        }
+                    };
+                let cancel_ok = match Self::bind_action_keys(conn, &cancel_id, &[QT_KEY_ESCAPE]) {
+                    Ok(()) => true,
+                    Err(err) => {
+                        eprintln!("[ohv-hotkey] failed to bind Escape cancel hotkey: {err}");
+                        false
+                    }
+                };
+                self.recording_hotkeys_active = finish_ok || cancel_ok;
+                if self.recording_hotkeys_active {
+                    eprintln!(
+                        "[ohv-hotkey] bound recording keys: Enter (commit) / Escape (cancel)"
+                    );
+                }
             } else {
-                let _ = Self::bind_action_keys(conn, &finish_id, &[]);
-                let _ = Self::bind_action_keys(conn, &cancel_id, &[]);
+                if let Err(err) = Self::bind_action_keys(conn, &finish_id, &[]) {
+                    eprintln!("[ohv-hotkey] failed to unbind Enter finish hotkey: {err}");
+                }
+                if let Err(err) = Self::bind_action_keys(conn, &cancel_id, &[]) {
+                    eprintln!("[ohv-hotkey] failed to unbind Escape cancel hotkey: {err}");
+                }
                 if self.recording_hotkeys_active {
                     eprintln!("[ohv-hotkey] unbound recording keys (Enter / Escape)");
                 }
@@ -281,6 +332,22 @@ mod imp {
         fn drop(&mut self) {
             self.set_recording_hotkeys_active(false);
             self.stop_flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Best-effort unbind of temporary global `Enter`/`Escape` recording shortcuts.
+    /// Safe to invoke from panic hooks or shutdown handlers without holding a `GlobalHotkeyManager`.
+    pub fn emergency_unbind_recording_hotkeys() {
+        let Ok(conn) = Connection::session() else {
+            return;
+        };
+        let finish_id = finish_action_id();
+        let cancel_id = cancel_action_id();
+        if let Err(err) = GlobalHotkeyManager::bind_action_keys(&conn, &finish_id, &[]) {
+            eprintln!("[ohv-hotkey] emergency unbind finish failed: {err}");
+        }
+        if let Err(err) = GlobalHotkeyManager::bind_action_keys(&conn, &cancel_id, &[]) {
+            eprintln!("[ohv-hotkey] emergency unbind cancel failed: {err}");
         }
     }
 
@@ -383,13 +450,48 @@ mod imp {
 
         pub fn set_recording_hotkeys_active(&mut self, _active: bool) {}
     }
+
+    pub fn emergency_unbind_recording_hotkeys() {}
 }
 
-pub use imp::GlobalHotkeyManager;
+pub use imp::{emergency_unbind_recording_hotkeys, GlobalHotkeyManager};
 
 pub fn start_global_hotkey(
     initial_hotkey: &str,
     cmd_tx: Sender<DesktopCommand>,
 ) -> GlobalHotkeyManager {
     GlobalHotkeyManager::start(initial_hotkey, cmd_tx)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::imp::{
+        parse_hotkey_to_qt_key, HotkeyDebouncer, ACTION_CANCEL, ACTION_FINISH, ACTION_TOGGLE,
+    };
+
+    #[test]
+    fn toggle_debounce_does_not_block_cancel_or_finish() {
+        let mut d = HotkeyDebouncer::default();
+        let t0 = Instant::now();
+        assert!(d.should_accept(ACTION_TOGGLE, t0));
+        // Repeated toggle within 140ms is dropped.
+        assert!(!d.should_accept(ACTION_TOGGLE, t0 + Duration::from_millis(50)));
+        // Immediate cancel or finish right after toggle MUST be accepted.
+        assert!(d.should_accept(ACTION_CANCEL, t0 + Duration::from_millis(20)));
+        assert!(d.should_accept(ACTION_FINISH, t0 + Duration::from_millis(30)));
+        // Repeated cancel within 140ms is debounced.
+        assert!(!d.should_accept(ACTION_CANCEL, t0 + Duration::from_millis(80)));
+        // Toggle after 140ms is accepted again.
+        assert!(d.should_accept(ACTION_TOGGLE, t0 + Duration::from_millis(150)));
+    }
+
+    #[test]
+    fn parses_common_hotkeys() {
+        assert_eq!(parse_hotkey_to_qt_key("Ctrl+Space"), Some(0x0400_0020));
+        assert_eq!(parse_hotkey_to_qt_key("F8"), Some(0x0100_0037));
+        assert_eq!(parse_hotkey_to_qt_key("Alt+Shift+V"), Some(0x0a00_0056));
+        assert_eq!(parse_hotkey_to_qt_key("Ctrl+"), None);
+    }
 }

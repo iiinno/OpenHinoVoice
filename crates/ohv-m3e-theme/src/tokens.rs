@@ -122,14 +122,14 @@ impl M3EColorScheme {
         // When using the default Hinomaru Red seed, return the hand-tuned brand palettes
         // so neutral surfaces stay crisp warm-white / charcoal-sumi without muddy pink tint.
         let def = Self::default_seed();
-        if (seed.h - def.h).abs() < 0.01 && (seed.s - def.s).abs() < 0.02 {
+        if circular_hue_diff(seed.h, def.h) < 0.01 && (seed.s - def.s).abs() < 0.02 {
             return if is_dark { Self::dark() } else { Self::light() };
         }
-        let p_h = seed.h;
+        let p_h = seed.h.rem_euclid(1.0);
         let p_s = seed.s.clamp(0.55, 0.88);
-        let s_h = (seed.h + 12.0 / 360.0) % 1.0;
+        let s_h = (p_h + 12.0 / 360.0).rem_euclid(1.0);
         let s_s = (p_s * 0.35).clamp(0.16, 0.38);
-        let t_h = (seed.h + 60.0 / 360.0) % 1.0;
+        let t_h = (p_h + 60.0 / 360.0).rem_euclid(1.0);
         let t_s = (p_s * 0.78).clamp(0.45, 0.80);
         let n_h = p_h;
         let n_s = 0.06;
@@ -385,5 +385,63 @@ impl M3ETheme {
 
     pub fn current(cx: &App) -> Self {
         cx.try_global::<M3ETheme>().cloned().unwrap_or_default()
+    }
+}
+
+fn circular_hue_diff(a: f32, b: f32) -> f32 {
+    let d = (a.rem_euclid(1.0) - b.rem_euclid(1.0)).abs();
+    d.min(1.0 - d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn circular_hue_diff_handles_wrap_around() {
+        assert!((circular_hue_diff(0.995, 0.005) - 0.01).abs() < 1e-5);
+        assert!((circular_hue_diff(-0.005, 0.005) - 0.01).abs() < 1e-5);
+        assert!((circular_hue_diff(1.25, 0.25)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn from_seed_wraps_out_of_range_hues() {
+        let neg = M3ETheme::from_seed(
+            Hsla {
+                h: -0.25,
+                s: 0.7,
+                l: 0.5,
+                a: 1.0,
+            },
+            ThemeMode::Dark,
+        );
+        let pos = M3ETheme::from_seed(
+            Hsla {
+                h: 0.75,
+                s: 0.7,
+                l: 0.5,
+                a: 1.0,
+            },
+            ThemeMode::Dark,
+        );
+        assert!((neg.colors.primary.h - pos.colors.primary.h).abs() < 1e-5);
+        assert!(neg.colors.primary.h >= 0.0 && neg.colors.primary.h < 1.0);
+        assert!(neg.colors.secondary.h >= 0.0 && neg.colors.secondary.h < 1.0);
+        assert!(neg.colors.tertiary.h >= 0.0 && neg.colors.tertiary.h < 1.0);
+    }
+
+    #[test]
+    fn from_seed_matches_default_hinomaru_across_wrap() {
+        let def = M3EColorScheme::default_seed();
+        let wrapped = Hsla {
+            h: def.h + 1.0,
+            s: def.s,
+            l: def.l,
+            a: 1.0,
+        };
+        assert_eq!(
+            M3EColorScheme::from_seed(wrapped, true),
+            M3EColorScheme::dark()
+        );
     }
 }

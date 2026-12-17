@@ -4,40 +4,10 @@ use ohv_m3e_theme::{
 };
 
 use crate::shell::{DesktopAppShell, DesktopCommand, VadSettingsState};
+use crate::views::common::{page_title, section_header, setting_chip_row, setting_toggle_row};
 
 const MAX_MIN_CHOICES: &[u32] = &[1, 3, 5, 10, 30, 60];
 const KEEP_WORKER_CHOICES: &[u32] = &[0, 1, 3, 5, 10];
-
-fn setting_toggle_row(
-    title: &'static str,
-    note: Option<&'static str>,
-    control: impl IntoElement,
-    theme: &M3ETheme,
-) -> impl IntoElement {
-    let mut left = div().flex().flex_col().gap(px(2.0)).child(
-        div()
-            .text_size(theme.typography.body_medium.font_size)
-            .text_color(theme.colors.on_surface)
-            .child(title),
-    );
-    if let Some(sub) = note {
-        left = left.child(
-            div()
-                .text_size(theme.typography.label_medium.font_size)
-                .text_color(theme.colors.on_surface_variant)
-                .child(sub),
-        );
-    }
-
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(16.0))
-        .py(px(4.0))
-        .child(left)
-        .child(control)
-}
 
 const SENSITIVITY_RATIO_MAX: f32 = 4.0;
 const SENSITIVITY_RATIO_MIN: f32 = 1.05;
@@ -168,19 +138,22 @@ pub fn render_settings(
         } else {
             c.outline_variant
         })
-        .cursor_pointer()
-        .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
-            this.recording_hotkey = !this.recording_hotkey;
-            if this.recording_hotkey {
-                window.focus(&this.focus_handle, cx);
-            }
-            cx.notify();
-        }))
         .child(
             div()
+                .id("hotkey-recorder-area")
                 .flex()
+                .flex_1()
+                .min_w_0()
                 .items_center()
                 .gap(px(10.0))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
+                    this.recording_hotkey = !this.recording_hotkey;
+                    if this.recording_hotkey {
+                        window.focus(&this.focus_handle, cx);
+                    }
+                    cx.notify();
+                }))
                 .child(
                     div()
                         .text_size(theme.typography.body_medium.font_size)
@@ -239,40 +212,44 @@ pub fn render_settings(
         hotkey_box.border_1()
     };
 
-    let max_min_chips = div()
-        .flex()
-        .flex_wrap()
-        .gap(px(8.0))
-        .children(MAX_MIN_CHOICES.iter().map(|&mins| {
-            let selected = state.input.max_recording_minutes == mins;
-            M3Chip::new(format!("{mins}分"), selected)
-                .id(SharedString::from(format!("max-min-{mins}")))
-                .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-                    this.state.input.max_recording_minutes = mins;
-                    this.dispatch_desktop(DesktopCommand::UpdateInput(this.state.input.clone()));
-                    cx.notify();
-                }))
-        }));
+    let max_min_row = setting_chip_row(
+        "最大録音時間",
+        "max-min",
+        MAX_MIN_CHOICES.iter().map(|&mins| {
+            (
+                SharedString::from(format!("{mins}分")),
+                mins,
+                state.input.max_recording_minutes == mins,
+            )
+        }),
+        |mins, this, cx| {
+            this.state.input.max_recording_minutes = mins;
+            this.dispatch_desktop(DesktopCommand::UpdateInput(this.state.input.clone()));
+            cx.notify();
+        },
+        &theme,
+        cx,
+    );
 
-    let worker_chips = div()
-        .flex()
-        .flex_wrap()
-        .gap(px(8.0))
-        .children(KEEP_WORKER_CHOICES.iter().map(|&mins| {
-            let selected = state.input.keep_worker_minutes == mins;
+    let worker_row = setting_chip_row(
+        "エンジン常駐時間",
+        "keep-worker",
+        KEEP_WORKER_CHOICES.iter().map(|&mins| {
             let label = if mins == 0 {
-                "常駐しない".to_string()
+                SharedString::from("常駐しない")
             } else {
-                format!("{mins}分")
+                SharedString::from(format!("{mins}分"))
             };
-            M3Chip::new(label, selected)
-                .id(SharedString::from(format!("keep-worker-{mins}")))
-                .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-                    this.state.input.keep_worker_minutes = mins;
-                    this.dispatch_desktop(DesktopCommand::UpdateInput(this.state.input.clone()));
-                    cx.notify();
-                }))
-        }));
+            (label, mins, state.input.keep_worker_minutes == mins)
+        }),
+        |mins, this, cx| {
+            this.state.input.keep_worker_minutes = mins;
+            this.dispatch_desktop(DesktopCommand::UpdateInput(this.state.input.clone()));
+            cx.notify();
+        },
+        &theme,
+        cx,
+    );
 
     let mic_chips = div()
         .flex()
@@ -294,45 +271,13 @@ pub fn render_settings(
         .flex()
         .flex_col()
         .gap(px(16.0))
-        .child(
-            div()
-                .text_size(theme.typography.title_large.font_size)
-                .child("入力とマイク"),
-        )
+        .child(page_title("入力とマイク", &theme))
         .child(
             M3Card::new(M3CardVariant::Elevated)
-                .child(
-                    div()
-                        .text_size(theme.typography.title_medium.font_size)
-                        .child("ショートカットキー"),
-                )
+                .child(section_header("ショートカットキー", &theme))
                 .child(hotkey_box)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .pt(px(6.0))
-                        .child(
-                            div()
-                                .text_size(theme.typography.body_medium.font_size)
-                                .child("最大録音時間"),
-                        )
-                        .child(max_min_chips),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .pt(px(4.0))
-                        .child(
-                            div()
-                                .text_size(theme.typography.body_medium.font_size)
-                                .child("エンジン常駐時間"),
-                        )
-                        .child(worker_chips),
-                ),
+                .child(max_min_row)
+                .child(worker_row),
         )
         .child(
             M3Card::new(M3CardVariant::Elevated)
@@ -341,11 +286,7 @@ pub fn render_settings(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(
-                            div()
-                                .text_size(theme.typography.title_medium.font_size)
-                                .child("マイク"),
-                        )
+                        .child(section_header("マイク", &theme))
                         .child(
                             M3Button::new("refresh-devices", "再検出")
                                 .variant(M3ButtonVariant::Tonal)
@@ -359,11 +300,7 @@ pub fn render_settings(
         )
         .child(
             M3Card::new(M3CardVariant::Outlined)
-                .child(
-                    div()
-                        .text_size(theme.typography.title_medium.font_size)
-                        .child("出力の自動化"),
-                )
+                .child(section_header("出力の自動化", &theme))
                 .child(setting_toggle_row(
                     "自動コピー",
                     None,
@@ -378,6 +315,7 @@ pub fn render_settings(
                             });
                         },
                     ),
+                    false,
                     &theme,
                 ))
                 .child(setting_toggle_row(
@@ -394,6 +332,7 @@ pub fn render_settings(
                             });
                         },
                     ),
+                    false,
                     &theme,
                 ))
                 .child(setting_toggle_row(
@@ -410,6 +349,7 @@ pub fn render_settings(
                             });
                         },
                     ),
+                    false,
                     &theme,
                 )),
         )
@@ -420,11 +360,7 @@ pub fn render_settings(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(
-                            div()
-                                .text_size(theme.typography.title_medium.font_size)
-                                .child("音声検出（VAD）"),
-                        )
+                        .child(section_header("音声検出（VAD）", &theme))
                         .child(
                             M3Button::new("reset-vad", "リセット")
                                 .variant(M3ButtonVariant::Text)
@@ -449,6 +385,7 @@ pub fn render_settings(
                             });
                         },
                     ),
+                    false,
                     &theme,
                 ))
                 .child(vad_slider_row(
@@ -584,4 +521,31 @@ pub fn render_settings(
                     }),
                 )),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vad_sensitivity_pct_roundtrip_and_bounds() {
+        assert_eq!(speech_ratio_to_sensitivity_pct(SENSITIVITY_RATIO_MAX), 0.0);
+        assert_eq!(speech_ratio_to_sensitivity_pct(SENSITIVITY_RATIO_MIN), 100.0);
+        assert_eq!(sensitivity_pct_to_speech_ratio(0.0), SENSITIVITY_RATIO_MAX);
+        assert_eq!(sensitivity_pct_to_speech_ratio(100.0), SENSITIVITY_RATIO_MIN);
+
+        let ratio = sensitivity_pct_to_speech_ratio(50.0);
+        assert!((speech_ratio_to_sensitivity_pct(ratio) - 50.0).abs() <= 1.0);
+    }
+
+    #[test]
+    fn vad_noise_cut_pct_roundtrip_and_bounds() {
+        assert_eq!(rms_to_noise_cut_pct(NOISE_CUT_RMS_MIN), 0.0);
+        assert_eq!(rms_to_noise_cut_pct(NOISE_CUT_RMS_MAX), 100.0);
+        assert_eq!(noise_cut_pct_to_rms(0.0), NOISE_CUT_RMS_MIN);
+        assert_eq!(noise_cut_pct_to_rms(100.0), NOISE_CUT_RMS_MAX);
+
+        let rms = noise_cut_pct_to_rms(60.0);
+        assert!((rms_to_noise_cut_pct(rms) - 60.0).abs() <= 1.0);
+    }
 }

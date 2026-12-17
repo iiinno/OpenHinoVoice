@@ -26,6 +26,7 @@ pub struct M3Button {
     label: SharedString,
     icon: Option<IconKind>,
     variant: M3ButtonVariant,
+    disabled: bool,
     on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
 }
 
@@ -36,6 +37,7 @@ impl M3Button {
             label: label.into(),
             icon: None,
             variant: M3ButtonVariant::Filled,
+            disabled: false,
             on_click: None,
         }
     }
@@ -47,6 +49,11 @@ impl M3Button {
 
     pub fn variant(mut self, variant: M3ButtonVariant) -> Self {
         self.variant = variant;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -138,13 +145,19 @@ impl RenderOnce for M3Button {
             .bg(bg)
             .text_color(fg)
             .rounded(radius)
-            .text_size(theme.typography.label_large.font_size)
-            .cursor_pointer()
-            // M3E tactile hover + shape-morphing press state
-            .hover(move |s| s.bg(hover_bg).shadow(hover_shadows.clone()))
-            .active(move |s| s.bg(pressed_bg).rounded(pressed_radius).mt(px(1.0)));
+            .text_size(theme.typography.label_large.font_size);
 
-        if matches!(self.variant, M3ButtonVariant::ExpressiveFab { .. }) {
+        if self.disabled {
+            el = el.opacity(0.38);
+        } else {
+            el = el
+                .cursor_pointer()
+                // M3E tactile hover + shape-morphing press state (no margin shift)
+                .hover(move |s| s.bg(hover_bg).shadow(hover_shadows.clone()))
+                .active(move |s| s.bg(pressed_bg).rounded(pressed_radius));
+        }
+
+        if matches!(self.variant, M3ButtonVariant::ExpressiveFab { .. }) && !self.disabled {
             el = el.shadow(M3EElevation::Level1.shadows(theme.is_dark()));
         }
         if let Some(b) = border {
@@ -155,8 +168,10 @@ impl RenderOnce for M3Button {
         }
         el = el.child(self.label);
 
-        if let Some(handler) = self.on_click {
-            el = el.on_click(move |ev, w, cx| handler(ev, w, cx));
+        if !self.disabled {
+            if let Some(handler) = self.on_click {
+                el = el.on_click(move |ev, w, cx| handler(ev, w, cx));
+            }
         }
         el
     }
@@ -168,6 +183,7 @@ pub struct M3IconButton {
     id: ElementId,
     icon: IconKind,
     active: bool,
+    disabled: bool,
     on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
 }
 
@@ -177,12 +193,18 @@ impl M3IconButton {
             id: id.into(),
             icon,
             active: false,
+            disabled: false,
             on_click: None,
         }
     }
 
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -226,13 +248,18 @@ impl RenderOnce for M3IconButton {
             .bg(bg)
             .border_1()
             .border_color(border_col)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .active(move |s| s.bg(pressed_bg).rounded(theme.shapes.medium).mt(px(1.0)))
             .child(M3Icon::new(self.icon, fg).size(22.0));
 
-        if let Some(handler) = self.on_click {
-            el = el.on_click(move |ev, w, cx| handler(ev, w, cx));
+        if self.disabled {
+            el = el.opacity(0.38);
+        } else {
+            el = el
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .active(move |s| s.bg(pressed_bg).rounded(theme.shapes.medium));
+            if let Some(handler) = self.on_click {
+                el = el.on_click(move |ev, w, cx| handler(ev, w, cx));
+            }
         }
         el
     }
@@ -335,6 +362,7 @@ impl RenderOnce for M3Card {
 pub struct M3Switch {
     id: ElementId,
     checked: bool,
+    disabled: bool,
     on_toggle: Option<Box<dyn Fn(bool, &mut Window, &mut App) + 'static>>,
 }
 
@@ -343,8 +371,14 @@ impl M3Switch {
         Self {
             id: id.into(),
             checked,
+            disabled: false,
             on_toggle: None,
         }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 
     pub fn on_toggle(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
@@ -381,12 +415,9 @@ impl RenderOnce for M3Switch {
             .h(px(32.0))
             .px(px(4.0))
             .rounded(theme.shapes.full)
-            .cursor_pointer()
             .bg(track_bg)
             .border_1()
-            .border_color(if checked { c.primary } else { c.outline })
-            .hover(move |s| s.bg(track_hover))
-            .active(move |s| s.bg(track_pressed).rounded(theme.shapes.large));
+            .border_color(if checked { c.primary } else { c.outline });
 
         track = if checked {
             track.justify_end()
@@ -412,8 +443,16 @@ impl RenderOnce for M3Switch {
         }
         track = track.child(thumb);
 
-        if let Some(f) = self.on_toggle {
-            track = track.on_click(move |_, w, cx| f(!checked, w, cx));
+        if self.disabled {
+            track = track.opacity(0.38);
+        } else {
+            track = track
+                .cursor_pointer()
+                .hover(move |s| s.bg(track_hover))
+                .active(move |s| s.bg(track_pressed).rounded(theme.shapes.large));
+            if let Some(f) = self.on_toggle {
+                track = track.on_click(move |_, w, cx| f(!checked, w, cx));
+            }
         }
         track
     }
@@ -650,6 +689,7 @@ pub struct M3Chip {
     id: Option<ElementId>,
     label: SharedString,
     selected: bool,
+    disabled: bool,
     on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
 }
 
@@ -659,12 +699,18 @@ impl M3Chip {
             id: None,
             label: label.into(),
             selected,
+            disabled: false,
             on_click: None,
         }
     }
 
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = Some(id.into());
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -694,7 +740,7 @@ impl RenderOnce for M3Chip {
         let hover_bg = M3EColorScheme::hover_layer(bg, fg);
         let pressed_bg = M3EColorScheme::pressed_layer(bg, fg);
 
-        // M3E toggle shape morphing: unselected = rounded rectangle (10px), selected = full pill
+        // M3E toggle shape morphing: unselected = rounded rectangle (8px), selected = full pill
         let mut el = div()
             .flex()
             .items_center()
@@ -720,20 +766,42 @@ impl RenderOnce for M3Chip {
             el = el.child(div().w(px(6.0)).h(px(6.0)).rounded(px(999.0)).bg(c.primary));
         }
         el = el.child(self.label);
+        if self.disabled {
+            el = el.opacity(0.38);
+        }
 
         if let Some(id) = self.id {
             let mut interactive = el.id(id);
-            if let Some(handler) = self.on_click {
-                interactive = interactive
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
-                    .active(move |s| s.bg(pressed_bg).rounded(theme.shapes.medium).mt(px(1.0)))
-                    .on_click(move |ev, w, cx| handler(ev, w, cx));
+            if !self.disabled {
+                if let Some(handler) = self.on_click {
+                    interactive = interactive
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .active(move |s| s.bg(pressed_bg).rounded(theme.shapes.medium))
+                        .on_click(move |ev, w, cx| handler(ev, w, cx));
+                }
             }
             interactive.into_any_element()
         } else {
             el.into_any_element()
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LatencyTier {
+    Fast,
+    Medium,
+    Slow,
+}
+
+fn classify_latency_ms(latency_ms: f32) -> LatencyTier {
+    if latency_ms < 30.0 {
+        LatencyTier::Fast
+    } else if latency_ms <= 75.0 {
+        LatencyTier::Medium
+    } else {
+        LatencyTier::Slow
     }
 }
 
@@ -756,12 +824,10 @@ impl RenderOnce for M3LatencyBadge {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = M3ETheme::current(cx);
         let c = theme.colors;
-        let (bg, fg) = if self.latency_ms < 30.0 {
-            (c.primary_container, c.on_primary_container)
-        } else if self.latency_ms <= 75.0 {
-            (c.tertiary_container, c.on_tertiary_container)
-        } else {
-            (c.error_container, c.on_error_container)
+        let (bg, fg) = match classify_latency_ms(self.latency_ms) {
+            LatencyTier::Fast => (c.tertiary_container, c.on_tertiary_container),
+            LatencyTier::Medium => (c.secondary_container, c.on_secondary_container),
+            LatencyTier::Slow => (c.error_container, c.on_error_container),
         };
         div()
             .flex()
@@ -772,6 +838,7 @@ impl RenderOnce for M3LatencyBadge {
             .rounded(theme.shapes.small)
             .bg(bg)
             .text_color(fg)
+            .font_family(theme.typography.mono_font_family)
             .text_size(theme.typography.mono_metric.font_size)
             .child(format!("{} {:.1}ms", self.label, self.latency_ms))
     }
@@ -887,5 +954,19 @@ impl RenderOnce for M3NavigationRail {
 
                 item
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn latency_badge_tier_classification() {
+        assert_eq!(classify_latency_ms(0.0), LatencyTier::Fast);
+        assert_eq!(classify_latency_ms(29.9), LatencyTier::Fast);
+        assert_eq!(classify_latency_ms(30.0), LatencyTier::Medium);
+        assert_eq!(classify_latency_ms(75.0), LatencyTier::Medium);
+        assert_eq!(classify_latency_ms(75.1), LatencyTier::Slow);
     }
 }
