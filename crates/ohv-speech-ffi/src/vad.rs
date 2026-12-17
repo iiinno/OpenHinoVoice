@@ -77,7 +77,7 @@ impl HybridVadGate {
     pub fn new(mut config: HybridVadConfig, detection: Option<SpeechDetection>) -> Self {
         config.sample_rate = config.sample_rate.max(8_000);
         config.preroll_ms = config.preroll_ms.min(5_000);
-        config.silence_close_ms = config.silence_close_ms.clamp(20, 10_000);
+        config.silence_close_ms = config.silence_close_ms.clamp(20, 15_000);
         if !config.min_speech_rms.is_finite() {
             config.min_speech_rms = 0.003;
         } else {
