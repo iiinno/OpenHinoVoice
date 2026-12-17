@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
-use ohv_haas_ternary::{HaasConfig, HaasTernaryEngine};
+use ohv_haas_ternary::{HaasConfig, HaasStreamingSession, HaasTernaryEngine};
 use serde::{Deserialize, Serialize};
 
 pub use ohv_format_fast::{
@@ -448,6 +448,11 @@ impl LinearDownsampler16k {
     }
 }
 
+/// Minimum 16 kHz samples buffered before emitting the first live streaming partial (0.5 s).
+const STREAMING_MIN_SAMPLES: usize = 8_000;
+/// Minimum new 16 kHz samples between incremental streaming partial ticks (350 ms).
+const STREAMING_PARTIAL_STEP_SAMPLES: usize = 5_600;
+
 struct AudioState {
     config: MobileConfig,
     model_path: Option<PathBuf>,
@@ -458,6 +463,7 @@ struct AudioState {
     downsampler: LinearDownsampler16k,
     speech_detected: bool,
     silence_samples: usize,
+    last_partial_samples: usize,
 }
 
 impl AudioState {
@@ -466,6 +472,7 @@ impl AudioState {
         self.downsampler.reset();
         self.speech_detected = false;
         self.silence_samples = 0;
+        self.last_partial_samples = 0;
     }
 
     fn take_pcm_with_scratch(&mut self) -> Vec<f32> {
@@ -476,6 +483,7 @@ impl AudioState {
         self.downsampler.reset();
         self.speech_detected = false;
         self.silence_samples = 0;
+        self.last_partial_samples = 0;
         out
     }
 
@@ -533,11 +541,16 @@ impl FormatterState {
 /// Lock hierarchy: `audio`, `asr`, and `formatter` are never held nested inside
 /// each other, and `state` / `model_loaded` are lock-free atomics so UI polling
 /// and `cancel_session()` never block on ASR inference or model loading.
+struct AsrState {
+    engine: Option<HaasTernaryEngine>,
+    streaming: HaasStreamingSession,
+}
+
 pub struct MobileVoiceEngine {
     state: AtomicU8,
     model_loaded: AtomicBool,
     audio: Mutex<AudioState>,
-    asr: Mutex<Option<HaasTernaryEngine>>,
+    asr: Mutex<AsrState>,
     formatter: RwLock<FormatterState>,
 }
 
@@ -583,8 +596,12 @@ impl MobileVoiceEngine {
                 downsampler,
                 speech_detected: false,
                 silence_samples: 0,
+                last_partial_samples: 0,
             }),
-            asr: Mutex::new(None),
+            asr: Mutex::new(AsrState {
+                engine: None,
+                streaming: HaasStreamingSession::new(),
+            }),
             formatter: RwLock::new(formatter),
         })
     }
@@ -592,6 +609,12 @@ impl MobileVoiceEngine {
     #[inline]
     fn set_state(&self, next: EngineState) {
         self.state.store(next.as_u8(), Ordering::Release);
+    }
+
+    fn reset_streaming_session(&self) {
+        if let Ok(mut asr_guard) = self.asr.lock() {
+            asr_guard.streaming.reset();
+        }
     }
 
     fn ensure_model_loaded(&self, model_path: Option<&Path>) -> Result<(), MobileFfiError> {
@@ -607,9 +630,29 @@ impl MobileVoiceEngine {
             .asr
             .lock()
             .map_err(|_| MobileFfiError::Internal("ASR mutex poisoned".to_owned()))?;
-        *asr_guard = Some(engine);
+        asr_guard.engine = Some(engine);
+        asr_guard.streaming.reset();
         self.model_loaded.store(true, Ordering::Release);
         Ok(())
+    }
+
+    fn update_streaming_partial(&self, full_pcm: &[f32]) -> Option<String> {
+        if !self.model_loaded.load(Ordering::Acquire) || full_pcm.len() < STREAMING_MIN_SAMPLES {
+            return None;
+        }
+        let mut asr_guard = self.asr.lock().ok()?;
+        let AsrState {
+            ref engine,
+            ref mut streaming,
+        } = *asr_guard;
+        let engine = engine.as_ref()?;
+        let partial = streaming.update_partial(engine, full_pcm).ok()?;
+        let trimmed = partial.text.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        }
     }
 
     fn transcribe_and_format(
@@ -618,6 +661,7 @@ impl MobileVoiceEngine {
         model_path: Option<&Path>,
     ) -> Result<(String, String), MobileFfiError> {
         if pcm.is_empty() {
+            self.reset_streaming_session();
             return Ok((String::new(), String::new()));
         }
         self.ensure_model_loaded(model_path)?;
@@ -626,11 +670,16 @@ impl MobileVoiceEngine {
                 .asr
                 .lock()
                 .map_err(|_| MobileFfiError::Internal("ASR mutex poisoned".to_owned()))?;
-            let engine = asr_guard.as_mut().ok_or(MobileFfiError::ModelNotLoaded)?;
-            engine
-                .transcribe(pcm)
-                .map_err(|e| MobileFfiError::TranscribeFailed(e.to_string()))?
-                .text
+            let AsrState {
+                ref engine,
+                ref mut streaming,
+            } = *asr_guard;
+            let engine = engine.as_ref().ok_or(MobileFfiError::ModelNotLoaded)?;
+            let res = streaming
+                .finalize(engine, pcm)
+                .map_err(|e| MobileFfiError::TranscribeFailed(e.to_string()));
+            streaming.reset();
+            res?.text
         };
         let committed_text = self.format_text(&raw_text)?;
         Ok((raw_text, committed_text))
@@ -665,7 +714,8 @@ impl MobileVoiceEngine {
                     let Ok(mut asr_guard) = self.asr.lock() else {
                         return ModelLoadResult::err("ASR mutex poisoned");
                     };
-                    *asr_guard = Some(engine);
+                    asr_guard.engine = Some(engine);
+                    asr_guard.streaming.reset();
                     self.model_loaded.store(true, Ordering::Release);
                 }
                 {
@@ -717,6 +767,7 @@ impl MobileVoiceEngine {
             }
         }
 
+        self.reset_streaming_session();
         let mut guard = self
             .audio
             .lock()
@@ -807,12 +858,28 @@ impl MobileVoiceEngine {
                 && guard.silence_samples >= close_samples;
 
             if !should_auto_commit {
+                let maybe_partial_pcm = if guard.speech_detected
+                    && self.model_loaded.load(Ordering::Acquire)
+                    && guard.pcm_buffer.len() >= STREAMING_MIN_SAMPLES
+                    && guard.pcm_buffer.len().saturating_sub(guard.last_partial_samples)
+                        >= STREAMING_PARTIAL_STEP_SAMPLES
+                {
+                    guard.last_partial_samples = guard.pcm_buffer.len();
+                    Some(guard.pcm_buffer.clone())
+                } else {
+                    None
+                };
+                drop(guard);
+                let partial_text = maybe_partial_pcm
+                    .as_deref()
+                    .and_then(|snap| self.update_streaming_partial(snap))
+                    .unwrap_or_default();
                 return Ok(PushAudioResult {
                     state: EngineState::Listening,
                     rms,
                     speech_active: is_loud,
                     vad_committed: false,
-                    partial_text: String::new(),
+                    partial_text,
                     committed_text: String::new(),
                     raw_text: String::new(),
                     error: None,
@@ -940,6 +1007,7 @@ impl MobileVoiceEngine {
         if let Ok(mut guard) = self.audio.lock() {
             guard.reset_utterance_buffers();
         }
+        self.reset_streaming_session();
     }
 
     /// Responds to Android `ComponentCallbacks2.onTrimMemory(level)`.
@@ -953,7 +1021,8 @@ impl MobileVoiceEngine {
         if level >= TRIM_LEVEL_DROP_MODEL {
             self.set_state(EngineState::Idle);
             if let Ok(mut asr_guard) = self.asr.lock() {
-                *asr_guard = None;
+                asr_guard.engine = None;
+                asr_guard.streaming.reset();
                 self.model_loaded.store(false, Ordering::Release);
             }
             if let Ok(mut audio_guard) = self.audio.lock() {

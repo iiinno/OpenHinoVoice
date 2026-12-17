@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name">OpenHinoVoice</string>
     <string name="ime_name">OpenHinoVoice 音声入力 (Beta)</string>
+    <string name="recognition_service_name">OpenHinoVoice オフライン音声認識</string>
     <string name="ime_subtype_ja_voice">日本語 (音声入力)</string>
     <string name="theme_system">システム設定</string>
     <string name="theme_light">ライト</string>
