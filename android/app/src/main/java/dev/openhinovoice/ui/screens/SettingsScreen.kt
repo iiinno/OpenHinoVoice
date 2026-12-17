@@ -1,5 +1,7 @@
 package dev.openhinovoice.ui.screens
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,12 +16,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.KeyboardVoice
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
@@ -33,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.openhinovoice.data.OhvSettings
@@ -45,6 +50,7 @@ fun SettingsScreen(
     settings: OhvSettings,
     onUpdateSettings: (OhvSettings) -> Unit,
 ) {
+    val context = LocalContext.current
     val themeOptions = listOf(
         "system" to "システム",
         "light" to "ライト",
@@ -166,6 +172,54 @@ fun SettingsScreen(
                     },
                     valueRange = 0.005f..0.060f,
                 )
+            }
+        }
+
+        // 外付け音声入力（既存 IME 連携）
+        SettingsSectionCard(
+            title = "外付け音声入力（既存 IME 連携）",
+            icon = Icons.Rounded.KeyboardVoice,
+        ) {
+            SettingsToggleRow(
+                title = "切替時にすぐ録音開始",
+                subtitle = "Gboard 等のキーボードから切り替えた瞬間に自動で録音を開始",
+                checked = settings.autoStartOnImeOpen,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings(settings.copy(autoStartOnImeOpen = enabled))
+                },
+            )
+
+            SettingsToggleRow(
+                title = "確定後に元のキーボードへ戻る",
+                subtitle = "音声入力の確定後、自動的に元の IME へ切り替え",
+                checked = settings.autoReturnToPreviousIme,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings(settings.copy(autoReturnToPreviousIme = enabled))
+                },
+            )
+
+            FilledTonalButton(
+                onClick = {
+                    val launchedVoiceSettings = runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            },
+                        )
+                    }.isSuccess
+                    if (!launchedVoiceSettings) {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_INPUT_METHOD_SETTINGS).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                },
+                            )
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("OS の音声入力プロバイダを設定")
             }
         }
 

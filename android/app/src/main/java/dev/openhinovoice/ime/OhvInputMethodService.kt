@@ -42,6 +42,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -97,8 +99,15 @@ class OhvInputMethodService :
     private var engineClient: OhvEngineClient? = null
     private var composeView: ComposeView? = null
     private var activeToggleJob: Job? = null
+    private var prewarmJob: Job? = null
+    private var audioConsumerJob: Job? = null
+    private var audioFrameChannel: Channel<Pair<ShortArray, Float>>? = null
 
     private val isListeningActive = AtomicBoolean(false)
+    private val isSessionCancelled = AtomicBoolean(false)
+    private val vadAlreadyCommitted = AtomicBoolean(false)
+    private var lastDisplayedPartial: String = ""
+    private var hapticsEnabled: Boolean = true
     private var lastCommittedText: String = ""
     private var lastRawText: String = ""
 
@@ -163,6 +172,20 @@ class OhvInputMethodService :
         if (lifecycleRegistry.currentState == Lifecycle.State.STARTED) {
             lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         }
+
+        val settings = preferences.loadSettings()
+        val snapshot = _uiState.value
+        if (settings.autoStartOnImeOpen &&
+            !restarting &&
+            snapshot.hasRecordAudioPermission &&
+            snapshot.isModelAvailable &&
+            !isListeningActive.get() &&
+            snapshot.phase == VoiceImePhase.Idle
+        ) {
+            startVoiceSession(triggerHaptics = false)
+        } else if (snapshot.isModelAvailable) {
+            prewarmEngineAsync()
+        }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -225,6 +248,7 @@ class OhvInputMethodService :
         ) == PackageManager.PERMISSION_GRANTED
         val modelReady = modelManager.modelFileOrNull() != null
         val settings = preferences.loadSettings()
+        hapticsEnabled = settings.enableHaptics
 
         _uiState.update { current ->
             current.copy(
@@ -246,15 +270,33 @@ class OhvInputMethodService :
         }
     }
 
+    private fun prewarmEngineAsync() {
+        if (prewarmJob?.isActive == true) return
+        val modelFile = modelManager.modelFileOrNull() ?: return
+        val settings = preferences.loadSettings()
+        val configJson = preferences.toEngineConfigJson(settings)
+        val lexicon = preferences.loadLexicon()
+
+        prewarmJob = serviceScope.launch(engineDispatcher) {
+            val client = engineClient ?: OhvEngineClient(configJson).also { created ->
+                created.updateLexicon(lexicon)
+                engineClient = created
+            }
+            if (!client.isModelLoaded()) {
+                runCatching { client.loadModel(modelFile.absolutePath) }
+            }
+        }
+    }
+
     private fun handleMicToggle() {
         when (_uiState.value.phase) {
-            VoiceImePhase.Idle, VoiceImePhase.Error -> startVoiceSession()
+            VoiceImePhase.Idle, VoiceImePhase.Error -> startVoiceSession(triggerHaptics = true)
             VoiceImePhase.Listening -> finishVoiceSessionManually()
             VoiceImePhase.LoadingModel, VoiceImePhase.Finalizing -> Unit
         }
     }
 
-    private fun startVoiceSession() {
+    private fun startVoiceSession(triggerHaptics: Boolean = true) {
         refreshEnvironmentState()
         val snapshot = _uiState.value
         val modelFile = modelManager.modelFileOrNull()
@@ -268,8 +310,16 @@ class OhvInputMethodService :
             return
         }
 
-        triggerHapticFeedback()
+        if (triggerHaptics) {
+            triggerHapticFeedback()
+        }
         activeToggleJob?.cancel()
+        audioFrameChannel?.close()
+        audioConsumerJob?.cancel()
+        isSessionCancelled.set(false)
+        vadAlreadyCommitted.set(false)
+        lastDisplayedPartial = ""
+
         activeToggleJob = serviceScope.launch {
             val settings = preferences.loadSettings()
             val configJson = preferences.toEngineConfigJson(settings)
@@ -337,15 +387,78 @@ class OhvInputMethodService :
                 )
             }
 
+            val channel = Channel<Pair<ShortArray, Float>>(
+                capacity = AUDIO_CHANNEL_CAPACITY,
+                onBufferOverflow = BufferOverflow.DROP_OLDEST,
+            )
+            audioFrameChannel = channel
+            audioConsumerJob = serviceScope.launch(engineDispatcher) {
+                for ((samples, frameRms) in channel) {
+                    if (isSessionCancelled.get()) break
+                    val result = runCatching { client.pushPcm16(samples) }.getOrNull() ?: continue
+
+                    if (result.vadCommitted) {
+                        vadAlreadyCommitted.set(true)
+                        if (isListeningActive.compareAndSet(true, false)) {
+                            audioRecorder.stop()
+                            channel.close()
+                        }
+                        withContext(Dispatchers.Main.immediate) {
+                            if (isSessionCancelled.get()) return@withContext
+                            commitRecognizedText(
+                                committedText = result.committedText,
+                                rawText = result.rawText,
+                            )
+                            triggerHapticFeedback()
+                            _uiState.update {
+                                it.copy(
+                                    phase = VoiceImePhase.Idle,
+                                    partialText = "",
+                                    rms = 0f,
+                                    speechActive = false,
+                                    statusMessage = null,
+                                )
+                            }
+                            maybeAutoReturnToPreviousIme(result.committedText)
+                        }
+                        break
+                    } else if (isListeningActive.get()) {
+                        withContext(Dispatchers.Main.immediate) {
+                            if (!isListeningActive.get()) return@withContext
+                            if (result.partialText.isNotEmpty() &&
+                                result.partialText != lastDisplayedPartial
+                            ) {
+                                lastDisplayedPartial = result.partialText
+                                currentInputConnection?.setComposingText(result.partialText, 1)
+                            }
+                            val effectiveRms = (if (result.rms > 0f) result.rms else frameRms)
+                                .coerceIn(0f, 1f)
+                            _uiState.update {
+                                it.copy(
+                                    partialText = result.partialText,
+                                    rms = effectiveRms,
+                                    speechActive = result.speechActive,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             audioRecorder.start(
                 scope = serviceScope,
                 onFrame = { pcm16Frame, frameRms ->
-                    handleAudioFrame(client, pcm16Frame, frameRms)
+                    if (isListeningActive.get()) {
+                        channel.trySend(pcm16Frame to frameRms)
+                    }
                 },
                 onError = { errorMessage ->
                     isListeningActive.set(false)
+                    isSessionCancelled.set(true)
                     audioRecorder.stop()
+                    channel.close()
                     serviceScope.launch(Dispatchers.Main.immediate) {
+                        lastDisplayedPartial = ""
                         currentInputConnection?.finishComposingText()
                         _uiState.update {
                             it.copy(
@@ -362,52 +475,10 @@ class OhvInputMethodService :
         }
     }
 
-    private fun handleAudioFrame(client: OhvEngineClient, samples: ShortArray, frameRms: Float) {
-        if (!isListeningActive.get()) return
-        serviceScope.launch(engineDispatcher) {
-            if (!isListeningActive.get()) return@launch
-            val result = runCatching { client.pushPcm16(samples) }.getOrNull() ?: return@launch
-
-            withContext(Dispatchers.Main.immediate) {
-                if (!isListeningActive.get()) return@withContext
-
-                if (result.vadCommitted) {
-                    isListeningActive.set(false)
-                    audioRecorder.stop()
-                    commitRecognizedText(
-                        committedText = result.committedText,
-                        rawText = result.rawText,
-                    )
-                    triggerHapticFeedback()
-                    _uiState.update {
-                        it.copy(
-                            phase = VoiceImePhase.Idle,
-                            partialText = "",
-                            rms = 0f,
-                            speechActive = false,
-                            statusMessage = null,
-                        )
-                    }
-                } else {
-                    if (result.partialText.isNotEmpty()) {
-                        currentInputConnection?.setComposingText(result.partialText, 1)
-                    }
-                    val effectiveRms = (if (result.rms > 0f) result.rms else frameRms).coerceIn(0f, 1f)
-                    _uiState.update {
-                        it.copy(
-                            partialText = result.partialText,
-                            rms = effectiveRms,
-                            speechActive = result.speechActive,
-                        )
-                    }
-                }
-            }
-        }
-    }
-
     private fun finishVoiceSessionManually() {
         if (!isListeningActive.compareAndSet(true, false)) return
         audioRecorder.stop()
+        audioFrameChannel?.close()
         triggerHapticFeedback()
 
         _uiState.update {
@@ -420,17 +491,24 @@ class OhvInputMethodService :
 
         val client = engineClient
         if (client == null) {
+            lastDisplayedPartial = ""
             currentInputConnection?.finishComposingText()
             _uiState.update { it.copy(phase = VoiceImePhase.Idle, partialText = "") }
             return
         }
 
         activeToggleJob = serviceScope.launch {
+            audioConsumerJob?.join()
+            if (vadAlreadyCommitted.get() || isSessionCancelled.get()) {
+                return@launch
+            }
+
             val finish = withContext(engineDispatcher) {
                 runCatching { client.finishSession() }.getOrNull()
             }
 
             if (finish == null || !finish.error.isNullOrBlank()) {
+                lastDisplayedPartial = ""
                 currentInputConnection?.finishComposingText()
                 _uiState.update {
                     it.copy(
@@ -453,10 +531,12 @@ class OhvInputMethodService :
                     statusMessage = null,
                 )
             }
+            maybeAutoReturnToPreviousIme(finish.committedText)
         }
     }
 
     private fun commitRecognizedText(committedText: String, rawText: String) {
+        lastDisplayedPartial = ""
         val ic = currentInputConnection
         if (committedText.isEmpty()) {
             ic?.setComposingText("", 1)
@@ -476,10 +556,31 @@ class OhvInputMethodService :
         }
     }
 
+    private fun maybeAutoReturnToPreviousIme(committedText: String) {
+        if (committedText.isBlank()) return
+        if (!preferences.loadSettings().autoReturnToPreviousIme) return
+        returnToPreviousIme()
+    }
+
+    private fun returnToPreviousIme(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (runCatching { switchToPreviousInputMethod() }.getOrDefault(false)) {
+                return true
+            }
+        }
+        return runCatching { switchToNextInputMethod(false) }.getOrDefault(false)
+    }
+
     private fun stopAndCancelIfActive() {
+        isSessionCancelled.set(true)
         val wasActive = isListeningActive.getAndSet(false)
         activeToggleJob?.cancel()
         audioRecorder.stop()
+        audioFrameChannel?.close()
+        audioFrameChannel = null
+        audioConsumerJob?.cancel()
+        audioConsumerJob = null
+        lastDisplayedPartial = ""
 
         if (wasActive || _uiState.value.phase == VoiceImePhase.Listening || _uiState.value.phase == VoiceImePhase.Finalizing) {
             currentInputConnection?.setComposingText("", 1)
@@ -571,7 +672,7 @@ class OhvInputMethodService :
 
     private fun handleSwitchKeyboard() {
         triggerHapticFeedback()
-        val switched = switchToNextInputMethod(false)
+        val switched = returnToPreviousIme()
         if (!switched) {
             val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
             imm?.showInputMethodPicker()
@@ -587,6 +688,7 @@ class OhvInputMethodService :
     }
 
     private fun triggerHapticFeedback() {
+        if (!hapticsEnabled) return
         val performed = composeView?.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) == true
         if (performed) return
 
@@ -606,5 +708,9 @@ class OhvInputMethodService :
                 }
             }
         }
+    }
+
+    companion object {
+        private const val AUDIO_CHANNEL_CAPACITY = 64
     }
 }
