@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">OpenHinoVoice</title>
+  <rect x="12" y="12" width="232" height="232" rx="58" ry="58" fill="#FAF7F6"/>
+  <rect x="14" y="14" width="228" height="228" rx="56" ry="56" fill="none" stroke="#E6D8DA" stroke-width="4"/>
+  <circle cx="128" cy="128" r="88" fill="#BC002D"/>
+  <path fill="#FFFFFF" d="M84 74A13 13 0 0 1 97 87V121C114 121 124 103 141 103C148 103 154 106 159 111V87A13 13 0 0 1 185 87V169A13 13 0 0 1 159 169V135C142 135 132 153 115 153C108 153 102 150 97 145V169A13 13 0 0 1 71 169V87A13 13 0 0 1 84 74Z"/>
+</svg>
