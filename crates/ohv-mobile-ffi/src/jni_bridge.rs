@@ -5,6 +5,7 @@
 //! referenced through the global non-zero `u64` [`HandleRegistry`], eliminating
 //! raw-pointer UAF and double-free hazards.
 
+use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use jni::objects::{JClass, JShortArray, JString};
@@ -13,8 +14,23 @@ use jni::JNIEnv;
 
 use crate::{
     EngineState, FinishSessionResult, HandleRegistry, MobileConfig, MobileVoiceEngine,
-    ModelLoadResult, PushAudioResult, M3E_TOKENS_JSON,
+    ModelLoadResult, PushAudioResult, M3E_TOKENS_JSON, MAX_UTTERANCE_SAMPLES,
 };
+
+const INITIAL_PCM16_SCRATCH_CAP: usize = 4096;
+const MAX_RETAINED_PCM16_SCRATCH_CAP: usize = 65_536;
+
+thread_local! {
+    /// Reusable per-thread `i16` scratch buffer for `nativePushPcm16` so the
+    /// `AudioRecord` capture thread avoids heap allocations on every audio frame.
+    static PCM16_SCRATCH: RefCell<Vec<i16>> = RefCell::new(Vec::with_capacity(INITIAL_PCM16_SCRATCH_CAP));
+}
+
+fn clear_pending_exception(env: &mut JNIEnv<'_>) {
+    if matches!(env.exception_check(), Ok(true)) {
+        let _ = env.exception_clear();
+    }
+}
 
 fn jlong_to_handle(handle: jlong) -> Option<u64> {
     u64::try_from(handle).ok().filter(|&id| id != 0)
@@ -27,35 +43,61 @@ fn jstring_to_rust<'local>(
     if input.is_null() {
         return Err("null JString".to_owned());
     }
-    env.get_string(&input)
-        .map(String::from)
-        .map_err(|e| format!("failed to read JString: {e}"))
+    env.get_string(&input).map(String::from).map_err(|e| {
+        clear_pending_exception(env);
+        format!("failed to read JString: {e}")
+    })
 }
 
 fn rust_to_jstring<'local>(env: &mut JNIEnv<'local>, value: &str) -> jstring {
+    clear_pending_exception(env);
     match env.new_string(value) {
         Ok(s) => s.into_raw(),
-        Err(_) => std::ptr::null_mut(),
+        Err(_) => {
+            clear_pending_exception(env);
+            std::ptr::null_mut()
+        }
     }
 }
 
-fn jshort_array_to_vec<'local>(
+fn with_jshort_array_slice<'local, R>(
     env: &mut JNIEnv<'local>,
     samples: JShortArray<'local>,
-) -> Result<Vec<i16>, String> {
+    f: impl FnOnce(&[i16]) -> R,
+) -> Result<R, String> {
     if samples.is_null() {
-        return Ok(Vec::new());
+        return Ok(f(&[]));
     }
-    let len = env
-        .get_array_length(&samples)
-        .map_err(|e| format!("failed to get JShortArray length: {e}"))?;
+    let len = env.get_array_length(&samples).map_err(|e| {
+        clear_pending_exception(env);
+        format!("failed to get JShortArray length: {e}")
+    })?;
     if len <= 0 {
-        return Ok(Vec::new());
+        return Ok(f(&[]));
     }
-    let mut buf = vec![0i16; len as usize];
-    env.get_short_array_region(&samples, 0, &mut buf)
-        .map_err(|e| format!("failed to read JShortArray region: {e}"))?;
-    Ok(buf)
+    let len_usize = len as usize;
+    if len_usize > MAX_UTTERANCE_SAMPLES {
+        return Err(format!(
+            "JShortArray length {len_usize} exceeds maximum limit of {MAX_UTTERANCE_SAMPLES}"
+        ));
+    }
+    PCM16_SCRATCH.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        if buf.len() < len_usize {
+            buf.resize(len_usize, 0);
+        }
+        let read_res = env.get_short_array_region(&samples, 0, &mut buf[..len_usize]);
+        if let Err(e) = read_res {
+            clear_pending_exception(env);
+            return Err(format!("failed to read JShortArray region: {e}"));
+        }
+        let out = f(&buf[..len_usize]);
+        if buf.capacity() > MAX_RETAINED_PCM16_SCRATCH_CAP {
+            buf.clear();
+            buf.shrink_to(INITIAL_PCM16_SCRATCH_CAP);
+        }
+        Ok(out)
+    })
 }
 
 /// `external fun nativeCreateEngine(configJson: String?): Long`
@@ -209,16 +251,10 @@ pub extern "system" fn Java_dev_openhinovoice_ffi_NativeVoiceBridge_nativePushPc
                 .unwrap_or_default()
             }
         };
-        let pcm16 = match jshort_array_to_vec(&mut env, samples) {
-            Ok(buf) => buf,
-            Err(err) => {
-                return serde_json::to_string(&PushAudioResult::error(EngineState::Error, err))
-                    .unwrap_or_default()
-            }
-        };
-        let res = match engine.push_pcm16(&pcm16) {
-            Ok(r) => r,
-            Err(err) => PushAudioResult::error(EngineState::Error, err.to_string()),
+        let res = match with_jshort_array_slice(&mut env, samples, |pcm16| engine.push_pcm16(pcm16)) {
+            Ok(Ok(r)) => r,
+            Ok(Err(err)) => PushAudioResult::error(EngineState::Error, err.to_string()),
+            Err(err) => PushAudioResult::error(EngineState::Error, err),
         };
         serde_json::to_string(&res).unwrap_or_default()
     }))

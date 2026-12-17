@@ -32,16 +32,17 @@ fn probe_onset_preroll_and_silence_close_48k() -> ProbeResult {
     let input_rate = 48_000usize;
     let frame_48k = input_rate / 100; // 480 samples = 10ms
 
-    // Build deterministic 48kHz waveform:
-    //   0..300ms  : low ambient floor (amp 0.001, RMS ~0.0007)
-    // 300..420ms  : quiet consonant onset (amp 0.006, RMS ~0.0042 < 0.008 threshold)
-    // 420..870ms  : voiced speech (amp 0.12, RMS ~0.085 >> 0.008 threshold)
-    // 870..1370ms : trailing silence (500ms > 420ms silence_close_ms)
-    let mut pcm_48k = Vec::with_capacity((input_rate * 1370) / 1000);
-    append_sine(&mut pcm_48k, input_rate, 300, 120.0, 0.001);
-    append_sine(&mut pcm_48k, input_rate, 120, 320.0, 0.006);
+    // Build deterministic 48kHz waveform calibrated to HybridVadConfig::default()
+    // (preroll=240ms, silence_close=600ms, min_speech_rms=0.003):
+    //   0..300ms  : low ambient floor (amp 0.0005, RMS ~0.00035)
+    // 300..420ms  : quiet consonant onset (amp 0.0032, RMS ~0.00226 < 0.003 threshold)
+    // 420..870ms  : voiced speech (amp 0.12, RMS ~0.065 >> 0.003 threshold)
+    // 870..1570ms : trailing silence (700ms > 600ms silence_close_ms)
+    let mut pcm_48k = Vec::with_capacity((input_rate * 1570) / 1000);
+    append_sine(&mut pcm_48k, input_rate, 300, 120.0, 0.0005);
+    append_sine(&mut pcm_48k, input_rate, 120, 320.0, 0.0032);
     append_voiced_speech(&mut pcm_48k, input_rate, 450, 0.12);
-    append_silence(&mut pcm_48k, input_rate, 500);
+    append_silence(&mut pcm_48k, input_rate, 700);
 
     let ring = PcmRingBuffer::with_capacity_pow2(4096);
     let mut downsampler = StreamingDownsampler16k::new(input_rate as u32);
@@ -112,8 +113,8 @@ fn probe_onset_preroll_and_silence_close_48k() -> ProbeResult {
     }
 
     let utt = &utterances[0];
-    // Expected >= 250ms preroll + 450ms speech + 420ms silence close (~1120ms = 17,920 samples @ 16kHz)
-    let min_expected_samples = (16_000 * 1080) / 1000;
+    // Expected >= 240ms preroll + 430ms post-onset speech + 600ms silence close (~1270ms = 20,320 samples @ 16kHz)
+    let min_expected_samples = (16_000 * 1220) / 1000;
     if utt.len() < min_expected_samples {
         return ProbeResult {
             name,
@@ -126,17 +127,18 @@ fn probe_onset_preroll_and_silence_close_48k() -> ProbeResult {
         };
     }
 
-    // Verify quiet consonant onset (just before the 250ms preroll boundary) was preserved, not clipped.
-    // The quiet 0.006 sine lives in the second half of the 250ms preroll window (samples 1600..3600).
-    let quiet_window = &utt[1600..3600];
+    // Verify quiet sub-threshold consonant onset (300..420ms, preserved inside the 240ms preroll window)
+    // was not clipped. Onset triggers after 20ms of voiced speech (440ms), so utt[0] = 200ms and
+    // samples 1600..3520 correspond directly to the 300..420ms quiet consonant (RMS ~0.00226).
+    let quiet_window = &utt[1600..3520];
     let quiet_rms = rms(quiet_window);
-    if quiet_rms < 0.0025 {
+    if quiet_rms < 0.0015 {
         return ProbeResult {
             name,
             status: ProbeStatus::Fail,
             elapsed_ms: total_ms,
             detail: format!(
-                "Issue #21 regression: quiet onset preroll clipped (rms={quiet_rms:.5} < 0.0025)"
+                "Issue #21 regression: quiet onset preroll clipped (rms={quiet_rms:.5} < 0.0015)"
             ),
         };
     }
@@ -178,9 +180,10 @@ fn probe_keyboard_click_impulse_and_clean_speech_16k() -> ProbeResult {
     let rate = 16_000usize;
     let frame_len = rate / 100; // 160 samples = 10ms
 
-    // 200ms silence + 3 sharp 1-sample key clicks (amp 0.06 -> frame RMS ~0.0047 < 0.008)
-    // + 200ms silence + 400ms clean speech (amp 0.10) + 500ms trailing silence.
-    let mut pcm = Vec::with_capacity((rate * 1550) / 1000);
+    // 200ms silence + 3 sharp 1-sample key clicks (amp 0.06 -> frame RMS ~0.0047 > 0.003,
+    // rejected by HybridVadGate impulse + 20ms sustained-onset filter)
+    // + 200ms silence + 400ms clean speech (amp 0.10) + 700ms trailing silence (> 600ms silence_close_ms).
+    let mut pcm = Vec::with_capacity((rate * 1750) / 1000);
     append_silence(&mut pcm, rate, 200);
     for _ in 0..3 {
         let mut click_block = vec![0.0f32; (rate * 80) / 1000];
@@ -191,7 +194,7 @@ fn probe_keyboard_click_impulse_and_clean_speech_16k() -> ProbeResult {
 
     append_silence(&mut pcm, rate, 200);
     append_voiced_speech(&mut pcm, rate, 400, 0.10);
-    append_silence(&mut pcm, rate, 500);
+    append_silence(&mut pcm, rate, 700);
 
     let ring = PcmRingBuffer::with_capacity_pow2(2048);
     let mut downsampler = StreamingDownsampler16k::new(rate as u32);

@@ -466,11 +466,8 @@ impl Test for HaasTernaryTest {
             ),
             max_steps: Some(30),
             bug: Some(BUG_TERNARY_SCALE.to_owned()),
-            services: None,
             hosts: vec!["haas".to_owned()],
-            concurrency: None,
-            allow_pending: None,
-            processes: None,
+            ..TestInfo::default()
         }
     }
 
