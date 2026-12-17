@@ -67,6 +67,7 @@ import dev.openhinovoice.ui.screens.HomeScreen
 import dev.openhinovoice.ui.screens.LexiconScreen
 import dev.openhinovoice.ui.screens.ModelHubScreen
 import dev.openhinovoice.ui.screens.SettingsScreen
+import dev.openhinovoice.ui.screens.SetupScreen
 import dev.openhinovoice.ui.theme.OhvM3eTheme
 import dev.openhinovoice.ui.theme.ThemePreference
 import dev.openhinovoice.ui.theme.isOhvDarkTheme
@@ -124,6 +125,7 @@ private fun OpenHinoVoiceApp(
     var history by remember { mutableStateOf(historyStore.loadAll()) }
     var selectedTab by rememberSaveable { mutableStateOf(OhvDestination.HOME) }
     var showModelHub by rememberSaveable { mutableStateOf(false) }
+    var showSetupGuide by rememberSaveable { mutableStateOf(false) }
 
     var hasMicPermission by remember {
         mutableStateOf(
@@ -159,8 +161,9 @@ private fun OpenHinoVoiceApp(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    BackHandler(enabled = showModelHub) {
+    BackHandler(enabled = showModelHub || showSetupGuide) {
         showModelHub = false
+        showSetupGuide = false
     }
 
     val modelState by modelManager.state.collectAsState()
@@ -205,16 +208,21 @@ private fun OpenHinoVoiceApp(
             containerColor = MaterialTheme.colorScheme.surface,
             contentColor = MaterialTheme.colorScheme.onSurface,
             topBar = {
-                if (showModelHub) {
+                if (showModelHub || showSetupGuide) {
                     TopAppBar(
                         title = {
                             Text(
-                                text = "モデル管理",
+                                text = if (showModelHub) "モデル管理" else "セットアップガイド",
                                 fontWeight = FontWeight.Bold,
                             )
                         },
                         navigationIcon = {
-                            IconButton(onClick = { showModelHub = false }) {
+                            IconButton(
+                                onClick = {
+                                    showModelHub = false
+                                    showSetupGuide = false
+                                },
+                            ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                     contentDescription = "戻る",
@@ -229,7 +237,7 @@ private fun OpenHinoVoiceApp(
                 }
             },
             bottomBar = {
-                if (!showModelHub) {
+                if (!showModelHub && !showSetupGuide) {
                     Column {
                         HorizontalDivider(
                             thickness = 1.dp,
@@ -280,6 +288,19 @@ private fun OpenHinoVoiceApp(
                         modelManager = modelManager,
                         modelState = modelState,
                     )
+                } else if (showSetupGuide) {
+                    SetupScreen(
+                        hasMicPermission = hasMicPermission,
+                        modelState = modelState,
+                        resumeTick = resumeTick,
+                        onRequestMicPermission = {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        },
+                        onOpenModelTab = {
+                            showSetupGuide = false
+                            showModelHub = true
+                        },
+                    )
                 } else {
                     Crossfade(
                         targetState = selectedTab,
@@ -292,9 +313,14 @@ private fun OpenHinoVoiceApp(
                                 lexicon = lexicon,
                                 history = history,
                                 hasMicPermission = hasMicPermission,
+                                isDarkTheme = darkTheme,
                                 modelManager = modelManager,
                                 modelState = modelState,
                                 resumeTick = resumeTick,
+                                onToggleTheme = {
+                                    val next = if (darkTheme) "light" else "dark"
+                                    updateSettings(settings.copy(themeMode = next))
+                                },
                                 onRequestMicPermission = {
                                     micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                 },
@@ -326,6 +352,7 @@ private fun OpenHinoVoiceApp(
                                 modelState = modelState,
                                 onUpdateSettings = updateSettings,
                                 onOpenModelHub = { showModelHub = true },
+                                onOpenSetupGuide = { showSetupGuide = true },
                             )
                         }
                     }

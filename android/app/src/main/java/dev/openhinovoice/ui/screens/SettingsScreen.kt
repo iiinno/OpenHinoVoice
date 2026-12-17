@@ -48,13 +48,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.openhinovoice.audio.SoundCuePlayer
 import dev.openhinovoice.data.OhvSettings
 import dev.openhinovoice.model.ModelState
 import dev.openhinovoice.ui.theme.OhvMonoTelemetryStyle
 import kotlin.math.roundToInt
 
-private const val NOISE_GATE_MIN_RMS = 0.003f
-private const val NOISE_GATE_MAX_RMS = 0.050f
+private const val NOISE_GATE_MIN_RMS = 0.0005f
+private const val NOISE_GATE_MAX_RMS = 0.030f
+private const val SPEECH_RATIO_MIN = 1.05f
+private const val SPEECH_RATIO_MAX = 4.0f
 
 private fun rmsToNoiseGatePct(rms: Float): Int {
     val clamped = rms.coerceIn(NOISE_GATE_MIN_RMS, NOISE_GATE_MAX_RMS)
@@ -66,7 +69,20 @@ private fun rmsToNoiseGatePct(rms: Float): Int {
 private fun noiseGatePctToRms(pct: Int): Float {
     val p = pct.coerceIn(0, 100) / 100f
     val raw = NOISE_GATE_MIN_RMS + p * (NOISE_GATE_MAX_RMS - NOISE_GATE_MIN_RMS)
-    return (raw * 1000f).roundToInt() / 1000f
+    return (raw * 10000f).roundToInt() / 10000f
+}
+
+private fun speechRatioToSensitivityPct(ratio: Float): Int {
+    val clamped = ratio.coerceIn(SPEECH_RATIO_MIN, SPEECH_RATIO_MAX)
+    return (((SPEECH_RATIO_MAX - clamped) / (SPEECH_RATIO_MAX - SPEECH_RATIO_MIN)) * 100f)
+        .roundToInt()
+        .coerceIn(0, 100)
+}
+
+private fun sensitivityPctToSpeechRatio(pct: Int): Float {
+    val p = pct.coerceIn(0, 100) / 100f
+    val raw = SPEECH_RATIO_MAX - p * (SPEECH_RATIO_MAX - SPEECH_RATIO_MIN)
+    return (raw * 100f).roundToInt() / 100f
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -76,6 +92,7 @@ fun SettingsScreen(
     modelState: ModelState,
     onUpdateSettings: (OhvSettings) -> Unit,
     onOpenModelHub: () -> Unit,
+    onOpenSetupGuide: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val themeOptions = listOf(
@@ -83,8 +100,21 @@ fun SettingsScreen(
         "light" to "ライト",
         "dark" to "ダーク",
     )
-    val maxMinuteChoices = listOf(1, 3, 5, 10, 30)
+    val imeStyleOptions = listOf(
+        "standard" to "標準",
+        "compact" to "コンパクト",
+    )
+    val soundSetOptions = listOf(
+        "classic" to "クラシック",
+        "soft" to "ソフト",
+        "minimal" to "ミニマル",
+        "rich" to "リッチ",
+    )
+    val maxMinuteChoices = listOf(1, 3, 5, 10, 30, 60)
+    val keepModelChoices = listOf(0 to "常駐", 1 to "1分", 3 to "3分", 5 to "5分", 10 to "10分")
+    val threadChoices = listOf(2 to "2", 4 to "4 (標準)", 6 to "6")
     val noiseGatePct = rmsToNoiseGatePct(settings.vadThreshold)
+    val sensitivityPct = speechRatioToSensitivityPct(settings.vadSpeechRatio)
 
     Column(
         modifier = Modifier
@@ -106,9 +136,9 @@ fun SettingsScreen(
             )
         }
 
-        // 外観
+        // 外観・表示（デスクトップ版 Display 相当）
         SettingsSectionCard(
-            title = "外観",
+            title = "外観・表示",
             icon = Icons.Rounded.Palette,
         ) {
             Text(
@@ -126,7 +156,38 @@ fun SettingsScreen(
                             count = themeOptions.size,
                         ),
                     ) {
-                        Text(label)
+                        Text(label, maxLines = 1)
+                    }
+                }
+            }
+
+            SettingsToggleRow(
+                title = "リアルタイム文字起こしプレビュー",
+                subtitle = "発話中に途中経過をプレビュー表示（OFF で省電力）",
+                checked = settings.enablePartialCaption,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings(settings.copy(enablePartialCaption = enabled))
+                },
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "IME バーの高さ",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    imeStyleOptions.forEachIndexed { index, (styleValue, label) ->
+                        SegmentedButton(
+                            selected = settings.imeStripStyle == styleValue,
+                            onClick = { onUpdateSettings(settings.copy(imeStripStyle = styleValue)) },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = imeStyleOptions.size,
+                            ),
+                        ) {
+                            Text(label, maxLines = 1)
+                        }
                     }
                 }
             }
@@ -173,6 +234,47 @@ fun SettingsScreen(
                     .height(46.dp),
             ) {
                 Text("モデル管理を開く")
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "アイドル時のモデル自動解放",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = "常駐にすると即応、分指定でメモリを自動解放",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    keepModelChoices.forEach { (mins, label) ->
+                        FilterChip(
+                            selected = settings.keepModelMinutes == mins,
+                            onClick = { onUpdateSettings(settings.copy(keepModelMinutes = mins)) },
+                            shape = CircleShape,
+                            label = { Text(label) },
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "推論スレッド数",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    threadChoices.forEach { (threads, label) ->
+                        FilterChip(
+                            selected = settings.numThreads == threads,
+                            onClick = { onUpdateSettings(settings.copy(numThreads = threads)) },
+                            shape = CircleShape,
+                            label = { Text(label) },
+                        )
+                    }
+                }
             }
         }
 
@@ -249,11 +351,18 @@ fun SettingsScreen(
                     Text("OS 音声認識", maxLines = 1)
                 }
             }
+
+            TextButton(
+                onClick = onOpenSetupGuide,
+                modifier = Modifier.align(Alignment.End),
+            ) {
+                Text("初期セットアップガイドを開く")
+            }
         }
 
-        // 出力の自動化
+        // 出力の自動化・フィードバック（効果音・触覚）
         SettingsSectionCard(
-            title = "出力の自動化・操作感",
+            title = "出力・サウンドフィードバック",
             icon = Icons.Rounded.Tune,
         ) {
             SettingsToggleRow(
@@ -273,6 +382,70 @@ fun SettingsScreen(
                     onUpdateSettings(settings.copy(saveHistory = enabled))
                 },
             )
+
+            SettingsToggleRow(
+                title = "効果音（録音開始・確定・キャンセル）",
+                subtitle = "デスクトップ版と同等のサウンドキューを再生",
+                checked = settings.enableSounds,
+                onCheckedChange = { enabled ->
+                    val next = settings.copy(enableSounds = enabled)
+                    onUpdateSettings(next)
+                    if (enabled) {
+                        SoundCuePlayer.playPreview(next.soundSet, next.soundVolume)
+                    }
+                },
+            )
+
+            if (settings.enableSounds) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "効果音の音量",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Text(
+                                text = "${settings.soundVolume}%",
+                                style = OhvMonoTelemetryStyle,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    Slider(
+                        value = settings.soundVolume.toFloat(),
+                        onValueChange = { raw ->
+                            val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(0, 100)
+                            onUpdateSettings(settings.copy(soundVolume = snapped))
+                        },
+                        onValueChangeFinished = {
+                            SoundCuePlayer.playPreview(settings.soundSet, settings.soundVolume)
+                        },
+                        valueRange = 0f..100f,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        soundSetOptions.forEach { (id, label) ->
+                            FilterChip(
+                                selected = settings.soundSet == id,
+                                onClick = {
+                                    onUpdateSettings(settings.copy(soundSet = id))
+                                    SoundCuePlayer.playPreview(id, settings.soundVolume)
+                                },
+                                shape = CircleShape,
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                }
+            }
 
             SettingsToggleRow(
                 title = "触覚フィードバック",
@@ -299,6 +472,8 @@ fun SettingsScreen(
                                 vadAutoCommit = defaults.vadAutoCommit,
                                 vadSilenceMs = defaults.vadSilenceMs,
                                 vadThreshold = defaults.vadThreshold,
+                                vadSpeechRatio = defaults.vadSpeechRatio,
+                                vadPrerollMs = defaults.vadPrerollMs,
                                 maxRecordingMinutes = defaults.maxRecordingMinutes,
                             ),
                         )
@@ -403,6 +578,46 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
+                            text = "検出感度（環境音適応 VAD）",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "周囲のノイズ床に自動適応（高いほど小声でも検出）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Text(
+                            text = "$sensitivityPct%",
+                            style = OhvMonoTelemetryStyle,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                Slider(
+                    value = sensitivityPct.toFloat(),
+                    onValueChange = { raw ->
+                        val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(0, 100)
+                        onUpdateSettings(settings.copy(vadSpeechRatio = sensitivityPctToSpeechRatio(snapped)))
+                    },
+                    valueRange = 0f..100f,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
                             text = "ノイズゲート",
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.Medium,
@@ -432,6 +647,46 @@ fun SettingsScreen(
                         onUpdateSettings(settings.copy(vadThreshold = noiseGatePctToRms(snapped)))
                     },
                     valueRange = 0f..100f,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "先読みバッファ（頭切れ防止）",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "話し始め直前の音声を保持する時間",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Text(
+                            text = "${settings.vadPrerollMs} ms",
+                            style = OhvMonoTelemetryStyle,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                Slider(
+                    value = settings.vadPrerollMs.toFloat().coerceIn(0f, 600f),
+                    onValueChange = { raw ->
+                        val snapped = ((raw / 20f).roundToInt() * 20).coerceIn(0, 600)
+                        onUpdateSettings(settings.copy(vadPrerollMs = snapped))
+                    },
+                    valueRange = 0f..600f,
                 )
             }
 

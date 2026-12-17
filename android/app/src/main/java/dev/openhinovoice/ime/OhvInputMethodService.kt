@@ -32,12 +32,15 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import dev.openhinovoice.MainActivity
+import dev.openhinovoice.audio.SoundCue
+import dev.openhinovoice.audio.SoundCuePlayer
 import dev.openhinovoice.audio.VoiceAudioRecorder
 import dev.openhinovoice.data.AiFormatterClient
 import dev.openhinovoice.data.HistoryEntry
 import dev.openhinovoice.data.OhvHistoryStore
 import dev.openhinovoice.data.OhvPreferences
 import dev.openhinovoice.ffi.OhvEngineClient
+import dev.openhinovoice.ffi.OhvSharedEngine
 import dev.openhinovoice.model.HaasModelManager
 import dev.openhinovoice.ui.theme.OhvM3eTheme
 import dev.openhinovoice.ui.theme.ThemePreference
@@ -68,9 +71,12 @@ enum class VoiceImePhase {
 data class VoiceImeUiState(
     val phase: VoiceImePhase = VoiceImePhase.Idle,
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
+    val isCompactStyle: Boolean = false,
     val partialText: String = "",
     val lastCommittedPreview: String = "",
     val statusMessage: String? = null,
+    val warningMessage: String? = null,
+    val isVoiceEditTarget: Boolean = false,
     val rms: Float = 0f,
     val speechActive: Boolean = false,
     val hasRecordAudioPermission: Boolean = true,
@@ -199,6 +205,7 @@ class OhvInputMethodService :
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
         stopAndCancelIfActive()
+        OhvSharedEngine.scheduleIdleUnload(preferences.loadSettings().keepModelMinutes)
 
         if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
@@ -207,19 +214,15 @@ class OhvInputMethodService :
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        val client = engineClient ?: return
         serviceScope.launch(engineDispatcher) {
-            runCatching { client.trimMemory(level) }
+            OhvSharedEngine.trimMemory(level)
         }
     }
 
     override fun onDestroy() {
         stopAndCancelIfActive()
         serviceScope.cancel()
-
-        val client = engineClient
         engineClient = null
-        runCatching { client?.close() }
 
         if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
@@ -257,24 +260,26 @@ class OhvInputMethodService :
         val modelReady = modelManager.modelFileOrNull() != null
         val settings = preferences.loadSettings()
         hapticsEnabled = settings.enableHaptics
+        val selectedText = runCatching {
+            currentInputConnection?.getSelectedText(0)?.toString()?.trim().orEmpty()
+        }.getOrDefault("")
+        val isVoiceEdit = settings.editMode &&
+            settings.aiProvider != "local-tier0" &&
+            selectedText.isNotEmpty()
 
         _uiState.update { current ->
             current.copy(
                 themePreference = mapThemePreference(settings.themeMode),
+                isCompactStyle = settings.imeStripStyle == "compact",
+                isVoiceEditTarget = isVoiceEdit,
                 hasRecordAudioPermission = hasPermission,
                 isModelAvailable = modelReady,
             )
         }
 
-        engineClient?.let { client ->
-            val configJson = preferences.toEngineConfigJson(settings)
-            val lexicon = preferences.loadLexicon()
-            serviceScope.launch(engineDispatcher) {
-                runCatching {
-                    client.updateConfig(configJson)
-                    client.updateLexicon(lexicon)
-                }
-            }
+        val lexicon = preferences.loadLexicon()
+        serviceScope.launch(engineDispatcher) {
+            OhvSharedEngine.updateIfAlive(settings, lexicon)
         }
     }
 
@@ -282,14 +287,10 @@ class OhvInputMethodService :
         if (prewarmJob?.isActive == true) return
         val modelFile = modelManager.modelFileOrNull() ?: return
         val settings = preferences.loadSettings()
-        val configJson = preferences.toEngineConfigJson(settings)
         val lexicon = preferences.loadLexicon()
 
         prewarmJob = serviceScope.launch(engineDispatcher) {
-            val client = engineClient ?: OhvEngineClient(configJson).also { created ->
-                created.updateLexicon(lexicon)
-                engineClient = created
-            }
+            val client = OhvSharedEngine.acquire(settings, lexicon).also { engineClient = it }
             if (!client.isModelLoaded()) {
                 runCatching { client.loadModel(modelFile.absolutePath) }
             }
@@ -330,21 +331,17 @@ class OhvInputMethodService :
 
         activeToggleJob = serviceScope.launch {
             val settings = preferences.loadSettings()
-            val configJson = preferences.toEngineConfigJson(settings)
             val lexicon = preferences.loadLexicon()
+            val selectedTextForEdit = if (settings.editMode && settings.aiProvider != "local-tier0") {
+                runCatching { currentInputConnection?.getSelectedText(0)?.toString()?.trim() }
+                    .getOrNull()
+                    ?.takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
 
             val client = withContext(engineDispatcher) {
-                val existing = engineClient
-                if (existing != null) {
-                    existing.updateConfig(configJson)
-                    existing.updateLexicon(lexicon)
-                    existing
-                } else {
-                    OhvEngineClient(configJson).also { created ->
-                        created.updateLexicon(lexicon)
-                        engineClient = created
-                    }
-                }
+                OhvSharedEngine.acquire(settings, lexicon).also { engineClient = it }
             }
 
             val loaded = withContext(engineDispatcher) { client.isModelLoaded() }
@@ -385,11 +382,14 @@ class OhvInputMethodService :
             }
 
             isListeningActive.set(true)
+            SoundCuePlayer.play(settings, SoundCue.RecordingStart)
             _uiState.update {
                 it.copy(
                     phase = VoiceImePhase.Listening,
                     partialText = "",
                     statusMessage = null,
+                    warningMessage = null,
+                    isVoiceEditTarget = selectedTextForEdit != null,
                     rms = 0f,
                     speechActive = false,
                 )
@@ -416,29 +416,39 @@ class OhvInputMethodService :
                             val finalizeSettings = preferences.loadSettings()
                             var finalCommitted = result.committedText
                             var usedAi = false
-                            var totalElapsedMs = 0L
+                            val asrMs = result.elapsedMs
+                            var aiMs = 0L
+                            var warningMsg: String? = null
                             if (finalCommitted.isNotBlank() && finalizeSettings.aiProvider != "local-tier0") {
                                 _uiState.update {
                                     it.copy(
                                         phase = VoiceImePhase.Finalizing,
                                         partialText = finalCommitted,
-                                        statusMessage = "AI 整形中…",
+                                        statusMessage = if (selectedTextForEdit != null) "AI 音声編集中…" else "AI 整形中…",
                                         rms = 0f,
                                         speechActive = false,
                                     )
                                 }
-                                val aiOutcome = AiFormatterClient.formatIfEnabled(finalizeSettings, finalCommitted)
+                                val aiOutcome = AiFormatterClient.formatIfEnabled(
+                                    settings = finalizeSettings,
+                                    input = finalCommitted,
+                                    selectedText = selectedTextForEdit,
+                                )
                                 finalCommitted = aiOutcome.text
                                 usedAi = aiOutcome.usedAi
-                                totalElapsedMs += aiOutcome.elapsedMs
+                                aiMs = aiOutcome.elapsedMs
+                                warningMsg = aiOutcome.warning
                             }
                             commitRecognizedText(
                                 committedText = finalCommitted,
                                 rawText = result.rawText,
-                                elapsedMs = totalElapsedMs,
+                                elapsedMs = asrMs + aiMs,
+                                asrMs = asrMs,
+                                aiMs = aiMs,
                                 usedAi = usedAi,
                             )
                             triggerHapticFeedback()
+                            SoundCuePlayer.play(finalizeSettings, SoundCue.Commit)
                             _uiState.update {
                                 it.copy(
                                     phase = VoiceImePhase.Idle,
@@ -446,6 +456,8 @@ class OhvInputMethodService :
                                     rms = 0f,
                                     speechActive = false,
                                     statusMessage = null,
+                                    warningMessage = warningMsg,
+                                    isVoiceEditTarget = false,
                                 )
                             }
                             maybeAutoReturnToPreviousIme(finalCommitted)
@@ -557,33 +569,52 @@ class OhvInputMethodService :
             }
 
             val finalizeSettings = preferences.loadSettings()
+            val selectedTextForEdit = if (finalizeSettings.editMode && finalizeSettings.aiProvider != "local-tier0") {
+                runCatching { currentInputConnection?.getSelectedText(0)?.toString()?.trim() }
+                    .getOrNull()
+                    ?.takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
             var finalCommitted = finish.committedText
             var usedAi = false
-            var totalElapsedMs = finish.elapsedMs
+            val asrMs = finish.elapsedMs
+            var aiMs = 0L
+            var warningMsg: String? = null
             if (finalCommitted.isNotBlank() && finalizeSettings.aiProvider != "local-tier0") {
                 _uiState.update {
                     it.copy(
                         partialText = finalCommitted,
-                        statusMessage = "AI 整形中…",
+                        statusMessage = if (selectedTextForEdit != null) "AI 音声編集中…" else "AI 整形中…",
                     )
                 }
-                val aiOutcome = AiFormatterClient.formatIfEnabled(finalizeSettings, finalCommitted)
+                val aiOutcome = AiFormatterClient.formatIfEnabled(
+                    settings = finalizeSettings,
+                    input = finalCommitted,
+                    selectedText = selectedTextForEdit,
+                )
                 finalCommitted = aiOutcome.text
                 usedAi = aiOutcome.usedAi
-                totalElapsedMs += aiOutcome.elapsedMs
+                aiMs = aiOutcome.elapsedMs
+                warningMsg = aiOutcome.warning
             }
 
             commitRecognizedText(
                 committedText = finalCommitted,
                 rawText = finish.rawText,
-                elapsedMs = totalElapsedMs,
+                elapsedMs = asrMs + aiMs,
+                asrMs = asrMs,
+                aiMs = aiMs,
                 usedAi = usedAi,
             )
+            SoundCuePlayer.play(finalizeSettings, SoundCue.Commit)
             _uiState.update {
                 it.copy(
                     phase = VoiceImePhase.Idle,
                     partialText = "",
                     statusMessage = null,
+                    warningMessage = warningMsg,
+                    isVoiceEditTarget = false,
                 )
             }
             maybeAutoReturnToPreviousIme(finalCommitted)
@@ -594,6 +625,8 @@ class OhvInputMethodService :
         committedText: String,
         rawText: String,
         elapsedMs: Long = 0L,
+        asrMs: Long = 0L,
+        aiMs: Long = 0L,
         usedAi: Boolean = false,
     ) {
         lastDisplayedPartial = ""
@@ -620,6 +653,8 @@ class OhvInputMethodService :
                         text = committedText,
                         rawText = lastRawText,
                         elapsedMs = elapsedMs,
+                        asrMs = asrMs,
+                        aiMs = aiMs,
                         source = "IME",
                         usedAi = usedAi,
                     ),

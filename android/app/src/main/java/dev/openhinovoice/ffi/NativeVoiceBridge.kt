@@ -69,6 +69,7 @@ data class PushAudioResult(
     val partialText: String,
     val committedText: String,
     val rawText: String,
+    val elapsedMs: Long = 0L,
 )
 
 data class FinishSessionResult(
@@ -143,6 +144,7 @@ class OhvEngineClient(configJson: String = "{}") : AutoCloseable {
                 partialText = json.optStringCompat("partial_text", "partialText", ""),
                 committedText = json.optStringCompat("committed_text", "committedText", ""),
                 rawText = json.optStringCompat("raw_text", "rawText", ""),
+                elapsedMs = json.optLongCompat("elapsed_ms", "elapsedMs", 0L),
             )
         }.getOrDefault(EMPTY_PUSH_RESULT)
     }

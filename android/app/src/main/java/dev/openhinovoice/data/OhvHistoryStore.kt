@@ -16,6 +16,8 @@ data class HistoryEntry(
     val rawText: String = text,
     val modelId: String = "Haas-ja-v1.0-Ternary",
     val elapsedMs: Long = 0L,
+    val asrMs: Long = 0L,
+    val aiMs: Long = 0L,
     val source: String = "IME",
     val usedAi: Boolean = false,
 ) {
@@ -47,6 +49,8 @@ class OhvHistoryStore(context: Context) {
                             rawText = obj.optString("raw_text", text),
                             modelId = obj.optString("model_id", "Haas-ja-v1.0-Ternary"),
                             elapsedMs = obj.optLong("elapsed_ms", 0L),
+                            asrMs = obj.optLong("asr_ms", 0L),
+                            aiMs = obj.optLong("ai_ms", 0L),
                             source = obj.optString("source", "IME"),
                             usedAi = obj.optBoolean("used_ai", false),
                         ),
@@ -84,6 +88,8 @@ class OhvHistoryStore(context: Context) {
                     .put("raw_text", entry.rawText)
                     .put("model_id", entry.modelId)
                     .put("elapsed_ms", entry.elapsedMs)
+                    .put("asr_ms", entry.asrMs)
+                    .put("ai_ms", entry.aiMs)
                     .put("source", entry.source)
                     .put("used_ai", entry.usedAi),
             )
@@ -95,5 +101,10 @@ class OhvHistoryStore(context: Context) {
         private const val PREFS_NAME = "ohv_history_store"
         private const val KEY_HISTORY_JSON = "history_entries_json"
         private const val MAX_ENTRIES = 200
+
+        fun exportAsPlainText(entries: List<HistoryEntry>): String =
+            entries.joinToString("\n\n") { entry ->
+                "[${entry.formattedTime()} / ${entry.source}${if (entry.usedAi) " / AI整形" else ""}]\n${entry.text}"
+            }
     }
 }

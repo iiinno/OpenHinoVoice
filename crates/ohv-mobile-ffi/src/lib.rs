@@ -37,14 +37,23 @@ pub const M3E_TOKENS_JSON: &str = include_str!("../tokens/m3e_tokens.json");
 /// Expected audio sample rate for `Haas-ja-v1.0-Ternary` (16 kHz mono PCM).
 pub const DEFAULT_SAMPLE_RATE_HZ: u32 = 16_000;
 
-/// Default RMS threshold for energy-based VAD speech detection.
-pub const DEFAULT_VAD_THRESHOLD: f32 = 0.015;
+/// Default RMS threshold for energy-based VAD speech detection (Desktop `min_speech_rms` equivalent).
+pub const DEFAULT_VAD_THRESHOLD: f32 = 0.005;
+
+/// Default adaptive speech-to-noise ratio (Desktop `HybridVadGate::speech_ratio` equivalent).
+pub const DEFAULT_VAD_SPEECH_RATIO: f32 = 1.8;
+
+/// Default pre-roll buffer in milliseconds kept before speech onset (Desktop `preroll_ms` equivalent).
+pub const DEFAULT_VAD_PREROLL_MS: u32 = 240;
 
 /// Default trailing silence duration (ms) after speech before VAD auto-commits.
 pub const DEFAULT_VAD_SILENCE_MS: u32 = 900;
 
-/// Maximum buffered utterance length (120 seconds at 16 kHz) to bound mobile RSS.
-pub const MAX_UTTERANCE_SAMPLES: usize = DEFAULT_SAMPLE_RATE_HZ as usize * 120;
+/// Default max recording duration in seconds (Desktop default: 5 minutes).
+pub const DEFAULT_MAX_RECORDING_SECONDS: u32 = 300;
+
+/// Hard upper bound for buffered utterance length (60 minutes at 16 kHz) to bound mobile RSS.
+pub const MAX_UTTERANCE_SAMPLES: usize = DEFAULT_SAMPLE_RATE_HZ as usize * 3_600;
 
 /// Android `ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE` threshold.
 pub const TRIM_LEVEL_SHRINK_BUFFERS: i32 = 5;
@@ -165,12 +174,24 @@ pub struct MobileConfig {
     /// Maximum scratchpad bucket duration in seconds (default: 30).
     #[serde(default = "default_max_bucket_seconds", alias = "max_bucket_seconds")]
     pub max_bucket_seconds: usize,
-    /// Energy/VAD RMS speech threshold (default: 0.015).
+    /// Energy/VAD RMS noise-gate floor (Desktop `min_speech_rms`, default: 0.005).
     #[serde(default = "default_vad_threshold", alias = "vad_threshold")]
     pub vad_threshold: f32,
+    /// Adaptive speech-to-noise ratio (Desktop `speech_ratio`, default: 1.8).
+    #[serde(default = "default_vad_speech_ratio", alias = "vad_speech_ratio")]
+    pub vad_speech_ratio: f32,
+    /// Pre-roll audio buffer in milliseconds before speech onset (Desktop `preroll_ms`, default: 240).
+    #[serde(default = "default_vad_preroll_ms", alias = "vad_preroll_ms")]
+    pub vad_preroll_ms: u32,
     /// Trailing silence duration in milliseconds after speech before VAD auto-commits (default: 900).
     #[serde(default = "default_vad_silence_ms", alias = "vad_silence_ms")]
     pub vad_silence_ms: u32,
+    /// Maximum recording duration in seconds before clean auto-commit (default: 300 = 5 min).
+    #[serde(default = "default_max_recording_seconds", alias = "max_recording_seconds")]
+    pub max_recording_seconds: u32,
+    /// Enable streaming partial transcription preview during recording (Desktop `partial_caption`).
+    #[serde(default = "default_true", alias = "enable_partial_caption")]
+    pub enable_partial_caption: bool,
     /// Enable deterministic millisecond Japanese formatting (`ohv-format-fast`).
     #[serde(default = "default_true", alias = "enable_fast_format")]
     pub enable_fast_format: bool,
@@ -207,8 +228,20 @@ fn default_vad_threshold() -> f32 {
     DEFAULT_VAD_THRESHOLD
 }
 
+fn default_vad_speech_ratio() -> f32 {
+    DEFAULT_VAD_SPEECH_RATIO
+}
+
+fn default_vad_preroll_ms() -> u32 {
+    DEFAULT_VAD_PREROLL_MS
+}
+
 fn default_vad_silence_ms() -> u32 {
     DEFAULT_VAD_SILENCE_MS
+}
+
+fn default_max_recording_seconds() -> u32 {
+    DEFAULT_MAX_RECORDING_SECONDS
 }
 
 fn default_true() -> bool {
@@ -227,7 +260,11 @@ impl Default for MobileConfig {
             num_threads: default_num_threads(),
             max_bucket_seconds: default_max_bucket_seconds(),
             vad_threshold: DEFAULT_VAD_THRESHOLD,
+            vad_speech_ratio: DEFAULT_VAD_SPEECH_RATIO,
+            vad_preroll_ms: DEFAULT_VAD_PREROLL_MS,
             vad_silence_ms: DEFAULT_VAD_SILENCE_MS,
+            max_recording_seconds: DEFAULT_MAX_RECORDING_SECONDS,
+            enable_partial_caption: true,
             enable_fast_format: true,
             format_profile: FormatProfile::General,
             strip_fillers: true,
@@ -323,6 +360,8 @@ pub struct PushAudioResult {
     pub partial_text: String,
     pub committed_text: String,
     pub raw_text: String,
+    #[serde(default)]
+    pub elapsed_ms: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -337,6 +376,7 @@ impl PushAudioResult {
             partial_text: String::new(),
             committed_text: String::new(),
             raw_text: String::new(),
+            elapsed_ms: 0.0,
             error: Some(message.into()),
         }
     }
@@ -466,6 +506,8 @@ struct AudioState {
     speech_detected: bool,
     silence_samples: usize,
     last_partial_samples: usize,
+    /// Adaptive ambient noise floor (Desktop `HybridVadGate` parity).
+    noise_floor: f32,
 }
 
 impl AudioState {
@@ -475,6 +517,7 @@ impl AudioState {
         self.speech_detected = false;
         self.silence_samples = 0;
         self.last_partial_samples = 0;
+        self.noise_floor = 0.004;
     }
 
     fn take_pcm_with_scratch(&mut self) -> Vec<f32> {
@@ -486,6 +529,7 @@ impl AudioState {
         self.speech_detected = false;
         self.silence_samples = 0;
         self.last_partial_samples = 0;
+        self.noise_floor = 0.004;
         out
     }
 
@@ -599,6 +643,7 @@ impl MobileVoiceEngine {
                 speech_detected: false,
                 silence_samples: 0,
                 last_partial_samples: 0,
+                noise_floor: 0.004,
             }),
             asr: Mutex::new(AsrState {
                 engine: None,
@@ -798,6 +843,7 @@ impl MobileVoiceEngine {
                 partial_text: String::new(),
                 committed_text: String::new(),
                 raw_text: String::new(),
+                elapsed_ms: 0.0,
                 error: None,
             });
         }
@@ -818,6 +864,7 @@ impl MobileVoiceEngine {
                     partial_text: String::new(),
                     committed_text: String::new(),
                     raw_text: String::new(),
+                    elapsed_ms: 0.0,
                     error: None,
                 });
             }
@@ -839,34 +886,66 @@ impl MobileVoiceEngine {
             downsampler.push_i16(pcm16, pcm_buffer);
 
             let added_samples = guard.pcm_buffer.len() - start_idx;
-            let rms = compute_rms(&guard.pcm_buffer[start_idx..]);
-            let threshold = guard.config.vad_threshold;
-            let is_loud = added_samples > 0 && rms >= threshold;
+            let frame_slice = &guard.pcm_buffer[start_idx..];
+            let rms = compute_rms(frame_slice);
+            let peak = frame_slice.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
+            let crest = peak / (rms + 1e-6);
+
+            let min_gate = guard.config.vad_threshold.max(0.0005);
+            let speech_ratio = guard.config.vad_speech_ratio.clamp(1.05, 6.0);
+            let adaptive_threshold = (guard.noise_floor * speech_ratio).max(min_gate);
+            let is_impulse = !guard.speech_detected && crest > 8.0 && rms < min_gate * 3.0;
+            let is_loud = added_samples > 0 && !is_impulse && rms >= adaptive_threshold;
 
             if is_loud {
                 guard.speech_detected = true;
                 guard.silence_samples = 0;
-            } else if guard.speech_detected {
-                guard.silence_samples = guard.silence_samples.saturating_add(added_samples);
+            } else {
+                // Slowly adapt ambient noise floor during non-speech frames.
+                if added_samples > 0 && rms > 0.0 {
+                    guard.noise_floor =
+                        (guard.noise_floor * 0.94 + rms * 0.06).clamp(0.0005, 0.05);
+                }
+                if guard.speech_detected {
+                    guard.silence_samples = guard.silence_samples.saturating_add(added_samples);
+                } else {
+                    // Trim pre-speech buffer to configured preroll window so leading
+                    // ambient silence isn't fed to ASR.
+                    let preroll_samples = ((DEFAULT_SAMPLE_RATE_HZ as usize)
+                        .saturating_mul(guard.config.vad_preroll_ms.min(2000) as usize))
+                        / 1000;
+                    let keep = preroll_samples.max(STREAMING_PARTIAL_STEP_SAMPLES);
+                    if guard.pcm_buffer.len() > keep {
+                        let drop_count = guard.pcm_buffer.len() - keep;
+                        guard.pcm_buffer.drain(..drop_count);
+                    }
+                }
             }
 
             let close_samples = ((DEFAULT_SAMPLE_RATE_HZ as usize)
                 .saturating_mul(guard.config.vad_silence_ms as usize))
                 / 1000;
+            let max_rec_samples = ((DEFAULT_SAMPLE_RATE_HZ as usize)
+                .saturating_mul(guard.config.max_recording_seconds.clamp(30, 3600) as usize))
+                .min(MAX_UTTERANCE_SAMPLES);
 
-            let should_auto_commit = guard.speech_detected
-                && !is_loud
-                && close_samples > 0
-                && guard.silence_samples >= close_samples;
+            let hit_max_duration = guard.pcm_buffer.len() >= max_rec_samples;
+            let should_auto_commit = hit_max_duration
+                || (guard.speech_detected
+                    && !is_loud
+                    && close_samples > 0
+                    && guard.silence_samples >= close_samples);
 
             if !should_auto_commit {
+                let enable_partial = guard.config.enable_partial_caption;
                 let has_preview_energy = if guard.speech_detected || rms >= STREAMING_PARTIAL_RMS_FLOOR {
                     true
                 } else {
                     let window_start = guard.pcm_buffer.len().saturating_sub(STREAMING_PARTIAL_STEP_SAMPLES);
                     compute_rms(&guard.pcm_buffer[window_start..]) >= STREAMING_PARTIAL_RMS_FLOOR
                 };
-                let maybe_partial_pcm = if has_preview_energy
+                let maybe_partial_pcm = if enable_partial
+                    && has_preview_energy
                     && self.model_loaded.load(Ordering::Acquire)
                     && guard.pcm_buffer.len() >= STREAMING_MIN_SAMPLES
                     && guard.pcm_buffer.len().saturating_sub(guard.last_partial_samples)
@@ -890,18 +969,21 @@ impl MobileVoiceEngine {
                     partial_text,
                     committed_text: String::new(),
                     raw_text: String::new(),
+                    elapsed_ms: 0.0,
                     error: None,
                 });
             }
 
-            // VAD end-of-utterance detected: swap out PCM and release audio lock before ASR.
+            // VAD end-of-utterance or max duration reached: swap out PCM and release audio lock before ASR.
             self.set_state(EngineState::Processing);
             let pcm = guard.take_pcm_with_scratch();
             let model_path = guard.model_path.clone();
             (pcm, rms, model_path)
         };
 
+        let t0 = Instant::now();
         let res = self.transcribe_and_format(&commit_pcm, model_path.as_deref());
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         if let Ok(mut guard) = self.audio.lock() {
             guard.recycle_scratch(commit_pcm);
         }
@@ -922,6 +1004,7 @@ impl MobileVoiceEngine {
                     partial_text: String::new(),
                     committed_text,
                     raw_text,
+                    elapsed_ms,
                     error: None,
                 })
             }
@@ -935,6 +1018,7 @@ impl MobileVoiceEngine {
                     partial_text: String::new(),
                     committed_text: String::new(),
                     raw_text: String::new(),
+                    elapsed_ms,
                     error: Some(err.to_string()),
                 })
             }
