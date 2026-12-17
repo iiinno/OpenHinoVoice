@@ -3,6 +3,7 @@ package dev.openhinovoice.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,19 +15,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,6 +44,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.openhinovoice.data.HistoryEntry
+import dev.openhinovoice.ui.theme.OhvMonoTelemetryStyle
 
 private enum class HistoryFilterMode(val label: String) {
     ALL("すべて"),
@@ -78,7 +82,7 @@ fun HistoryScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 18.dp),
+            .padding(horizontal = 18.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
@@ -86,11 +90,11 @@ fun HistoryScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = "履歴",
                     style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
                     text = "IME・OS 音声入力・アプリ内テストの結果を自動保存",
@@ -110,9 +114,20 @@ fun HistoryScreen(
             onValueChange = { query = it },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+            shape = CircleShape,
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
             placeholder = { Text("履歴を検索…") },
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+            ),
         )
 
         Row(
@@ -123,6 +138,7 @@ fun HistoryScreen(
                 FilterChip(
                     selected = filter == mode,
                     onClick = { filter = mode },
+                    shape = CircleShape,
                     label = { Text(mode.label) },
                 )
             }
@@ -132,16 +148,31 @@ fun HistoryScreen(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 12.dp),
-                shape = RoundedCornerShape(22.dp),
+                    .padding(top = 8.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
             ) {
-                Text(
-                    text = if (entries.isEmpty()) "履歴はまだありません" else "条件に一致する履歴がありません",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(24.dp),
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(30.dp),
+                    )
+                    Text(
+                        text = if (entries.isEmpty()) "履歴はまだありません" else "条件に一致する履歴がありません",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         } else {
             LazyColumn(
@@ -151,9 +182,11 @@ fun HistoryScreen(
                 items(filtered, key = { it.id }) { item ->
                     val isCopied = lastCopiedId == item.id
                     val showRaw = expandedRawId == item.id && item.rawText != item.text
-                    OutlinedCard(
+                    Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -175,20 +208,20 @@ fun HistoryScreen(
                                     )
                                     if (item.elapsedMs > 0L) {
                                         Surface(
-                                            shape = RoundedCornerShape(999.dp),
-                                            color = MaterialTheme.colorScheme.secondaryContainer,
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                         ) {
                                             Text(
                                                 text = "${item.elapsedMs}ms",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                style = OhvMonoTelemetryStyle,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                             )
                                         }
                                     }
                                     if (item.usedAi) {
                                         Surface(
-                                            shape = RoundedCornerShape(999.dp),
+                                            shape = CircleShape,
                                             color = MaterialTheme.colorScheme.tertiaryContainer,
                                         ) {
                                             Text(
@@ -202,11 +235,12 @@ fun HistoryScreen(
                                 }
                                 IconButton(
                                     onClick = { onDeleteEntry(item.id) },
-                                    modifier = Modifier.size(32.dp),
+                                    modifier = Modifier.size(34.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.DeleteOutline,
                                         contentDescription = "削除",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
@@ -215,6 +249,7 @@ fun HistoryScreen(
                             Text(
                                 text = if (showRaw) item.rawText else item.text,
                                 style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
 
                             Row(
@@ -239,6 +274,7 @@ fun HistoryScreen(
                                         )
                                         lastCopiedId = item.id
                                     },
+                                    shape = CircleShape,
                                 ) {
                                     Icon(
                                         imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
@@ -252,7 +288,7 @@ fun HistoryScreen(
                         }
                     }
                 }
-                item { Spacer(Modifier.height(12.dp)) }
+                item { Spacer(Modifier.height(10.dp)) }
             }
         }
     }

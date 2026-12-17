@@ -420,6 +420,7 @@ class OhvInputMethodService :
                                 _uiState.update {
                                     it.copy(
                                         phase = VoiceImePhase.Finalizing,
+                                        partialText = finalCommitted,
                                         statusMessage = "AI 整形中…",
                                         rms = 0f,
                                         speechActive = false,
@@ -452,17 +453,22 @@ class OhvInputMethodService :
                     } else if (isListeningActive.get()) {
                         withContext(Dispatchers.Main.immediate) {
                             if (!isListeningActive.get()) return@withContext
+                            // Keep live partial text exclusively inside the IME preview panel
+                            // instead of mutating the target app's text field via setComposingText.
                             if (result.partialText.isNotEmpty() &&
                                 result.partialText != lastDisplayedPartial
                             ) {
                                 lastDisplayedPartial = result.partialText
-                                currentInputConnection?.setComposingText(result.partialText, 1)
                             }
                             val effectiveRms = (if (result.rms > 0f) result.rms else frameRms)
                                 .coerceIn(0f, 1f)
                             _uiState.update {
                                 it.copy(
-                                    partialText = result.partialText,
+                                    partialText = if (result.partialText.isNotEmpty()) {
+                                        result.partialText
+                                    } else {
+                                        it.partialText
+                                    },
                                     rms = effectiveRms,
                                     speechActive = result.speechActive,
                                 )
@@ -585,8 +591,6 @@ class OhvInputMethodService :
         lastDisplayedPartial = ""
         val ic = currentInputConnection
         if (committedText.isEmpty()) {
-            ic?.setComposingText("", 1)
-            ic?.finishComposingText()
             return
         }
 

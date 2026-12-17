@@ -1,6 +1,7 @@
 package dev.openhinovoice.ui.screens
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -8,25 +9,25 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Book
-import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material3.Button
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,22 +51,27 @@ fun LexiconScreen(
     var surface by rememberSaveable { mutableStateOf("") }
 
     val canAdd = reading.trim().isNotEmpty() && surface.trim().isNotEmpty()
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+    )
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = "カスタム辞書",
                     style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = "文字起こしデータに含まれる固有名詞や専門用語を、指定した表記へ自動置換します。",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "固有名詞や専門用語を指定した表記へ自動置換します。",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -73,12 +79,11 @@ fun LexiconScreen(
 
         // Add entry form
         item {
-            ElevatedCard(
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.elevatedCardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                ),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
             ) {
                 Column(
                     modifier = Modifier.padding(18.dp),
@@ -87,7 +92,7 @@ fun LexiconScreen(
                     Text(
                         text = "新しい単語を追加",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
 
                     OutlinedTextField(
@@ -97,6 +102,7 @@ fun LexiconScreen(
                         placeholder = { Text("例: ひのぼいす") },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth(),
                     )
 
@@ -107,6 +113,7 @@ fun LexiconScreen(
                         placeholder = { Text("例: OpenHinoVoice") },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth(),
                     )
 
@@ -124,8 +131,10 @@ fun LexiconScreen(
                             }
                         },
                         enabled = canAdd,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = CircleShape,
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Add,
@@ -133,7 +142,7 @@ fun LexiconScreen(
                             modifier = Modifier.size(20.dp),
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("辞書に追加")
+                        Text("辞書に追加", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -150,21 +159,29 @@ fun LexiconScreen(
                 Text(
                     text = "登録済みの単語",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
-                Text(
-                    text = "${entries.size} 件",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Text(
+                        text = "${entries.size} 件",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
             }
         }
 
         if (entries.isEmpty()) {
             item {
-                OutlinedCard(
+                Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                 ) {
                     Column(
                         modifier = Modifier
@@ -177,7 +194,7 @@ fun LexiconScreen(
                             imageVector = Icons.Rounded.Book,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(32.dp),
+                            modifier = Modifier.size(30.dp),
                         )
                         Text(
                             text = "登録されている単語はまだありません",
@@ -185,7 +202,7 @@ fun LexiconScreen(
                             fontWeight = FontWeight.Medium,
                         )
                         Text(
-                            text = "上のフォームから「ひのぼいす → OpenHinoVoice」のように登録すると、キーボードに自動で反映されます。",
+                            text = "上のフォームから「ひのぼいす → OpenHinoVoice」のように登録すると、音声入力に自動で反映されます。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -203,6 +220,7 @@ fun LexiconScreen(
                         .animateContentSize(animationSpec = OhvM3eMotion.expressiveSpatial()),
                     shape = RoundedCornerShape(20.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                 ) {
                     Row(
                         modifier = Modifier
@@ -222,7 +240,7 @@ fun LexiconScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Icon(
-                                    imageVector = Icons.Rounded.ArrowForward,
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(16.dp),
@@ -230,7 +248,7 @@ fun LexiconScreen(
                                 Text(
                                     text = entry.surface,
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                 )
                             }
                         }
@@ -242,7 +260,7 @@ fun LexiconScreen(
                             },
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Delete,
+                                imageVector = Icons.Rounded.DeleteOutline,
                                 contentDescription = "削除",
                                 tint = MaterialTheme.colorScheme.error,
                             )

@@ -3,6 +3,7 @@ package dev.openhinovoice.ime
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -20,6 +21,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,21 +32,25 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Backspace
+import androidx.compose.material.icons.automirrored.rounded.Backspace
+import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.KeyboardReturn
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -57,6 +63,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -74,10 +81,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.openhinovoice.ui.theme.OhvM3eMotion
+import dev.openhinovoice.ui.theme.OhvMonoTelemetryStyle
 import kotlin.math.PI
+import kotlin.math.log10
 import kotlin.math.sin
-
-private val HinomaruCrimson = Color(0xFFBC002D)
 
 @Composable
 fun VoiceImeStrip(
@@ -93,6 +101,11 @@ fun VoiceImeStrip(
     modifier: Modifier = Modifier,
 ) {
     val isSetupIncomplete = !state.hasRecordAudioPermission || !state.isModelAvailable
+    val showLivePreview = !isSetupIncomplete && (
+        state.phase == VoiceImePhase.Listening ||
+            state.phase == VoiceImePhase.Finalizing ||
+            state.partialText.isNotBlank()
+        )
 
     Surface(
         modifier = modifier
@@ -100,14 +113,18 @@ fun VoiceImeStrip(
             .navigationBarsPadding(),
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 4.dp,
+        border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+        ),
+        tonalElevation = 0.dp,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(220.dp)
+                .animateContentSize(animationSpec = OhvM3eMotion.expressiveSpatial())
                 .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             TopStatusAndChipsRow(
                 state = state,
@@ -115,6 +132,20 @@ fun VoiceImeStrip(
                 onSwapToRawClick = onSwapToRawClick,
                 onOpenSettingsClick = onOpenSettingsClick,
             )
+
+            AnimatedVisibility(
+                visible = showLivePreview,
+                enter = fadeIn(tween(150)) + expandVertically(OhvM3eMotion.expressiveSpatial()),
+                exit = fadeOut(tween(120)) + shrinkVertically(OhvM3eMotion.expressiveSpatial()),
+            ) {
+                LiveTranscriptionPreviewPanel(
+                    phase = state.phase,
+                    partialText = state.partialText,
+                    statusMessage = state.statusMessage,
+                    rms = state.rms,
+                    speechActive = state.speechActive,
+                )
+            }
 
             AnimatedVisibility(
                 visible = isSetupIncomplete,
@@ -148,6 +179,153 @@ fun VoiceImeStrip(
     }
 }
 
+/**
+ * Dedicated in-strip live transcription preview panel.
+ * Displays real-time streaming ASR text cleanly inside the voice input sheet
+ * without cluttering the target app's input field until commit.
+ */
+@Composable
+private fun LiveTranscriptionPreviewPanel(
+    phase: VoiceImePhase,
+    partialText: String,
+    statusMessage: String?,
+    rms: Float,
+    speechActive: Boolean,
+) {
+    val isListening = phase == VoiceImePhase.Listening
+    val isAiFormatting = phase == VoiceImePhase.Finalizing && statusMessage?.contains("AI") == true
+    val scrollState = rememberScrollState()
+
+    LaunchedEffect(partialText) {
+        if (partialText.isNotEmpty()) {
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
+
+    val caretTransition = rememberInfiniteTransition(label = "liveCaret")
+    val caretAlpha by caretTransition.animateFloat(
+        initialValue = 0.15f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "caretAlpha",
+    )
+
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isAiFormatting -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.65f)
+            isListening && speechActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+            isListening -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+        },
+        animationSpec = tween(180),
+        label = "previewBorder",
+    )
+
+    val rmsDb = if (rms > 1e-5f) (20.0 * log10(rms.toDouble())).toInt() else -60
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.25.dp, borderColor),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (isAiFormatting) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoFixHigh,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    } else if (isListening) {
+                        PulsingAccentDot(color = MaterialTheme.colorScheme.primary)
+                    }
+                    Text(
+                        text = when {
+                            isAiFormatting -> "AI 整形中…"
+                            phase == VoiceImePhase.Finalizing -> "確定処理中…"
+                            speechActive -> "LIVE 認識中"
+                            else -> "LIVE プレビュー"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isAiFormatting) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                    )
+                }
+
+                if (isListening) {
+                    Text(
+                        text = "$rmsDb dB",
+                        style = OhvMonoTelemetryStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp, max = 108.dp)
+                    .verticalScroll(scrollState),
+                contentAlignment = Alignment.TopStart,
+            ) {
+                if (partialText.isNotBlank()) {
+                    val displayText = if (isListening) "$partialText▍" else partialText
+                    Text(
+                        text = displayText,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface.copy(
+                            alpha = if (isListening) 0.96f else 0.85f,
+                        ),
+                    )
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "話しかけるとここにリアルタイム表示されます",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        )
+                        if (isListening) {
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 2.dp, height = 16.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = caretAlpha)),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun TopStatusAndChipsRow(
     state: VoiceImeUiState,
@@ -155,11 +333,12 @@ private fun TopStatusAndChipsRow(
     onSwapToRawClick: () -> Unit,
     onOpenSettingsClick: () -> Unit,
 ) {
+    val primaryColor = MaterialTheme.colorScheme.primary
     val statusLabel = when {
-        state.phase == VoiceImePhase.Listening && state.partialText.isNotBlank() -> state.partialText
-        state.phase == VoiceImePhase.Listening -> "認識中…"
+        state.phase == VoiceImePhase.Listening && state.speechActive -> "音声を検出中 · 確定で入力欄へ反映"
+        state.phase == VoiceImePhase.Listening -> "話しかけてください"
         state.phase == VoiceImePhase.LoadingModel -> "モデルを読み込み中…"
-        state.phase == VoiceImePhase.Finalizing -> "変換中…"
+        state.phase == VoiceImePhase.Finalizing -> state.statusMessage ?: "変換中…"
         state.phase == VoiceImePhase.Error -> state.statusMessage ?: "エラーが発生しました"
         else -> "タップして音声入力"
     }
@@ -171,7 +350,7 @@ private fun TopStatusAndChipsRow(
     ) {
         Surface(
             modifier = Modifier.weight(1f),
-            shape = RoundedCornerShape(16.dp),
+            shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
             Row(
@@ -181,13 +360,17 @@ private fun TopStatusAndChipsRow(
             ) {
                 when (state.phase) {
                     VoiceImePhase.Listening -> {
-                        PulsingCrimsonDot()
+                        PulsingAccentDot(color = primaryColor)
                     }
                     VoiceImePhase.LoadingModel, VoiceImePhase.Finalizing -> {
                         CircularProgressIndicator(
                             modifier = Modifier.size(14.dp),
                             strokeWidth = 2.dp,
-                            color = HinomaruCrimson,
+                            color = if (state.statusMessage?.contains("AI") == true) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                primaryColor
+                            },
                         )
                     }
                     VoiceImePhase.Error -> {
@@ -203,14 +386,14 @@ private fun TopStatusAndChipsRow(
                             modifier = Modifier
                                 .size(8.dp)
                                 .clip(CircleShape)
-                                .background(HinomaruCrimson.copy(alpha = 0.55f)),
+                                .background(primaryColor.copy(alpha = 0.75f)),
                         )
                     }
                 }
 
                 Text(
                     text = statusLabel,
-                    style = MaterialTheme.typography.bodyMedium.copy(
+                    style = MaterialTheme.typography.labelLarge.copy(
                         fontWeight = if (state.phase == VoiceImePhase.Listening) {
                             FontWeight.SemiBold
                         } else {
@@ -234,8 +417,8 @@ private fun TopStatusAndChipsRow(
             exit = fadeOut() + shrinkHorizontally(),
         ) {
             QuickImeChip(
-                label = "元に戻す",
-                icon = Icons.Rounded.Undo,
+                label = "戻す",
+                icon = Icons.AutoMirrored.Rounded.Undo,
                 onClick = onUndoClick,
             )
         }
@@ -246,7 +429,7 @@ private fun TopStatusAndChipsRow(
             exit = fadeOut() + shrinkHorizontally(),
         ) {
             QuickImeChip(
-                label = "文字起こしデータに戻す",
+                label = "原文",
                 icon = Icons.Rounded.SwapHoriz,
                 onClick = onSwapToRawClick,
             )
@@ -288,10 +471,11 @@ private fun QuickImeChip(
                 modifier = Modifier.size(16.dp),
             )
         },
-        shape = RoundedCornerShape(14.dp),
+        shape = CircleShape,
         colors = AssistChipDefaults.assistChipColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            leadingIconContentColor = HinomaruCrimson,
+            labelColor = MaterialTheme.colorScheme.onSurface,
+            leadingIconContentColor = MaterialTheme.colorScheme.primary,
         ),
         border = null,
     )
@@ -310,7 +494,7 @@ private fun CenterVoiceHero(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(92.dp),
+            .height(84.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
@@ -321,7 +505,7 @@ private fun CenterVoiceHero(
             mirrored = true,
             modifier = Modifier
                 .weight(1f)
-                .height(52.dp)
+                .height(48.dp)
                 .padding(end = 12.dp),
         )
 
@@ -339,7 +523,7 @@ private fun CenterVoiceHero(
             mirrored = false,
             modifier = Modifier
                 .weight(1f)
-                .height(52.dp)
+                .height(48.dp)
                 .padding(start = 12.dp),
         )
     }
@@ -352,37 +536,43 @@ private fun ExpressiveMorphingMicButton(
     rms: Float,
     onClick: () -> Unit,
 ) {
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val onPrimaryColor = MaterialTheme.colorScheme.onPrimary
     val springDp = spring<androidx.compose.ui.unit.Dp>(
         dampingRatio = Spring.DampingRatioMediumBouncy,
         stiffness = Spring.StiffnessMediumLow,
     )
     val buttonWidth by animateDpAsState(
-        targetValue = if (isListening) 96.dp else 72.dp,
+        targetValue = if (isListening) 96.dp else 68.dp,
         animationSpec = springDp,
         label = "micWidth",
     )
     val buttonHeight by animateDpAsState(
-        targetValue = if (isListening) 62.dp else 72.dp,
+        targetValue = if (isListening) 58.dp else 68.dp,
         animationSpec = springDp,
         label = "micHeight",
     )
     val cornerRadius by animateDpAsState(
-        targetValue = if (isListening) 31.dp else 22.dp,
+        targetValue = if (isListening) 29.dp else 22.dp,
         animationSpec = springDp,
         label = "micCorner",
     )
     val containerColor by animateColorAsState(
         targetValue = if (isListening) {
-            HinomaruCrimson
+            primaryColor
         } else {
-            MaterialTheme.colorScheme.surfaceContainerHighest
+            MaterialTheme.colorScheme.primaryContainer
         },
-        animationSpec = tween(durationMillis = 220),
+        animationSpec = tween(durationMillis = 200),
         label = "micColor",
     )
     val contentColor by animateColorAsState(
-        targetValue = if (isListening) Color.White else HinomaruCrimson,
-        animationSpec = tween(durationMillis = 220),
+        targetValue = if (isListening) {
+            onPrimaryColor
+        } else {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        },
+        animationSpec = tween(durationMillis = 200),
         label = "micIconColor",
     )
     val scale by animateFloatAsState(
@@ -405,12 +595,12 @@ private fun ExpressiveMorphingMicButton(
     val a11yLabel = if (isListening) "音声入力を停止して確定" else "タップして音声入力"
 
     Box(
-        modifier = Modifier.size(width = 116.dp, height = 88.dp),
+        modifier = Modifier.size(width = 114.dp, height = 82.dp),
         contentAlignment = Alignment.Center,
     ) {
         if (haloExpand > 0.01f) {
             Canvas(modifier = Modifier.matchParentSize()) {
-                val extra = 14.dp.toPx() * haloExpand
+                val extra = 13.dp.toPx() * haloExpand
                 val w = buttonWidth.toPx() + extra * 2f
                 val h = buttonHeight.toPx() + extra * 2f
                 val left = (size.width - w) / 2f
@@ -418,7 +608,7 @@ private fun ExpressiveMorphingMicButton(
                 val r = cornerRadius.toPx() + extra * 0.5f
 
                 drawRoundRect(
-                    color = HinomaruCrimson.copy(alpha = 0.22f * haloExpand),
+                    color = primaryColor.copy(alpha = 0.24f * haloExpand),
                     topLeft = Offset(left, top),
                     size = Size(w, h),
                     cornerRadius = CornerRadius(r, r),
@@ -441,7 +631,7 @@ private fun ExpressiveMorphingMicButton(
                 ),
             shape = RoundedCornerShape(cornerRadius),
             color = containerColor,
-            shadowElevation = if (isListening) 6.dp else 2.dp,
+            shadowElevation = if (isListening) 4.dp else 0.dp,
         ) {
             Box(contentAlignment = Alignment.Center) {
                 AnimatedContent(
@@ -453,7 +643,7 @@ private fun ExpressiveMorphingMicButton(
                         imageVector = if (listening) Icons.Rounded.Stop else Icons.Rounded.Mic,
                         contentDescription = null,
                         tint = contentColor,
-                        modifier = Modifier.size(30.dp),
+                        modifier = Modifier.size(28.dp),
                     )
                 }
             }
@@ -502,7 +692,11 @@ private fun ReactiveWaveformCanvas(
         ).value
     }
 
-    val activeColor = HinomaruCrimson
+    val activeColor = if (speechActive) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.tertiary
+    }
     val idleColor = MaterialTheme.colorScheme.outlineVariant
 
     Canvas(modifier = modifier) {
@@ -519,7 +713,7 @@ private fun ReactiveWaveformCanvas(
             val color = if (isListening) {
                 activeColor.copy(alpha = 0.45f + 0.55f * fraction)
             } else {
-                idleColor.copy(alpha = 0.5f)
+                idleColor.copy(alpha = 0.55f)
             }
             drawRoundRect(
                 color = color,
@@ -547,7 +741,7 @@ private fun MissingRequirementBanner(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f),
     ) {
         Row(
             modifier = Modifier
@@ -572,7 +766,7 @@ private fun MissingRequirementBanner(
             )
             FilledTonalButton(
                 onClick = onOpenSettingsClick,
-                shape = RoundedCornerShape(14.dp),
+                shape = CircleShape,
             ) {
                 Text(text = actionLabel, style = MaterialTheme.typography.labelMedium)
             }
@@ -606,22 +800,22 @@ private fun BottomUtilityRow(
         )
 
         UtilityActionButton(
-            icon = Icons.Rounded.Backspace,
+            icon = Icons.AutoMirrored.Rounded.Backspace,
             contentDescription = "1文字削除",
             onClick = onBackspaceClick,
         )
 
         FilledTonalIconButton(
             onClick = onEnterClick,
-            modifier = Modifier.size(width = 64.dp, height = 48.dp),
-            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.size(width = 68.dp, height = 48.dp),
+            shape = CircleShape,
             colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = HinomaruCrimson.copy(alpha = 0.14f),
-                contentColor = HinomaruCrimson,
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             ),
         ) {
             Icon(
-                imageVector = Icons.Rounded.KeyboardReturn,
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardReturn,
                 contentDescription = "確定・改行",
                 modifier = Modifier.size(22.dp),
             )
@@ -638,7 +832,7 @@ private fun UtilityActionButton(
     FilledTonalIconButton(
         onClick = onClick,
         modifier = Modifier.size(48.dp),
-        shape = RoundedCornerShape(16.dp),
+        shape = CircleShape,
         colors = IconButtonDefaults.filledTonalIconButtonColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -653,7 +847,7 @@ private fun UtilityActionButton(
 }
 
 @Composable
-private fun PulsingCrimsonDot() {
+private fun PulsingAccentDot(color: Color) {
     val transition = rememberInfiniteTransition(label = "pulseDot")
     val alpha by transition.animateFloat(
         initialValue = 0.35f,
@@ -666,8 +860,8 @@ private fun PulsingCrimsonDot() {
     )
     Box(
         modifier = Modifier
-            .size(9.dp)
+            .size(8.dp)
             .clip(CircleShape)
-            .background(HinomaruCrimson.copy(alpha = alpha)),
+            .background(color.copy(alpha = alpha)),
     )
 }

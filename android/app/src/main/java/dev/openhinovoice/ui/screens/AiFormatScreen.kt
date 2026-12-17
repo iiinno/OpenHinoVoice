@@ -1,6 +1,8 @@
 package dev.openhinovoice.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -21,13 +24,12 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -77,6 +79,12 @@ fun AiFormatScreen(
         "Email" to "メール",
     )
 
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+    )
+
     fun refreshModels(targetSettings: OhvSettings) {
         if (targetSettings.aiProvider == "local-tier0") return
         scope.launch {
@@ -95,29 +103,57 @@ fun AiFormatScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = "文章整形・AI 編集",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                text = "オフライン高速ルール整形と、OpenAI / Anthropic 互換 LLM 後処理を設定できます。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "文章整形・AI 編集",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "オフライン高速ルール整形と LLM 後処理を設定",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Surface(
+                shape = CircleShape,
+                color = if (settings.aiProvider != "local-tier0") {
+                    MaterialTheme.colorScheme.tertiaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+            ) {
+                Text(
+                    text = if (settings.aiProvider != "local-tier0") "AI 有効" else "Tier-0",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (settings.aiProvider != "local-tier0") {
+                        MaterialTheme.colorScheme.onTertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
         }
 
-        // Provider Card (Desktop ai_edit.rs parity)
-        ElevatedCard(
+        // Provider Card
+        Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.elevatedCardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            ),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         ) {
             Column(
                 modifier = Modifier.padding(18.dp),
@@ -125,17 +161,26 @@ fun AiFormatScreen(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoFixHigh,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoFixHigh,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
                     Text(
                         text = "整形エンジン",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
 
@@ -159,6 +204,7 @@ fun AiFormatScreen(
                                 testResult = null
                                 modelsError = null
                             },
+                            shape = CircleShape,
                             label = { Text(label) },
                         )
                     }
@@ -167,11 +213,11 @@ fun AiFormatScreen(
                 if (settings.aiProvider == "local-tier0") {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     ) {
                         Text(
-                            text = "句読点・フィラー除去・辞書置換のみ（完全オフライン / < 0.1ms）。ローカル LLM サーバー（Ollama / llama-server）を使う場合は「OpenAI 互換 API」を選択してください。",
+                            text = "句読点・フィラー除去・辞書置換のみ（完全オフライン / < 0.1ms）。Sarashina・OpenAI・ローカル LLM を使う場合は「OpenAI 互換 API」を選択してください。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(12.dp),
@@ -183,14 +229,15 @@ fun AiFormatScreen(
                         onValueChange = { onUpdateSettings(settings.copy(aiBaseUrl = it)) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = fieldColors,
                         label = { Text("Base URL") },
                         placeholder = {
                             Text(
                                 if (settings.aiProvider == "anthropic") {
                                     "https://api.anthropic.com/v1"
                                 } else {
-                                    "https://api.openai.com/v1 または http://192.168.x.x:8080/v1"
+                                    "https://api.sarashina.ai/v1 など"
                                 },
                             )
                         },
@@ -201,7 +248,8 @@ fun AiFormatScreen(
                         onValueChange = { onUpdateSettings(settings.copy(aiApiKey = it)) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = fieldColors,
                         label = { Text("API キー") },
                         placeholder = {
                             Text(
@@ -232,15 +280,16 @@ fun AiFormatScreen(
                         onValueChange = { onUpdateSettings(settings.copy(aiModel = it)) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = fieldColors,
                         label = { Text("モデル名") },
-                        placeholder = { Text("例: gpt-4o-mini / claude-3-5-haiku-latest") },
+                        placeholder = { Text("例: sarashina3-nano / gpt-4o-mini") },
                     )
 
                     // Live /models Picker
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
                     ) {
                         Column(
@@ -297,6 +346,7 @@ fun AiFormatScreen(
                                         FilterChip(
                                             selected = settings.aiModel.trim() == option.id,
                                             onClick = { onUpdateSettings(settings.copy(aiModel = option.id)) },
+                                            shape = CircleShape,
                                             label = { Text(option.label) },
                                         )
                                     }
@@ -311,7 +361,8 @@ fun AiFormatScreen(
                         modifier = Modifier.fillMaxWidth(),
                         minLines = 2,
                         maxLines = 4,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = fieldColors,
                         label = { Text("カスタムプロンプト（任意）") },
                         placeholder = { Text("空欄の場合は標準の日本語音声認識後処理プロンプトを使用") },
                     )
@@ -325,17 +376,23 @@ fun AiFormatScreen(
                             }
                         },
                         enabled = !testingConnection,
-                        modifier = Modifier.fillMaxWidth(),
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
                     ) {
-                        Text(if (testingConnection) "接続テスト中…" else "接続テスト")
+                        Text(
+                            text = if (testingConnection) "接続テスト中…" else "接続テスト",
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
 
                     testResult?.let { res ->
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             color = if (res.ok) {
-                                MaterialTheme.colorScheme.primaryContainer
+                                MaterialTheme.colorScheme.tertiaryContainer
                             } else {
                                 MaterialTheme.colorScheme.errorContainer
                             },
@@ -344,7 +401,7 @@ fun AiFormatScreen(
                                 text = res.message,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (res.ok) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                    MaterialTheme.colorScheme.onTertiaryContainer
                                 } else {
                                     MaterialTheme.colorScheme.onErrorContainer
                                 },
@@ -356,13 +413,12 @@ fun AiFormatScreen(
             }
         }
 
-        // Tier-0 Fast Format Rules Card (always runs in <0.1ms before optional AI)
-        ElevatedCard(
+        // Tier-0 Fast Format Rules Card
+        Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.elevatedCardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            ),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         ) {
             Column(
                 modifier = Modifier.padding(18.dp),
@@ -370,17 +426,26 @@ fun AiFormatScreen(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Tune,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
                     Text(
                         text = "高速ルール整形（Tier-0）",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
 
@@ -404,6 +469,7 @@ fun AiFormatScreen(
                             selected = settings.formatProfile == id,
                             onClick = { onUpdateSettings(settings.copy(formatProfile = id)) },
                             enabled = settings.enableFormatter,
+                            shape = CircleShape,
                             label = { Text(label) },
                         )
                     }
@@ -435,7 +501,7 @@ fun AiFormatScreen(
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
     }
 }
 
