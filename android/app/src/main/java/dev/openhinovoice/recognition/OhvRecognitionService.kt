@@ -10,12 +10,15 @@ import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
+import dev.openhinovoice.audio.SoundCue
+import dev.openhinovoice.audio.SoundCuePlayer
 import dev.openhinovoice.audio.VoiceAudioRecorder
 import dev.openhinovoice.data.AiFormatterClient
 import dev.openhinovoice.data.HistoryEntry
 import dev.openhinovoice.data.OhvHistoryStore
 import dev.openhinovoice.data.OhvPreferences
 import dev.openhinovoice.ffi.OhvEngineClient
+import dev.openhinovoice.ffi.OhvSharedEngine
 import dev.openhinovoice.model.HaasModelManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -99,21 +102,10 @@ class OhvRecognitionService : RecognitionService() {
         activeSessionJob?.cancel()
         activeSessionJob = serviceScope.launch {
             val settings = preferences.loadSettings()
-            val configJson = preferences.toEngineConfigJson(settings)
             val lexicon = preferences.loadLexicon()
 
             val client = withContext(engineDispatcher) {
-                val existing = engineClient
-                if (existing != null) {
-                    existing.updateConfig(configJson)
-                    existing.updateLexicon(lexicon)
-                    existing
-                } else {
-                    OhvEngineClient(configJson).also { created ->
-                        created.updateLexicon(lexicon)
-                        engineClient = created
-                    }
-                }
+                OhvSharedEngine.acquire(settings, lexicon).also { engineClient = it }
             }
 
             val loaded = withContext(engineDispatcher) { client.isModelLoaded() }
@@ -138,6 +130,7 @@ class OhvRecognitionService : RecognitionService() {
             }
 
             runCatching { listener.readyForSpeech(Bundle()) }
+            SoundCuePlayer.play(settings, SoundCue.RecordingStart)
 
             val channel = Channel<Pair<ShortArray, Float>>(
                 capacity = AUDIO_CHANNEL_CAPACITY,
@@ -177,7 +170,7 @@ class OhvRecognitionService : RecognitionService() {
                         channel.close()
                         withContext(Dispatchers.Main.immediate) {
                             runCatching { listener.endOfSpeech() }
-                            finalizeAndDeliver(listener, result.committedText, result.rawText, 0L)
+                            finalizeAndDeliver(listener, result.committedText, result.rawText, result.elapsedMs)
                         }
                         break
                     } else if (wantPartialResults &&
@@ -267,9 +260,8 @@ class OhvRecognitionService : RecognitionService() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        val client = engineClient ?: return
         serviceScope.launch(engineDispatcher) {
-            runCatching { client.trimMemory(level) }
+            OhvSharedEngine.trimMemory(level)
         }
     }
 
@@ -282,10 +274,8 @@ class OhvRecognitionService : RecognitionService() {
         audioConsumerJob?.cancel()
         audioConsumerJob = null
         serviceScope.cancel()
-
-        val client = engineClient
         engineClient = null
-        runCatching { client?.close() }
+        OhvSharedEngine.scheduleIdleUnload(preferences.loadSettings().keepModelMinutes)
         super.onDestroy()
     }
 
@@ -303,13 +293,15 @@ class OhvRecognitionService : RecognitionService() {
         val settings = preferences.loadSettings()
         var finalText = trimmed
         var usedAi = false
-        var totalMs = asrMs
+        var aiMs = 0L
         if (settings.aiProvider != "local-tier0") {
             val ai = AiFormatterClient.formatIfEnabled(settings, trimmed)
             finalText = ai.text
             usedAi = ai.usedAi
-            totalMs += ai.elapsedMs
+            aiMs = ai.elapsedMs
         }
+        val totalMs = asrMs + aiMs
+        SoundCuePlayer.play(settings, SoundCue.Commit)
         if (settings.autoCopy) {
             runCatching {
                 val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
@@ -323,6 +315,8 @@ class OhvRecognitionService : RecognitionService() {
                         text = finalText,
                         rawText = rawText.ifBlank { trimmed },
                         elapsedMs = totalMs,
+                        asrMs = asrMs,
+                        aiMs = aiMs,
                         source = "OS音声",
                         usedAi = usedAi,
                     ),

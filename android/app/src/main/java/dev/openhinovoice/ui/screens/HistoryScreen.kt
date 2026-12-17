@@ -90,10 +90,13 @@ fun HistoryScreen(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
                     text = "履歴",
                     style = MaterialTheme.typography.headlineMedium,
@@ -127,7 +130,7 @@ fun HistoryScreen(
                         )
                     }
                     TextButton(onClick = onClearAll) {
-                        Text("全クリア")
+                        Text("全クリア", maxLines = 1, softWrap = false)
                     }
                 }
             }
