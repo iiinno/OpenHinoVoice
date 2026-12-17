@@ -853,7 +853,36 @@ tr.row-highlight td.accent-cell {
   font-weight: 600;
 }
 
-/* Download table */
+/* Download table & one-click direct download bar */
+.direct-downloads {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.download-hint {
+  margin: 0 0 24px;
+  font-size: 0.84rem;
+  color: var(--ink-muted);
+  line-height: 1.7;
+}
+
+.file-dl-link {
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: var(--hairline-strong);
+  text-underline-offset: 3px;
+  transition: color 0.15s ease, text-decoration-color 0.15s ease;
+}
+
+.file-dl-link:hover {
+  color: var(--hinomaru);
+  text-decoration-color: var(--hinomaru);
+}
+
 .hash-cell {
   font-family: var(--font-mono);
   font-size: 0.76rem;
