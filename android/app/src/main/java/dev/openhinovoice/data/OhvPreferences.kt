@@ -42,7 +42,9 @@ data class OhvSettings(
     val aiBaseUrl: String = "",
     val aiApiKey: String = "",
     val aiModel: String = "",
+    val aiChatGptModel: String = ChatGptAuthClient.DEFAULT_MODEL,
     val aiCustomPrompt: String = "",
+    val aiFast: Boolean = false,
     val editMode: Boolean = true,
     // Output automation & external IME behavior
     val autoCopy: Boolean = false,
@@ -54,6 +56,10 @@ data class OhvSettings(
 )
 
 class OhvPreferences(context: Context) {
+
+    init {
+        ChatGptAuthClient.init(context)
+    }
 
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -94,8 +100,11 @@ class OhvPreferences(context: Context) {
             aiBaseUrl = prefs.getString(KEY_AI_BASE_URL, defaults.aiBaseUrl) ?: defaults.aiBaseUrl,
             aiApiKey = prefs.getString(KEY_AI_API_KEY, defaults.aiApiKey) ?: defaults.aiApiKey,
             aiModel = prefs.getString(KEY_AI_MODEL, defaults.aiModel) ?: defaults.aiModel,
+            aiChatGptModel = prefs.getString(KEY_AI_CHATGPT_MODEL, defaults.aiChatGptModel)
+                ?: defaults.aiChatGptModel,
             aiCustomPrompt = prefs.getString(KEY_AI_CUSTOM_PROMPT, defaults.aiCustomPrompt)
                 ?: defaults.aiCustomPrompt,
+            aiFast = prefs.getBoolean(KEY_AI_FAST, defaults.aiFast),
             editMode = prefs.getBoolean(KEY_EDIT_MODE, defaults.editMode),
             autoCopy = prefs.getBoolean(KEY_AUTO_COPY, defaults.autoCopy),
             saveHistory = prefs.getBoolean(KEY_SAVE_HISTORY, defaults.saveHistory),
@@ -139,7 +148,9 @@ class OhvPreferences(context: Context) {
             .putString(KEY_AI_BASE_URL, settings.aiBaseUrl)
             .putString(KEY_AI_API_KEY, settings.aiApiKey)
             .putString(KEY_AI_MODEL, settings.aiModel)
+            .putString(KEY_AI_CHATGPT_MODEL, settings.aiChatGptModel)
             .putString(KEY_AI_CUSTOM_PROMPT, settings.aiCustomPrompt)
+            .putBoolean(KEY_AI_FAST, settings.aiFast)
             .putBoolean(KEY_EDIT_MODE, settings.editMode)
             .putBoolean(KEY_AUTO_COPY, settings.autoCopy)
             .putBoolean(KEY_SAVE_HISTORY, settings.saveHistory)
@@ -204,7 +215,9 @@ class OhvPreferences(context: Context) {
         private const val KEY_AI_BASE_URL = "ai_base_url"
         private const val KEY_AI_API_KEY = "ai_api_key"
         private const val KEY_AI_MODEL = "ai_model"
+        private const val KEY_AI_CHATGPT_MODEL = "ai_chatgpt_model"
         private const val KEY_AI_CUSTOM_PROMPT = "ai_custom_prompt"
+        private const val KEY_AI_FAST = "ai_fast"
         private const val KEY_EDIT_MODE = "edit_mode"
         private const val KEY_AUTO_COPY = "auto_copy"
         private const val KEY_SAVE_HISTORY = "save_history"

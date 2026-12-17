@@ -441,6 +441,14 @@ fun HomeScreen(
         HomeVoicePhase.AiFormatting -> "AI 整形中…"
     }
     val aiSummary = when (settings.aiProvider) {
+        "chatgpt" -> {
+            val cg = dev.openhinovoice.data.ChatGptAuthClient.status(context)
+            if (cg.signedIn) {
+                "ChatGPT · ${settings.aiChatGptModel.ifBlank { dev.openhinovoice.data.ChatGptAuthClient.DEFAULT_MODEL }}"
+            } else {
+                "ChatGPT（未ログイン）"
+            }
+        }
         "openai-compat" -> settings.aiModel.ifBlank { "OpenAI 互換（未設定）" }
         "anthropic" -> settings.aiModel.ifBlank { "Anthropic 互換（未設定）" }
         else -> "ルール整形（${profileLabel(settings.formatProfile)}）"
