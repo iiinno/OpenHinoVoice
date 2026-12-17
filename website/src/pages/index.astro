@@ -4,7 +4,13 @@ import '../styles/global.css';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const repoUrl = 'https://github.com/iiinno/OpenHinoVoice';
-const releaseUrl = `${repoUrl}/releases`;
+const releaseTag = 'v1.0.0';
+const releaseUrl = `${repoUrl}/releases/tag/${releaseTag}`;
+const dlBase = `${repoUrl}/releases/download/${releaseTag}`;
+const dlAndroid = `${dlBase}/OpenHinoVoice-v1.0.0-android.apk`;
+const dlWindows = `${dlBase}/OpenHinoVoice-v1.0.0-windows-x64.exe`;
+const dlLinux = `${dlBase}/ohv-desktop-v1.0.0-linux-x64`;
+const dlChecksums = `${dlBase}/SHA256SUMS.txt`;
 const haasModelUrl = 'https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ternary';
 ---
 
@@ -368,43 +374,64 @@ const haasModelUrl = 'https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-T
         <div class="section-head">
           <h2>OpenHinoVoice v1.0.0 をダウンロード</h2>
           <p>
-            各プラットフォーム向けの最新ビルドと SHA-256 チェックサムです。配布バイナリにコード署名はありません。
+            GitHub の画面を経由せず、各 OS 向けの配布バイナリをここからワンクリックで直接ダウンロードできます。配布バイナリにコード署名はありません。
           </p>
         </div>
+
+        <div class="direct-downloads">
+          <a class="btn-primary" href={dlAndroid} download>
+            Android APK を直接ダウンロード（20 MB）
+          </a>
+          <a class="btn-secondary" href={dlWindows} download>
+            Windows x64（.exe · 9.4 MB）
+          </a>
+          <a class="btn-secondary" href={dlLinux} download>
+            Linux x64 Wayland（23 MB）
+          </a>
+        </div>
+        <p class="download-hint">
+          Android はダウンロード完了後、通知または「ファイル」アプリから APK をタップしてインストールできます（初回のみ「不明なアプリのインストール」の許可が必要です）。
+        </p>
 
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
                 <th>プラットフォーム</th>
-                <th>ファイル名</th>
+                <th>ファイル名（直接ダウンロード）</th>
                 <th class="num">サイズ</th>
                 <th>SHA-256</th>
               </tr>
             </thead>
             <tbody>
-              <tr>
-                <td>Linux x64 (Wayland)</td>
-                <td class="mono">ohv-desktop</td>
-                <td class="num">23 MB</td>
-                <td class="hash-cell" title="e73d11e7385e5a88a752225c1c98c8b5bdcf17acf5129593f5dbd0e2f36d47e2">
-                  e73d11e7385e5a88a752225c1c98c8b5bdcf17acf5129593f5dbd0e2f36d47e2
+              <tr class="row-highlight">
+                <td>Android（ARM64 / x86_64）</td>
+                <td class="mono">
+                  <a class="file-dl-link" href={dlAndroid} download>OpenHinoVoice-v1.0.0-android.apk</a>
+                </td>
+                <td class="num">20 MB</td>
+                <td class="hash-cell" title="f14859bc319350407edeac32d7a55e30c520990acfc488c032ac8f0fb74375f5">
+                  f14859bc319350407edeac32d7a55e30c520990acfc488c032ac8f0fb74375f5
                 </td>
               </tr>
               <tr>
                 <td>Windows x64</td>
-                <td class="mono">openhinovoice.exe</td>
+                <td class="mono">
+                  <a class="file-dl-link" href={dlWindows} download>OpenHinoVoice-v1.0.0-windows-x64.exe</a>
+                </td>
                 <td class="num">9.4 MB</td>
                 <td class="hash-cell" title="03933bf80451e5161ff98532ab1fbbcc5b4e5b80633d991c3fcc5bf16f0d9022">
                   03933bf80451e5161ff98532ab1fbbcc5b4e5b80633d991c3fcc5bf16f0d9022
                 </td>
               </tr>
               <tr>
-                <td>Android (ARM64)</td>
-                <td class="mono">OpenHinoVoice-beta-debug.apk</td>
-                <td class="num">20 MB</td>
-                <td class="hash-cell" title="6a8dfb31f810dc822fab8e9a18805dfca7bee5b8c1e8ef1699753217ef09d32d">
-                  6a8dfb31f810dc822fab8e9a18805dfca7bee5b8c1e8ef1699753217ef09d32d
+                <td>Linux x64 (Wayland)</td>
+                <td class="mono">
+                  <a class="file-dl-link" href={dlLinux} download>ohv-desktop-v1.0.0-linux-x64</a>
+                </td>
+                <td class="num">23 MB</td>
+                <td class="hash-cell" title="e73d11e7385e5a88a752225c1c98c8b5bdcf17acf5129593f5dbd0e2f36d47e2">
+                  e73d11e7385e5a88a752225c1c98c8b5bdcf17acf5129593f5dbd0e2f36d47e2
                 </td>
               </tr>
             </tbody>
@@ -412,8 +439,11 @@ const haasModelUrl = 'https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-T
         </div>
 
         <div class="download-actions">
-          <a class="btn-primary" href={releaseUrl} target="_blank" rel="noopener noreferrer">
-            GitHub Releases を開く
+          <a class="btn-secondary" href={dlChecksums} download>
+            SHA256SUMS.txt を取得
+          </a>
+          <a class="btn-secondary" href={releaseUrl} target="_blank" rel="noopener noreferrer">
+            GitHub Release v1.0.0 ノート
           </a>
           <a class="btn-secondary" href={haasModelUrl} target="_blank" rel="noopener noreferrer">
             対応モデル（StudioYebisu / Haas-ja-v1.0-Ternary）
