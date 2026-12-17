@@ -18,10 +18,10 @@ members = [
 
 [package]
 name = "openhinovoice"
-version = "0.5.0"
+version = "1.0.0"
 edition = "2021"
 license = "MIT"
-description = "Japanese voice input for Windows with local speech recognition"
+description = "Cross-platform Japanese voice input with local Haas-ja-v1.0-Ternary speech recognition"
 repository = "https://github.com/iiinno/OpenHinoVoice"
 
 [package.metadata.winresource]
