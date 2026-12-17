@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -14,15 +15,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Book
-import androidx.compose.material.icons.rounded.Checklist
-import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -39,14 +45,18 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.openhinovoice.data.HistoryEntry
 import dev.openhinovoice.data.LexiconEntry
+import dev.openhinovoice.data.OhvHistoryStore
 import dev.openhinovoice.data.OhvPreferences
 import dev.openhinovoice.data.OhvSettings
 import dev.openhinovoice.model.HaasModelManager
+import dev.openhinovoice.ui.screens.AiFormatScreen
+import dev.openhinovoice.ui.screens.HistoryScreen
+import dev.openhinovoice.ui.screens.HomeScreen
 import dev.openhinovoice.ui.screens.LexiconScreen
 import dev.openhinovoice.ui.screens.ModelHubScreen
 import dev.openhinovoice.ui.screens.SettingsScreen
-import dev.openhinovoice.ui.screens.SetupScreen
 import dev.openhinovoice.ui.theme.OhvM3eTheme
 import dev.openhinovoice.ui.theme.ThemePreference
 
@@ -54,8 +64,9 @@ private enum class OhvDestination(
     val label: String,
     val icon: ImageVector,
 ) {
-    SETUP("セットアップ", Icons.Rounded.Checklist),
-    MODEL("モデル", Icons.Rounded.Memory),
+    HOME("ホーム", Icons.Rounded.Home),
+    HISTORY("履歴", Icons.Rounded.History),
+    AI_FORMAT("AI整形", Icons.Rounded.AutoFixHigh),
     LEXICON("辞書", Icons.Rounded.Book),
     SETTINGS("設定", Icons.Rounded.Settings),
 }
@@ -70,23 +81,28 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun OpenHinoVoiceApp() {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val preferences = remember(context) { OhvPreferences(context.applicationContext) }
+    val historyStore = remember(context) { OhvHistoryStore(context.applicationContext) }
     val modelManager = remember(context) { HaasModelManager(context.applicationContext) }
 
     var settings by remember { mutableStateOf(preferences.loadSettings()) }
     var lexicon by remember { mutableStateOf(preferences.loadLexicon()) }
-    var selectedTab by rememberSaveable { mutableStateOf(OhvDestination.SETUP) }
+    var history by remember { mutableStateOf(historyStore.loadAll()) }
+    var selectedTab by rememberSaveable { mutableStateOf(OhvDestination.HOME) }
+    var showModelHub by rememberSaveable { mutableStateOf(false) }
+
     var hasMicPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.RECORD_AUDIO,
-            ) == PackageManager.PERMISSION_GRANTED
+            ) == PackageManager.PERMISSION_GRANTED,
         )
     }
     var resumeTick by remember { mutableIntStateOf(0) }
@@ -104,12 +120,19 @@ private fun OpenHinoVoiceApp() {
                     context,
                     Manifest.permission.RECORD_AUDIO,
                 ) == PackageManager.PERMISSION_GRANTED
+                settings = preferences.loadSettings()
+                lexicon = preferences.loadLexicon()
+                history = historyStore.loadAll()
                 modelManager.refreshState()
                 resumeTick++
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    BackHandler(enabled = showModelHub) {
+        showModelHub = false
     }
 
     val modelState by modelManager.state.collectAsState()
@@ -124,6 +147,19 @@ private fun OpenHinoVoiceApp() {
         preferences.saveLexicon(updated)
     }
 
+    val appendHistory: (HistoryEntry) -> Unit = { entry ->
+        history = historyStore.append(entry)
+    }
+
+    val deleteHistory: (String) -> Unit = { id ->
+        history = historyStore.deleteById(id)
+    }
+
+    val clearHistory: () -> Unit = {
+        historyStore.clearAll()
+        history = emptyList()
+    }
+
     val themePreference = when (settings.themeMode) {
         "light" -> ThemePreference.LIGHT
         "dark" -> ThemePreference.DARK
@@ -133,20 +169,37 @@ private fun OpenHinoVoiceApp() {
     OhvM3eTheme(themePreference = themePreference) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
-            bottomBar = {
-                NavigationBar {
-                    OhvDestination.entries.forEach { destination ->
-                        NavigationBarItem(
-                            selected = selectedTab == destination,
-                            onClick = { selectedTab = destination },
-                            icon = {
+            topBar = {
+                if (showModelHub) {
+                    TopAppBar(
+                        title = { Text("モデル管理") },
+                        navigationIcon = {
+                            IconButton(onClick = { showModelHub = false }) {
                                 Icon(
-                                    imageVector = destination.icon,
-                                    contentDescription = destination.label,
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "戻る",
                                 )
-                            },
-                            label = { Text(destination.label) },
-                        )
+                            }
+                        },
+                    )
+                }
+            },
+            bottomBar = {
+                if (!showModelHub) {
+                    NavigationBar {
+                        OhvDestination.entries.forEach { destination ->
+                            NavigationBarItem(
+                                selected = selectedTab == destination,
+                                onClick = { selectedTab = destination },
+                                icon = {
+                                    Icon(
+                                        imageVector = destination.icon,
+                                        contentDescription = destination.label,
+                                    )
+                                },
+                                label = { Text(destination.label) },
+                            )
+                        }
                     }
                 }
             },
@@ -156,36 +209,59 @@ private fun OpenHinoVoiceApp() {
                     .fillMaxSize()
                     .padding(innerPadding),
             ) {
-                Crossfade(
-                    targetState = selectedTab,
-                    animationSpec = tween(durationMillis = 220),
-                    label = "ohv_tab_crossfade",
-                ) { destination ->
-                    when (destination) {
-                        OhvDestination.SETUP -> SetupScreen(
-                            hasMicPermission = hasMicPermission,
-                            modelState = modelState,
-                            resumeTick = resumeTick,
-                            onRequestMicPermission = {
-                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            },
-                            onOpenModelTab = { selectedTab = OhvDestination.MODEL },
-                        )
+                if (showModelHub) {
+                    ModelHubScreen(
+                        modelManager = modelManager,
+                        modelState = modelState,
+                    )
+                } else {
+                    Crossfade(
+                        targetState = selectedTab,
+                        animationSpec = tween(durationMillis = 200),
+                        label = "ohv_tab_crossfade",
+                    ) { destination ->
+                        when (destination) {
+                            OhvDestination.HOME -> HomeScreen(
+                                settings = settings,
+                                lexicon = lexicon,
+                                history = history,
+                                hasMicPermission = hasMicPermission,
+                                modelManager = modelManager,
+                                modelState = modelState,
+                                resumeTick = resumeTick,
+                                onRequestMicPermission = {
+                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                },
+                                onRecordHistory = appendHistory,
+                                onOpenModelHub = { showModelHub = true },
+                                onOpenAiFormat = { selectedTab = OhvDestination.AI_FORMAT },
+                                onOpenLexicon = { selectedTab = OhvDestination.LEXICON },
+                                onOpenHistory = { selectedTab = OhvDestination.HISTORY },
+                            )
 
-                        OhvDestination.MODEL -> ModelHubScreen(
-                            modelManager = modelManager,
-                            modelState = modelState,
-                        )
+                            OhvDestination.HISTORY -> HistoryScreen(
+                                entries = history,
+                                onDeleteEntry = deleteHistory,
+                                onClearAll = clearHistory,
+                            )
 
-                        OhvDestination.LEXICON -> LexiconScreen(
-                            entries = lexicon,
-                            onSaveEntries = updateLexicon,
-                        )
+                            OhvDestination.AI_FORMAT -> AiFormatScreen(
+                                settings = settings,
+                                onUpdateSettings = updateSettings,
+                            )
 
-                        OhvDestination.SETTINGS -> SettingsScreen(
-                            settings = settings,
-                            onUpdateSettings = updateSettings,
-                        )
+                            OhvDestination.LEXICON -> LexiconScreen(
+                                entries = lexicon,
+                                onSaveEntries = updateLexicon,
+                            )
+
+                            OhvDestination.SETTINGS -> SettingsScreen(
+                                settings = settings,
+                                modelState = modelState,
+                                onUpdateSettings = updateSettings,
+                                onOpenModelHub = { showModelHub = true },
+                            )
+                        }
                     }
                 }
             }
