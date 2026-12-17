@@ -3,14 +3,16 @@
 //! TDT greedy duration-skip decoder -> embedded SentencePiece tokenizer).
 
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use thiserror::Error;
 
-use crate::decoder::HaasDecoder;
-use crate::encoder::HaasEncoder;
+use crate::decoder::{DecoderScratch, HaasDecoder};
+use crate::encoder::{EncoderScratchpad, HaasEncoder};
 use crate::frontend::{
-    FrontendScratchpad, HaasFrontend, MIN_SAMPLES, N_FFT, SAMPLE_RATE, WIN_LENGTH,
+    segment_audio_ranges, FrontendScratchpad, HaasFrontend, MIN_SAMPLES, N_FFT, SAMPLE_RATE,
+    WIN_LENGTH,
 };
 use crate::packing::FORMAT;
 use crate::tokenizer::SentencePieceTokenizer;
@@ -26,10 +28,6 @@ pub const KDA_HEAD_DIM: usize = 64;
 pub const BLANK_TOKEN_ID: usize = 3072;
 
 const DEFAULT_N_MELS: usize = 80;
-const MAX_CHUNK_SAMPLES: usize = 30 * SAMPLE_RATE as usize; // 480,000
-const MIN_SPLIT_SAMPLES: usize = 22 * SAMPLE_RATE as usize; // 352,000
-const TAIL_GUARD_SAMPLES: usize = SAMPLE_RATE as usize; // 16,000
-const ENERGY_WIN_SAMPLES: usize = 640;
 
 #[derive(Debug, Error)]
 pub enum HaasError {
@@ -67,7 +65,8 @@ pub struct HaasConfig {
 impl Default for HaasConfig {
     fn default() -> Self {
         Self {
-            num_threads: 4,
+            // 0 = auto: respect `RAYON_NUM_THREADS` if set, else Rayon's `available_parallelism()`.
+            num_threads: 0,
             max_bucket_seconds: 30,
             prewarm: true,
         }
@@ -163,46 +162,19 @@ impl BucketedScratchpad {
     }
 }
 
+/// Persistent scratchpad owned by `HaasTernaryEngine` to reuse frontend, encoder, and
+/// decoder buffers across repeated `transcribe()` calls and streaming partial ticks.
+struct EngineScratchpad {
+    frontend: FrontendScratchpad,
+    encoder: EncoderScratchpad,
+    decoder: DecoderScratch,
+}
+
 /// Splits long 16 kHz audio (> 30 s / 480,000 samples) into `(start, end)` sample ranges
 /// by scanning 640-sample windows from `22 s` (`352,000`) to `min(30 s, rem - 1 s)` and
 /// cutting at the minimum sum-of-squares energy window, matching `haas.py::segments`.
 pub fn segment_audio(pcm_16k: &[f32]) -> Vec<(usize, usize)> {
-    if pcm_16k.is_empty() {
-        return Vec::new();
-    }
-    if pcm_16k.len() <= MAX_CHUNK_SAMPLES {
-        return vec![(0, pcm_16k.len())];
-    }
-
-    let mut ranges = Vec::new();
-    let mut offset = 0usize;
-    while offset < pcm_16k.len() {
-        let rem = pcm_16k.len() - offset;
-        if rem <= MAX_CHUNK_SAMPLES {
-            ranges.push((offset, pcm_16k.len()));
-            break;
-        }
-        let hi = MAX_CHUNK_SAMPLES.min(rem.saturating_sub(TAIL_GUARD_SAMPLES));
-        let lo = MIN_SPLIT_SAMPLES.min(hi.saturating_sub(ENERGY_WIN_SAMPLES));
-        let mut best_pos = hi;
-        let mut best_energy = f32::INFINITY;
-        let mut pos = lo;
-        while pos + ENERGY_WIN_SAMPLES <= hi {
-            let energy: f32 = pcm_16k[offset + pos..offset + pos + ENERGY_WIN_SAMPLES]
-                .iter()
-                .map(|&s| s * s)
-                .sum();
-            if energy < best_energy {
-                best_energy = energy;
-                best_pos = pos + ENERGY_WIN_SAMPLES / 2;
-            }
-            pos += ENERGY_WIN_SAMPLES / 2;
-        }
-        let split_at = best_pos.max(1).min(rem);
-        ranges.push((offset, offset + split_at));
-        offset += split_at;
-    }
-    ranges
+    segment_audio_ranges(pcm_16k)
 }
 
 /// End-to-end pure-Rust Haas-ja-v1.0-Ternary inference engine.
@@ -211,37 +183,56 @@ pub struct HaasTernaryEngine {
     encoder: HaasEncoder,
     decoder: HaasDecoder,
     tokenizer: SentencePieceTokenizer,
+    scratch: Mutex<EngineScratchpad>,
     stats: EngineStats,
 }
 
 impl HaasTernaryEngine {
-    /// Opens and loads `haas-ja-ternary.safetensors` from disk.
+    /// Opens and loads `haas-ja-ternary.safetensors` from disk using default [`HaasConfig`].
     pub fn load(path: impl AsRef<Path>) -> Result<Self, HaasError> {
+        Self::load_with_config(path, HaasConfig::default())
+    }
+
+    /// Opens and loads `haas-ja-ternary.safetensors` from disk with an explicit [`HaasConfig`].
+    pub fn load_with_config(
+        path: impl AsRef<Path>,
+        config: HaasConfig,
+    ) -> Result<Self, HaasError> {
         let t0 = Instant::now();
+        // Let explicit `RAYON_NUM_THREADS` win; otherwise apply `config.num_threads` if > 0,
+        // or leave Rayon on its default `available_parallelism()` when `num_threads == 0`.
+        let rayon_env_set = std::env::var_os("RAYON_NUM_THREADS")
+            .is_some_and(|v| !v.is_empty());
+        if !rayon_env_set && config.num_threads > 0 {
+            let _ = rayon::ThreadPoolBuilder::new()
+                .num_threads(config.num_threads)
+                .build_global();
+        }
         let path_ref = path.as_ref();
         let mmap_bytes = std::fs::metadata(path_ref)
             .map(|m| m.len() as usize)
             .unwrap_or(0);
         let weights = HaasWeights::load(path_ref)?;
-        Self::from_weights_inner(&weights, mmap_bytes, t0)
+        Self::from_weights_inner(&weights, mmap_bytes, t0, &config)
     }
 
     /// Loads `HaasTernaryEngine` from an in-memory safetensors byte slice.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, HaasError> {
         let t0 = Instant::now();
         let weights = HaasWeights::from_bytes(bytes)?;
-        Self::from_weights_inner(&weights, bytes.len(), t0)
+        Self::from_weights_inner(&weights, bytes.len(), t0, &HaasConfig::default())
     }
 
     /// Constructs `HaasTernaryEngine` from already-parsed [`HaasWeights`].
     pub fn from_weights(weights: &HaasWeights) -> Result<Self, HaasError> {
-        Self::from_weights_inner(weights, 0, Instant::now())
+        Self::from_weights_inner(weights, 0, Instant::now(), &HaasConfig::default())
     }
 
     fn from_weights_inner(
         weights: &HaasWeights,
         mmap_bytes: usize,
         t0: Instant,
+        config: &HaasConfig,
     ) -> Result<Self, HaasError> {
         let tokenizer = SentencePieceTokenizer::from_model_proto(weights.vocab_bytes()?)?;
 
@@ -264,6 +255,20 @@ impl HaasTernaryEngine {
         let encoder = HaasEncoder::from_weights(weights)?;
         let decoder = HaasDecoder::load(weights)?;
 
+        let bucket_secs = config.max_bucket_seconds.clamp(1, 30);
+        let max_samples = (bucket_secs * SAMPLE_RATE as usize).max(MIN_SAMPLES);
+        let prewarm_seq = if config.prewarm {
+            // Pre-fault encoder scratchpad pages up to 10s (128 frames) to avoid first-utterance spikes.
+            ((bucket_secs.min(10) * SAMPLE_RATE as usize) / 160 / 8) + 2
+        } else {
+            0
+        };
+        let scratch = Mutex::new(EngineScratchpad {
+            frontend: frontend.new_scratchpad(max_samples),
+            encoder: encoder.new_scratchpad(prewarm_seq),
+            decoder: decoder.new_scratch(),
+        });
+
         let stats = EngineStats {
             mmap_bytes,
             quantized_tensor_count: 0,
@@ -276,6 +281,7 @@ impl HaasTernaryEngine {
             encoder,
             decoder,
             tokenizer,
+            scratch,
             stats,
         })
     }
@@ -329,24 +335,36 @@ impl HaasTernaryEngine {
         let mut all_tokens: Vec<usize> = Vec::new();
         let mut chunk_texts: Vec<String> = Vec::with_capacity(segments.len());
 
+        let mut scratch = self
+            .scratch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
         for (start, end) in segments {
             let chunk = &pcm_16k[start..end];
             if chunk.is_empty() || chunk.iter().all(|&s| s == 0.0) {
                 continue;
             }
-            let mut scratch = self.frontend.new_scratchpad(chunk.len().max(MIN_SAMPLES));
-            let mel = self.frontend.extract(chunk, &mut scratch);
-            let (enc_proj, out_len) = self.encoder.encode_mel_features(&mel)?;
+            let mel = self.frontend.extract(chunk, &mut scratch.frontend);
+            let (enc_proj, out_len) = self
+                .encoder
+                .encode_mel_features_with_scratch(&mel, &mut scratch.encoder)?;
             if out_len == 0 {
                 continue;
             }
-            let tokens = self.decoder.decode_greedy(&enc_proj, out_len);
+            let tokens = self.decoder.decode_greedy_with_scratch(
+                &enc_proj,
+                out_len,
+                &mut scratch.decoder,
+            );
             let chunk_text = self.tokenizer.decode(&tokens);
             if !chunk_text.is_empty() {
                 chunk_texts.push(chunk_text);
             }
             all_tokens.extend(tokens);
         }
+
+        drop(scratch);
 
         let text = chunk_texts.concat();
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -359,6 +377,280 @@ impl HaasTernaryEngine {
         Ok(HaasTranscript {
             text,
             token_ids: all_tokens,
+            elapsed_ms,
+            audio_duration_secs,
+            rtf,
+        })
+    }
+}
+
+/// Output of a single incremental streaming partial tick.
+#[derive(Debug, Clone)]
+pub struct StreamingPartial {
+    /// Full hypothesis text (`committed_text + tail_text`).
+    pub text: String,
+    /// Stable prefix already locked at natural silence/pause boundaries.
+    pub committed_text: String,
+    /// Active uncommitted tail hypothesis.
+    pub tail_text: String,
+    /// Inference latency of this incremental update in milliseconds.
+    pub elapsed_ms: f64,
+    /// Number of 16 kHz samples permanently committed into `committed_text`.
+    pub committed_samples: usize,
+}
+
+/// Computes root-mean-square amplitude of a PCM slice.
+fn pcm_rms(pcm: &[f32]) -> f32 {
+    if pcm.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f64 = pcm.iter().map(|&s| (s as f64) * (s as f64)).sum();
+    (sum_sq / pcm.len() as f64).sqrt() as f32
+}
+
+/// Finds a stable natural silence/pause boundary inside `uncommitted_pcm` (16 kHz)
+/// where a completed clause can be committed without clipping words or losing Conformer context.
+///
+/// - Requires at least 2.0 s of uncommitted audio (`32_000` samples) and keeps a `350 ms`
+///   (`5_600` sample) right-edge guard so ongoing articulation is never split.
+/// - Scans backward in 20 ms (`320`-sample) hops for a contiguous `>= 320 ms` (16-hop)
+///   quiet window (`rms < max(0.008, 0.06 * peak_rms)` capped at `0.015`), returning its
+///   midpoint so ~160 ms of clean silence padding remains on both sides.
+/// - Fallback for continuous non-stop speech (`>= 14 s`): selects the lowest-energy 200 ms
+///   window inside `[len - 4s .. len - 350ms]` so tail latency stays bounded.
+pub fn find_stable_pause_boundary(uncommitted_pcm: &[f32]) -> Option<usize> {
+    const MIN_UNCOMMITTED: usize = SAMPLE_RATE as usize * 2; // 2.0 s
+    const MIN_CLAUSE: usize = SAMPLE_RATE as usize; // 1.0 s
+    const RIGHT_GUARD: usize = 5_600; // 350 ms
+    const HOP: usize = 320; // 20 ms
+    const SILENCE_HOPS: usize = 16; // 320 ms contiguous silence
+    const FORCE_SPLIT_SAMPLES: usize = SAMPLE_RATE as usize * 14; // 14 s
+
+    let len = uncommitted_pcm.len();
+    if len < MIN_UNCOMMITTED || len <= MIN_CLAUSE + RIGHT_GUARD {
+        return None;
+    }
+
+    let search_end = len - RIGHT_GUARD;
+    let n_hops = search_end / HOP;
+    if n_hops < SILENCE_HOPS {
+        return None;
+    }
+
+    let mut hop_rms = Vec::with_capacity(n_hops);
+    let mut peak_rms = 0.0f32;
+    for h in 0..n_hops {
+        let rms = pcm_rms(&uncommitted_pcm[h * HOP..(h + 1) * HOP]);
+        if rms > peak_rms {
+            peak_rms = rms;
+        }
+        hop_rms.push(rms);
+    }
+
+    // Don't split all-silent buffers prematurely
+    if peak_rms < 0.005 {
+        return None;
+    }
+
+    let silence_thresh = (peak_rms * 0.06).clamp(0.008, 0.015);
+    let min_start_hop = MIN_CLAUSE / HOP;
+
+    // Scan backward from the right guard to commit the longest stable prefix.
+    let mut run = 0usize;
+    for h in (min_start_hop..n_hops).rev() {
+        if hop_rms[h] < silence_thresh {
+            run += 1;
+            if run >= SILENCE_HOPS {
+                // Midpoint of the detected quiet span `[h .. h + run]`
+                let mid_hop = h + run / 2;
+                let split = mid_hop * HOP;
+                if split >= MIN_CLAUSE && split <= search_end {
+                    return Some(split);
+                }
+            }
+        } else {
+            run = 0;
+        }
+    }
+
+    // Bounded-tail fallback for continuous speech without natural pauses (>14s)
+    if len >= FORCE_SPLIT_SAMPLES {
+        let win_hops = 10usize; // 200 ms
+        let start_hop = (len.saturating_sub(SAMPLE_RATE as usize * 4)) / HOP;
+        let end_hop = search_end / HOP;
+        if end_hop > start_hop + win_hops {
+            let mut best_hop = start_hop;
+            let mut best_energy = f32::INFINITY;
+            for h in start_hop..=(end_hop - win_hops) {
+                let avg: f32 = hop_rms[h..h + win_hops].iter().sum::<f32>() / win_hops as f32;
+                if avg < best_energy {
+                    best_energy = avg;
+                    best_hop = h + win_hops / 2;
+                }
+            }
+            return Some(best_hop * HOP);
+        }
+    }
+
+    None
+}
+
+/// Incremental streaming session for low-latency live partial captions and near-instant
+/// Stop-to-Text finalization on top of [`HaasTernaryEngine`].
+///
+/// During speech, completed clauses preceding natural silence pauses (`>= 320 ms`) are
+/// committed once into `committed_text`. Both partial updates and `finalize()` only
+/// encode the short uncommitted tail (typically 0.5–3 s), and `finalize()` returns in
+/// ~0 ms when only trailing silence (`<= 350 ms`) arrived after the last partial tick.
+#[derive(Debug, Default, Clone)]
+pub struct HaasStreamingSession {
+    committed_offset: usize,
+    committed_text: String,
+    committed_tokens: Vec<usize>,
+    last_partial_len: usize,
+    last_tail_text: String,
+    last_tail_tokens: Vec<usize>,
+}
+
+impl HaasStreamingSession {
+    /// Creates an empty streaming session.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Resets all committed prefix state for a new utterance.
+    pub fn reset(&mut self) {
+        self.committed_offset = 0;
+        self.committed_text.clear();
+        self.committed_tokens.clear();
+        self.last_partial_len = 0;
+        self.last_tail_text.clear();
+        self.last_tail_tokens.clear();
+    }
+
+    /// Number of 16 kHz PCM samples already committed as stable prefix.
+    pub fn committed_samples(&self) -> usize {
+        self.committed_offset
+    }
+
+    /// Runs an incremental partial update on the full growing recording buffer `full_pcm_16k`.
+    pub fn update_partial(
+        &mut self,
+        engine: &HaasTernaryEngine,
+        full_pcm_16k: &[f32],
+    ) -> Result<StreamingPartial, HaasError> {
+        let t0 = Instant::now();
+        if full_pcm_16k.len() < self.committed_offset {
+            self.reset();
+        }
+
+        // Lock any newly completed clauses ending at a stable pause boundary.
+        while let Some(rel_split) = find_stable_pause_boundary(&full_pcm_16k[self.committed_offset..])
+        {
+            let abs_split = self.committed_offset + rel_split;
+            let clause = &full_pcm_16k[self.committed_offset..abs_split];
+            if clause.len() >= MIN_SAMPLES && pcm_rms(clause) >= 0.002 {
+                let res = engine.transcribe(clause)?;
+                if !res.text.is_empty() {
+                    self.committed_text.push_str(&res.text);
+                }
+                self.committed_tokens.extend(res.token_ids);
+            }
+            self.committed_offset = abs_split;
+        }
+
+        // Decode only the active uncommitted tail.
+        let tail = &full_pcm_16k[self.committed_offset..];
+        if tail.len() >= MIN_SAMPLES && pcm_rms(tail) >= 0.002 {
+            let res = engine.transcribe(tail)?;
+            self.last_tail_text = res.text;
+            self.last_tail_tokens = res.token_ids;
+        } else {
+            self.last_tail_text.clear();
+            self.last_tail_tokens.clear();
+        }
+        self.last_partial_len = full_pcm_16k.len();
+
+        let mut full_text =
+            String::with_capacity(self.committed_text.len() + self.last_tail_text.len());
+        full_text.push_str(&self.committed_text);
+        full_text.push_str(&self.last_tail_text);
+
+        Ok(StreamingPartial {
+            text: full_text,
+            committed_text: self.committed_text.clone(),
+            tail_text: self.last_tail_text.clone(),
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            committed_samples: self.committed_offset,
+        })
+    }
+
+    /// Finalizes the utterance on recording stop, reusing the committed prefix and
+    /// taking a 0 ms fast path when only brief trailing silence arrived since the last partial.
+    pub fn finalize(
+        &mut self,
+        engine: &HaasTernaryEngine,
+        full_pcm_16k: &[f32],
+    ) -> Result<HaasTranscript, HaasError> {
+        let t0 = Instant::now();
+        let audio_duration_secs = full_pcm_16k.len() as f64 / SAMPLE_RATE as f64;
+
+        if full_pcm_16k.len() < self.committed_offset {
+            self.reset();
+        }
+
+        // 0 ms fast path: trailing audio since last partial is <= 350 ms of pure silence.
+        if self.last_partial_len > 0 && full_pcm_16k.len() >= self.last_partial_len {
+            let new_samples = &full_pcm_16k[self.last_partial_len..];
+            if new_samples.len() <= 5_600
+                && pcm_rms(new_samples) < 0.010
+                && (!self.committed_text.is_empty() || !self.last_tail_text.is_empty())
+            {
+                let mut text =
+                    String::with_capacity(self.committed_text.len() + self.last_tail_text.len());
+                text.push_str(&self.committed_text);
+                text.push_str(&self.last_tail_text);
+                let mut token_ids = Vec::with_capacity(
+                    self.committed_tokens.len() + self.last_tail_tokens.len(),
+                );
+                token_ids.extend_from_slice(&self.committed_tokens);
+                token_ids.extend_from_slice(&self.last_tail_tokens);
+                let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                let rtf = if audio_duration_secs > 0.0 {
+                    (elapsed_ms / 1000.0) / audio_duration_secs
+                } else {
+                    0.0
+                };
+                return Ok(HaasTranscript {
+                    text,
+                    token_ids,
+                    elapsed_ms,
+                    audio_duration_secs,
+                    rtf,
+                });
+            }
+        }
+
+        // Incremental tail path: decode only the uncommitted suffix.
+        let tail = &full_pcm_16k[self.committed_offset..];
+        let mut text = self.committed_text.clone();
+        let mut token_ids = self.committed_tokens.clone();
+        if tail.len() >= MIN_SAMPLES && !tail.iter().all(|&s| s == 0.0) {
+            let res = engine.transcribe(tail)?;
+            text.push_str(&res.text);
+            token_ids.extend(res.token_ids);
+        }
+
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let rtf = if audio_duration_secs > 0.0 {
+            (elapsed_ms / 1000.0) / audio_duration_secs
+        } else {
+            0.0
+        };
+
+        Ok(HaasTranscript {
+            text,
+            token_ids,
             elapsed_ms,
             audio_duration_secs,
             rtf,
@@ -470,5 +762,59 @@ mod tests {
         let fb = build_mel_filterbank(DEFAULT_N_MELS, N_FFT, SAMPLE_RATE);
         assert_eq!(fb.len(), DEFAULT_N_MELS * (N_FFT / 2 + 1));
         assert!(fb.iter().all(|v| v.is_finite() && *v >= 0.0));
+    }
+
+    #[test]
+    fn default_config_uses_auto_threads() {
+        let cfg = HaasConfig::default();
+        assert_eq!(cfg.num_threads, 0);
+    }
+
+    #[test]
+    fn stable_pause_boundary_detects_silence_and_respects_guard() {
+        // Too short (< 2.0s) -> None
+        let short = vec![0.2f32; 16_000];
+        assert_eq!(find_stable_pause_boundary(&short), None);
+
+        // 4.0s speech with a 400 ms silence gap at [2.0s .. 2.4s]
+        let mut pcm = vec![0.25f32; 16_000 * 4];
+        for s in &mut pcm[16_000 * 2..16_000 * 2 + 6_400] {
+            *s = 0.0;
+        }
+        let split = find_stable_pause_boundary(&pcm).expect("expected pause split");
+        assert!(
+            split >= 16_000 * 2 && split <= 16_000 * 2 + 6_400,
+            "split {split} should fall inside [32000..38400]"
+        );
+
+        // Short 100 ms plosive dip should NOT split
+        let mut plosive = vec![0.25f32; 16_000 * 4];
+        for s in &mut plosive[16_000 * 2..16_000 * 2 + 1_600] {
+            *s = 0.0;
+        }
+        assert_eq!(find_stable_pause_boundary(&plosive), None);
+
+        // Silence only inside the final 350 ms right guard should NOT split
+        let mut right_edge = vec![0.25f32; 16_000 * 4];
+        let edge_start = right_edge.len() - 5_000;
+        for s in &mut right_edge[edge_start..] {
+            *s = 0.0;
+        }
+        assert_eq!(find_stable_pause_boundary(&right_edge), None);
+    }
+
+    #[test]
+    fn streaming_session_reset_clears_state() {
+        let mut sess = HaasStreamingSession::new();
+        sess.committed_offset = 32_000;
+        sess.committed_text.push_str("テスト");
+        sess.committed_tokens.push(42);
+        sess.last_partial_len = 40_000;
+        sess.last_tail_text.push_str("中");
+        sess.reset();
+        assert_eq!(sess.committed_samples(), 0);
+        assert!(sess.committed_text.is_empty());
+        assert!(sess.committed_tokens.is_empty());
+        assert_eq!(sess.last_partial_len, 0);
     }
 }

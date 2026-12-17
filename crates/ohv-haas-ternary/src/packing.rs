@@ -1,7 +1,19 @@
 //! Exact base-3 ternary / int8 unpacking and fused SIMD TL1 LUT-GEMV kernels
 //! matching `StudioYebisu-ship-it/Haas-ja-v1.0-Ternary/packing.py`.
 
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+use std::sync::OnceLock;
+
 use serde::Deserialize;
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[inline]
+fn has_avx2_fma() -> bool {
+    static CAPS: OnceLock<bool> = OnceLock::new();
+    *CAPS.get_or_init(|| {
+        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+    })
+}
 
 /// Exact safetensors `__metadata__["format"]` magic string from `packing.py`.
 pub const FORMAT: &str = "haas-ja-redux-v1";
@@ -227,7 +239,7 @@ pub fn ternary_gemv_tl1_f32(
     }
 
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+    if has_avx2_fma() {
         // SAFETY: AVX2 + FMA checked at runtime above.
         unsafe {
             ternary_gemv_tl1_avx2(

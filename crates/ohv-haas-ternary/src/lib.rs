@@ -18,9 +18,10 @@ pub use decoder::{
 };
 pub use encoder::{sinusoidal_positions, HaasEncoder};
 pub use engine::{
-    BucketedScratchpad, EmbeddedSentencePiece, EngineStats, HaasConfig, HaasError,
-    HaasTernaryEngine, HaasTranscript, TranscriptionResult, BLANK_TOKEN_ID, D_MODEL,
-    ENCODER_LAYERS, HEAD_DIM, KDA_HEADS, KDA_HEAD_DIM, KDA_LAYERS, NUM_HEADS,
+    find_stable_pause_boundary, BucketedScratchpad, EmbeddedSentencePiece, EngineStats, HaasConfig,
+    HaasError, HaasStreamingSession, HaasTernaryEngine, HaasTranscript, StreamingPartial,
+    TranscriptionResult, BLANK_TOKEN_ID, D_MODEL, ENCODER_LAYERS, HEAD_DIM, KDA_HEADS,
+    KDA_HEAD_DIM, KDA_LAYERS, NUM_HEADS,
 };
 pub use frontend::{
     segment_audio, FrontendScratchpad, HaasFrontend, MelFeatures, HOP_LENGTH, LOG_ZERO_GUARD,
