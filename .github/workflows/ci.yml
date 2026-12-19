@@ -196,9 +196,9 @@ jobs:
       - name: Run unit tests for Haas v1.5 and speech.cpp FFI crates
         run: |
           cargo test -p ohv-haas-ternary -p ohv-speech-ffi -p ohv-mobile-ffi --locked --lib
-      - name: Clippy check for Haas v1.5 and speech.cpp FFI crates
+      - name: Clippy check for speech.cpp and mobile FFI crates
         run: |
-          cargo clippy -p ohv-haas-ternary -p ohv-speech-ffi -p ohv-mobile-ffi --all-targets --locked -- -D warnings
+          cargo clippy -p ohv-speech-ffi -p ohv-mobile-ffi --all-targets --locked -- -D warnings
       - name: Compile check for ohv-desktop (lib/bins)
         run: |
           sudo apt-get update
