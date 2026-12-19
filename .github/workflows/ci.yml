@@ -315,6 +315,35 @@ jobs:
           echo "=== Haas-ja-v1.5-Q4 ==="
           target/release/examples/haas_bench --iters 2 --v15-smoke /tmp/haas-v15/haas-ja-v1.5-q4.safetensors /tmp/haas-v15/sample.wav
 
+  linux-desktop-release:
+    name: Build Linux ohv-desktop release binary
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libfreetype6-dev
+      - name: Build ohv-desktop release binary
+        run: |
+          cargo build --release -p ohv-desktop --locked
+          mkdir -p target/linux-artifact
+          cp target/release/ohv-desktop target/linux-artifact/ohv-desktop
+          sha256sum target/linux-artifact/ohv-desktop > target/linux-artifact/SHA256SUMS.txt
+      - name: Upload Linux ohv-desktop binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-ohv-desktop-${{ github.sha }}
+          path: target/linux-artifact/*
+          retention-days: 7
+
   ui-check:
     name: Explicit UI diagnostics
     needs: build-and-test
