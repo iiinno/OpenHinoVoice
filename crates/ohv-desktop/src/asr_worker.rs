@@ -97,7 +97,7 @@ pub const DESKTOP_MODEL_CATALOG: &[CatalogEntry] = &[
         description: "v1.5 Q4_K より少し高精度なバランス版 GGUF（speech.cpp 0.20.0+ が必要）。",
         filename: "Haas-629M-ja-v1.5-Q5_K.gguf",
         download_url: "https://huggingface.co/sakasegawa/Haas-ja-v1.5-GGUF/resolve/main/Haas-629M-ja-v1.5-Q5_K.gguf",
-        sha256: "dcf8e22a351ea156bb48109c22c36e8f1b8c35c669c5a3841679286b47e457d",
+        sha256: "dcf8e22a351ea156bb48109c22c36e8f1b8c35c5669c5a3841679286b47e457d",
         recommended: false,
     },
     CatalogEntry {
