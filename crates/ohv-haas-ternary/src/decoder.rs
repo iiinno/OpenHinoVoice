@@ -247,13 +247,7 @@ pub fn silu(z: f32) -> f32 {
 }
 
 /// Zero-allocation LayerNorm over a 1D feature vector with optional affine bias.
-pub fn layer_norm_into(
-    x: &[f32],
-    weight: &[f32],
-    bias: Option<&[f32]>,
-    eps: f32,
-    out: &mut [f32],
-) {
+pub fn layer_norm_into(x: &[f32], weight: &[f32], bias: Option<&[f32]>, eps: f32, out: &mut [f32]) {
     let n = x.len();
     debug_assert_eq!(out.len(), n);
     debug_assert_eq!(weight.len(), n);
@@ -787,7 +781,11 @@ unsafe fn fast_exp_neon(x: std::arch::aarch64::float32x4_t) -> std::arch::aarch6
     let xc = vmaxq_f32(lo_clamp, vminq_f32(hi_clamp, x));
     let kf = vrndnq_f32(vmulq_f32(xc, log2e));
     let r = vfmsq_f32(xc, kf, ln2);
-    let poly = vfmaq_f32(one, r, vfmaq_f32(c2, r, vfmaq_f32(c3, r, vfmaq_f32(c4, r, c5))));
+    let poly = vfmaq_f32(
+        one,
+        r,
+        vfmaq_f32(c2, r, vfmaq_f32(c3, r, vfmaq_f32(c4, r, c5))),
+    );
     let poly = vfmaq_f32(one, r, poly);
     let pow2k = vreinterpretq_f32_s32(vshlq_n_s32::<23>(vaddq_s32(vcvtnq_s32_f32(kf), bias127)));
     vmulq_f32(poly, pow2k)
@@ -1021,7 +1019,11 @@ unsafe fn kda_head_fused_avx2(
 
         let mut vi = 0usize;
         while vi + 8 <= head_dim {
-            let m = _mm256_fmadd_ps(bk_v, _mm256_loadu_ps(ep.add(vi)), _mm256_loadu_ps(row.add(vi)));
+            let m = _mm256_fmadd_ps(
+                bk_v,
+                _mm256_loadu_ps(ep.add(vi)),
+                _mm256_loadu_ps(row.add(vi)),
+            );
             _mm256_storeu_ps(row.add(vi), m);
             let yv = _mm256_fmadd_ps(m, qk_v, _mm256_loadu_ps(yp.add(vi)));
             _mm256_storeu_ps(yp.add(vi), yv);
@@ -1060,7 +1062,11 @@ pub fn kda_step_math_into(
     assert_eq!(k.len(), proj_dim, "kda_step_math k length mismatch");
     assert_eq!(v.len(), proj_dim, "kda_step_math v length mismatch");
     assert_eq!(f.len(), proj_dim, "kda_step_math f length mismatch");
-    assert_eq!(a_log.len(), num_heads, "kda_step_math a_log length mismatch");
+    assert_eq!(
+        a_log.len(),
+        num_heads,
+        "kda_step_math a_log length mismatch"
+    );
     assert_eq!(beta.len(), num_heads, "kda_step_math beta length mismatch");
     assert_eq!(
         memory.len(),
@@ -1463,7 +1469,10 @@ fn f32_matvec_into(
 ) {
     assert_eq!(x.len(), cols, "f32_matvec_into input length mismatch");
     assert_eq!(out.len(), rows, "f32_matvec_into output length mismatch");
-    assert!(data.len() >= rows * cols, "f32_matvec_into weight length mismatch");
+    assert!(
+        data.len() >= rows * cols,
+        "f32_matvec_into weight length mismatch"
+    );
     if let Some(b) = bias {
         assert!(b.len() >= rows, "f32_matvec_into bias length mismatch");
     }
@@ -1727,10 +1736,21 @@ impl KdaLayer {
         let qkv_dim = proj_dim * 3;
 
         // 1. Pre-norm (LayerNorm, eps=1e-5)
-        layer_norm_into(x, &self.norm_weight, self.norm_bias.as_deref(), LAYER_NORM_EPS, h);
+        layer_norm_into(
+            x,
+            &self.norm_weight,
+            self.norm_bias.as_deref(),
+            LAYER_NORM_EPS,
+            h,
+        );
 
         // 2. Q, K, V projections written directly into contiguous `qkv[0..3*proj_dim]`
-        linear_matvec_into(&self.q_proj, self.q_bias.as_deref(), h, &mut qkv[0..proj_dim]);
+        linear_matvec_into(
+            &self.q_proj,
+            self.q_bias.as_deref(),
+            h,
+            &mut qkv[0..proj_dim],
+        );
         linear_matvec_into(
             &self.k_proj,
             self.k_bias.as_deref(),
@@ -1768,8 +1788,7 @@ impl KdaLayer {
             qkv_c[c] = acc;
         }
         #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-        if std::arch::is_x86_feature_detected!("avx2")
-            && std::arch::is_x86_feature_detected!("fma")
+        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
         {
             // SAFETY: AVX2 + FMA checked above.
             unsafe { silu_in_place_avx2(qkv_c) };
@@ -1795,8 +1814,18 @@ impl KdaLayer {
         // 4. Decay gate f = f_proj.1(f_proj.0(h)) and beta = sigmoid(b_proj(h))
         let f_mid_slice = &mut f_mid[..self.f_proj_0.rows()];
         let f_slice = &mut f[..proj_dim];
-        linear_matvec_into(&self.f_proj_0, self.f_proj_0_bias.as_deref(), h, f_mid_slice);
-        linear_matvec_into(&self.f_proj_1, self.f_proj_1_bias.as_deref(), f_mid_slice, f_slice);
+        linear_matvec_into(
+            &self.f_proj_0,
+            self.f_proj_0_bias.as_deref(),
+            h,
+            f_mid_slice,
+        );
+        linear_matvec_into(
+            &self.f_proj_1,
+            self.f_proj_1_bias.as_deref(),
+            f_mid_slice,
+            f_slice,
+        );
 
         let beta_slice = &mut beta[..self.num_heads];
         linear_matvec_into(&self.b_proj, self.b_bias.as_deref(), h, beta_slice);
@@ -1838,8 +1867,18 @@ impl KdaLayer {
         // 7. Output gate: y = y * sigmoid(g_proj.1(g_proj.0(h)))
         let g_mid_slice = &mut g_mid[..self.g_proj_0.rows()];
         let gate_slice = &mut gate[..proj_dim];
-        linear_matvec_into(&self.g_proj_0, self.g_proj_0_bias.as_deref(), h, g_mid_slice);
-        linear_matvec_into(&self.g_proj_1, self.g_proj_1_bias.as_deref(), g_mid_slice, gate_slice);
+        linear_matvec_into(
+            &self.g_proj_0,
+            self.g_proj_0_bias.as_deref(),
+            h,
+            g_mid_slice,
+        );
+        linear_matvec_into(
+            &self.g_proj_1,
+            self.g_proj_1_bias.as_deref(),
+            g_mid_slice,
+            gate_slice,
+        );
         sigmoid_mul_in_place(y_slice, gate_slice);
 
         // 8. Output projection + residual connection: x += o_proj(y)
@@ -1985,7 +2024,9 @@ impl HaasDecoder {
         let layers = self
             .layers
             .iter()
-            .map(|l| KdaLayerState::with_dims(l.num_heads * l.head_dim * 3, l.num_heads, l.head_dim))
+            .map(|l| {
+                KdaLayerState::with_dims(l.num_heads * l.head_dim * 3, l.num_heads, l.head_dim)
+            })
             .collect();
         KdaState { layers }
     }
@@ -2229,8 +2270,7 @@ impl HaasDecoder {
         if chunk_len == 0 || enc_proj.is_empty() {
             return Ok((Vec::new(), start_t));
         }
-        let (tokens, t) =
-            self.decode_frames_inner(enc_proj, chunk_len, start_t, mode_tag, scratch);
+        let (tokens, t) = self.decode_frames_inner(enc_proj, chunk_len, start_t, mode_tag, scratch);
         Ok((tokens, t.saturating_sub(chunk_len)))
     }
 
@@ -2345,7 +2385,10 @@ mod tests {
             let sg = sigmoid(z);
             let sl = silu(z);
             assert!(sp.is_finite() && sp >= 0.0, "softplus({z}) = {sp}");
-            assert!(sg.is_finite() && (0.0..=1.0).contains(&sg), "sigmoid({z}) = {sg}");
+            assert!(
+                sg.is_finite() && (0.0..=1.0).contains(&sg),
+                "sigmoid({z}) = {sg}"
+            );
             assert!(sl.is_finite(), "silu({z}) = {sl}");
         }
 
@@ -2529,7 +2572,9 @@ mod tests {
     fn simd_layer_norm_and_sigmoid_mul_match_scalar() {
         let n = 325;
         let x: Vec<f32> = (0..n).map(|i| ((i as f32) * 0.17).sin() * 2.5).collect();
-        let w: Vec<f32> = (0..n).map(|i| 0.5 + ((i as f32) * 0.07).cos() * 0.3).collect();
+        let w: Vec<f32> = (0..n)
+            .map(|i| 0.5 + ((i as f32) * 0.07).cos() * 0.3)
+            .collect();
         let b: Vec<f32> = (0..n).map(|i| ((i as f32) * 0.11).sin() * 0.2).collect();
 
         let mut got = vec![0.0f32; n];

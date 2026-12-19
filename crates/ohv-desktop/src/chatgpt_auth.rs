@@ -148,7 +148,9 @@ pub fn sign_in() -> Result<AuthStatus, String> {
     let (listener, port) = PORTS
         .iter()
         .find_map(|p| TcpListener::bind(("127.0.0.1", *p)).ok().map(|l| (l, *p)))
-        .ok_or("ローカルコールバック用ポート (1455〜1458) が使用中のためログインを開始できません")?;
+        .ok_or(
+            "ローカルコールバック用ポート (1455〜1458) が使用中のためログインを開始できません",
+        )?;
 
     let redirect_uri = format!("http://127.0.0.1:{port}{CALLBACK_PATH}");
     let verifier = base64url_encode(&random_bytes(32)?);
@@ -186,7 +188,9 @@ pub fn sign_in() -> Result<AuthStatus, String> {
 
     let query = wait_for_callback(&listener, Duration::from_secs(300))?;
     if query.get("state").map(String::as_str) != Some(state.as_str()) {
-        return Err("ログイン応答の state が一致しませんでした。もう一度お試しください".to_string());
+        return Err(
+            "ログイン応答の state が一致しませんでした。もう一度お試しください".to_string(),
+        );
     }
     if let Some(err) = query.get("error") {
         return Err(if err == "access_denied" {
@@ -201,7 +205,9 @@ pub fn sign_in() -> Result<AuthStatus, String> {
 
     match (first, query.get("client_id")) {
         (true, Some(id)) => reg.client_id = id.clone(),
-        (true, None) => return Err("クライアント登録が完了しませんでした。もう一度お試しください".to_string()),
+        (true, None) => {
+            return Err("クライアント登録が完了しませんでした。もう一度お試しください".to_string())
+        }
         (false, Some(id)) if *id != reg.client_id => {
             return Err("登録済みの client_id と一致しませんでした".to_string())
         }
@@ -260,9 +266,13 @@ pub fn sign_out() -> Result<(), String> {
 }
 
 fn access_token() -> Result<String, String> {
-    let mut tokens = load_tokens().ok_or("ChatGPT にログインしていません。「ブラウザで ChatGPT にログイン」からログインしてください")?;
+    let mut tokens = load_tokens().ok_or(
+        "ChatGPT にログインしていません。「ブラウザで ChatGPT にログイン」からログインしてください",
+    )?;
     if !has_plan_scope(&tokens.scope) {
-        return Err("ChatGPT プランの利用権限が許可されていません。再ログインしてください".to_string());
+        return Err(
+            "ChatGPT プランの利用権限が許可されていません。再ログインしてください".to_string(),
+        );
     }
     if tokens.expires_at > now_secs() + 60 {
         return Ok(tokens.access_token);
@@ -317,7 +327,11 @@ pub fn list_models() -> Result<Vec<(String, String)>, String> {
     let mut models: Vec<(String, String)> = Vec::new();
     if let Some(arr) = v["models"].as_array() {
         for m in arr {
-            if m["visibility"].as_str().map(|s| s == "list").unwrap_or(true) {
+            if m["visibility"]
+                .as_str()
+                .map(|s| s == "list")
+                .unwrap_or(true)
+            {
                 if let Some(slug) = m["slug"].as_str() {
                     let display = m["display_name"].as_str().unwrap_or(slug);
                     models.push((slug.to_string(), display.to_string()));
@@ -338,7 +352,12 @@ pub fn list_models() -> Result<Vec<(String, String)>, String> {
 }
 
 /// Formats text via the ChatGPT Responses API (SSE streaming, supporting `fast` mode).
-pub fn format_text(model: &str, instructions: &str, input: &str, fast: bool) -> Result<String, String> {
+pub fn format_text(
+    model: &str,
+    instructions: &str,
+    input: &str,
+    fast: bool,
+) -> Result<String, String> {
     let model = model.trim();
     if model.is_empty() {
         return Err("ChatGPT のモデル名が未選択です。モデル候補から選択してください".to_string());
@@ -447,7 +466,9 @@ fn post_form<T: serde::de::DeserializeOwned>(form: &[(&str, &str)]) -> Result<T,
     let resp = build_agent(15).post(TOKEN_URL).send_form(form);
     match resp {
         Ok(r) => {
-            let text = r.into_string().map_err(|e| format!("トークン応答の読み取り失敗: {e}"))?;
+            let text = r
+                .into_string()
+                .map_err(|e| format!("トークン応答の読み取り失敗: {e}"))?;
             serde_json::from_str(&text).map_err(|e| format!("トークン応答の解析失敗: {e}"))
         }
         Err(ureq::Error::Status(code, r)) => {
@@ -563,8 +584,8 @@ fn pkce_challenge(verifier: &str) -> String {
 fn random_bytes(n: usize) -> Result<Vec<u8>, String> {
     #[cfg(unix)]
     {
-        let mut f = fs::File::open("/dev/urandom")
-            .map_err(|e| format!("乱数生成に失敗しました: {e}"))?;
+        let mut f =
+            fs::File::open("/dev/urandom").map_err(|e| format!("乱数生成に失敗しました: {e}"))?;
         let mut buf = vec![0u8; n];
         f.read_exact(&mut buf)
             .map_err(|e| format!("乱数生成に失敗しました: {e}"))?;

@@ -354,8 +354,7 @@ fn main() {
             0.0
         };
         let x_realtime = if rtf > 0.0 { 1.0 / rtf } else { 0.0 };
-        let rss_delta_iters_kib =
-            mem_after_iters.rss_kib as i64 - mem_before_iters.rss_kib as i64;
+        let rss_delta_iters_kib = mem_after_iters.rss_kib as i64 - mem_before_iters.rss_kib as i64;
 
         let golden_match = cli.golden_text.as_deref().map(|expected| {
             let matched = last_res.text == expected;

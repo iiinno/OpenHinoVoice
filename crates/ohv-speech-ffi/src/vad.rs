@@ -34,7 +34,9 @@ impl Default for HybridVadConfig {
 #[derive(Debug, Clone)]
 pub enum VadEvent {
     PreGateOnset,
-    SpeechConfirmed { start_sec: f64 },
+    SpeechConfirmed {
+        start_sec: f64,
+    },
     PreGateFalseAlarm,
     UtteranceReady {
         start_sec: f64,
@@ -177,11 +179,13 @@ impl HybridVadGate {
                     if max_preroll > 0 {
                         self.active_pcm.extend(self.preroll.iter().copied());
                     } else {
-                        self.active_pcm.extend(
-                            frame
-                                .iter()
-                                .map(|&s| if s.is_finite() { s } else { 0.0 }),
-                        );
+                        self.active_pcm.extend(frame.iter().map(|&s| {
+                            if s.is_finite() {
+                                s
+                            } else {
+                                0.0
+                            }
+                        }));
                     }
                     events.push(VadEvent::PreGateOnset);
                 }
@@ -189,11 +193,8 @@ impl HybridVadGate {
                 self.onset_samples = 0;
             }
         } else {
-            self.active_pcm.extend(
-                frame
-                    .iter()
-                    .map(|&s| if s.is_finite() { s } else { 0.0 }),
-            );
+            self.active_pcm
+                .extend(frame.iter().map(|&s| if s.is_finite() { s } else { 0.0 }));
             if is_loud {
                 self.silence_samples = 0;
             } else {
@@ -364,9 +365,18 @@ mod tests {
             }
         }
 
-        assert_eq!(click_onsets, 0, "impulsive key clicks must not trigger onset");
-        assert_eq!(speech_onsets, 1, "voiced speech must trigger exactly one onset");
-        assert_eq!(closed, 1, "trailing silence must close exactly one utterance");
+        assert_eq!(
+            click_onsets, 0,
+            "impulsive key clicks must not trigger onset"
+        );
+        assert_eq!(
+            speech_onsets, 1,
+            "voiced speech must trigger exactly one onset"
+        );
+        assert_eq!(
+            closed, 1,
+            "trailing silence must close exactly one utterance"
+        );
     }
 
     #[test]
@@ -410,7 +420,11 @@ mod tests {
         assert_eq!(onsets, 1);
         assert_eq!(utterances.len(), 1);
         let utt = &utterances[0];
-        assert!(utt.len() >= (rate * 1220) / 1000, "unexpected short utterance: {}", utt.len());
+        assert!(
+            utt.len() >= (rate * 1220) / 1000,
+            "unexpected short utterance: {}",
+            utt.len()
+        );
         let (quiet_rms, _) = frame_rms_and_peak(&utt[1600..3520]);
         assert!(
             quiet_rms >= 0.0015,
@@ -424,7 +438,10 @@ mod tests {
         let mut frame = vec![0.0f32; 320]; // 20ms @ 16kHz
         frame[42] = 0.15; // crest factor = sqrt(320) ~= 17.9 > 8.0
         let events = gate.push_frame(&frame).expect("push_frame");
-        assert!(events.is_empty(), "single-sample impulse in 20ms frame must not trigger onset");
+        assert!(
+            events.is_empty(),
+            "single-sample impulse in 20ms frame must not trigger onset"
+        );
         assert!(!gate.is_in_speech());
     }
 }

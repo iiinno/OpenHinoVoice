@@ -543,27 +543,25 @@ impl DesktopAppShell {
 
         if !self.route_animating {
             self.route_animating = true;
-            cx.spawn(async move |weak, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(16))
-                        .await;
-                    let mut keep_going = false;
-                    let _ = weak.update(cx, |this, cx| {
-                        this.route_slide_spring.step(1.0 / 60.0);
-                        this.route_alpha_spring.step(1.0 / 60.0);
-                        let settled = this.route_slide_spring.is_settled()
-                            && this.route_alpha_spring.is_settled();
-                        if settled {
-                            this.route_animating = false;
-                        } else {
-                            keep_going = true;
-                        }
-                        cx.notify();
-                    });
-                    if !keep_going {
-                        break;
+            cx.spawn(async move |weak, cx| loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let mut keep_going = false;
+                let _ = weak.update(cx, |this, cx| {
+                    this.route_slide_spring.step(1.0 / 60.0);
+                    this.route_alpha_spring.step(1.0 / 60.0);
+                    let settled = this.route_slide_spring.is_settled()
+                        && this.route_alpha_spring.is_settled();
+                    if settled {
+                        this.route_animating = false;
+                    } else {
+                        keep_going = true;
                     }
+                    cx.notify();
+                });
+                if !keep_going {
+                    break;
                 }
             })
             .detach();
@@ -765,42 +763,38 @@ impl Render for DesktopAppShell {
                             ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                M3IconButton::new(
-                                    "theme-toggle",
-                                    if is_dark {
-                                        IconKind::Sun
+                        div().flex().items_center().gap(px(10.0)).child(
+                            M3IconButton::new(
+                                "theme-toggle",
+                                if is_dark {
+                                    IconKind::Sun
+                                } else {
+                                    IconKind::Moon
+                                },
+                            )
+                            .active(is_dark)
+                            .on_click(move |_, _, cx| {
+                                let next_dark = !is_dark;
+                                let next = if next_dark {
+                                    ThemeMode::Dark
+                                } else {
+                                    ThemeMode::Light
+                                };
+                                let seed = M3ETheme::current(cx).seed;
+                                cx.set_global(M3ETheme::from_seed(seed, next));
+                                theme_view.update(cx, |this, cx| {
+                                    this.state.display.theme = if next_dark {
+                                        "dark".to_string()
                                     } else {
-                                        IconKind::Moon
-                                    },
-                                )
-                                .active(is_dark)
-                                .on_click(move |_, _, cx| {
-                                    let next_dark = !is_dark;
-                                    let next = if next_dark {
-                                        ThemeMode::Dark
-                                    } else {
-                                        ThemeMode::Light
+                                        "light".to_string()
                                     };
-                                    let seed = M3ETheme::current(cx).seed;
-                                    cx.set_global(M3ETheme::from_seed(seed, next));
-                                    theme_view.update(cx, |this, cx| {
-                                        this.state.display.theme = if next_dark {
-                                            "dark".to_string()
-                                        } else {
-                                            "light".to_string()
-                                        };
-                                        this.dispatch_desktop(DesktopCommand::UpdateDisplay(
-                                            this.state.display.clone(),
-                                        ));
-                                        cx.notify();
-                                    });
-                                }),
-                            ),
+                                    this.dispatch_desktop(DesktopCommand::UpdateDisplay(
+                                        this.state.display.clone(),
+                                    ));
+                                    cx.notify();
+                                });
+                            }),
+                        ),
                     ),
             );
 
@@ -873,24 +867,22 @@ impl Render for DesktopAppShell {
             .on_key_down(cx.listener(Self::handle_key_down))
             .bg(c.surface)
             .text_color(c.on_surface)
-            .child(
-                M3NavigationRail::new(destinations, selected_idx).on_select(
-                    move |idx, _window, cx| {
-                        let next_route = match idx {
-                            0 => AppRoute::Dashboard,
-                            1 => AppRoute::Input,
-                            2 => AppRoute::Display,
-                            3 => AppRoute::Models,
-                            4 => AppRoute::AiEdit,
-                            5 => AppRoute::History,
-                            _ => AppRoute::Dashboard,
-                        };
-                        nav_view.update(cx, |this, cx| {
-                            this.navigate_to(next_route, cx);
-                        });
-                    },
-                ),
-            )
+            .child(M3NavigationRail::new(destinations, selected_idx).on_select(
+                move |idx, _window, cx| {
+                    let next_route = match idx {
+                        0 => AppRoute::Dashboard,
+                        1 => AppRoute::Input,
+                        2 => AppRoute::Display,
+                        3 => AppRoute::Models,
+                        4 => AppRoute::AiEdit,
+                        5 => AppRoute::History,
+                        _ => AppRoute::Dashboard,
+                    };
+                    nav_view.update(cx, |this, cx| {
+                        this.navigate_to(next_route, cx);
+                    });
+                },
+            ))
             .child(content_col)
     }
 }

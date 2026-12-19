@@ -90,23 +90,24 @@ pub fn setting_chip_row<T>(
 where
     T: Clone + 'static,
 {
-    let chips = div()
-        .flex()
-        .flex_wrap()
-        .gap(px(8.0))
-        .children(
-            options
-                .into_iter()
-                .enumerate()
-                .map(|(idx, (label, val, selected))| {
-                    let on_select = on_select.clone();
-                    M3Chip::new(label, selected)
-                        .id(SharedString::from(format!("{id_prefix}-{idx}")))
-                        .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-                            on_select(val.clone(), this, cx);
-                        }))
-                }),
-        );
+    let chips =
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.0))
+            .children(
+                options
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, (label, val, selected))| {
+                        let on_select = on_select.clone();
+                        M3Chip::new(label, selected)
+                            .id(SharedString::from(format!("{id_prefix}-{idx}")))
+                            .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                                on_select(val.clone(), this, cx);
+                            }))
+                    }),
+            );
 
     div()
         .flex()

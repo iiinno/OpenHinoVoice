@@ -354,8 +354,16 @@ mod tests {
         let mut seen = HashSet::new();
         for entry in V1_MODEL_CATALOG {
             assert!(seen.insert(entry.id), "duplicate catalog id: {}", entry.id);
-            assert!(entry.disk_mib > 0.0, "non-positive disk_mib for {}", entry.id);
-            assert!(entry.ram_mib >= entry.disk_mib, "ram_mib < disk_mib for {}", entry.id);
+            assert!(
+                entry.disk_mib > 0.0,
+                "non-positive disk_mib for {}",
+                entry.id
+            );
+            assert!(
+                entry.ram_mib >= entry.disk_mib,
+                "ram_mib < disk_mib for {}",
+                entry.id
+            );
             assert!(!entry.license.is_empty(), "empty license for {}", entry.id);
         }
     }
@@ -393,9 +401,15 @@ mod tests {
                 .iter()
                 .find(|e| e.id == id)
                 .unwrap_or_else(|| panic!("missing catalog entry {id}"));
-            assert!(entry.supports_transcript_mode, "{id} missing transcript_mode");
+            assert!(
+                entry.supports_transcript_mode,
+                "{id} missing transcript_mode"
+            );
             assert!(entry.supports_focus_mode, "{id} missing focus_mode");
-            assert!(entry.supports_buffered_streaming, "{id} missing buffered_streaming");
+            assert!(
+                entry.supports_buffered_streaming,
+                "{id} missing buffered_streaming"
+            );
             assert_eq!(entry.license, "Apache-2.0");
             match entry.backend {
                 RuntimeBackend::OhvHaasTernaryNative => {
@@ -412,11 +426,17 @@ mod tests {
         }
 
         // Quantization enum values for v1.5 Q4 and F16
-        let q4 = V1_MODEL_CATALOG.iter().find(|e| e.id == "haas-ja-v1.5-q4").unwrap();
+        let q4 = V1_MODEL_CATALOG
+            .iter()
+            .find(|e| e.id == "haas-ja-v1.5-q4")
+            .unwrap();
         assert_eq!(q4.quant, Quantization::Q4);
         assert!((q4.disk_mib - 322.9).abs() < f32::EPSILON);
 
-        let f16 = V1_MODEL_CATALOG.iter().find(|e| e.id == "haas-ja-v1.5-f16").unwrap();
+        let f16 = V1_MODEL_CATALOG
+            .iter()
+            .find(|e| e.id == "haas-ja-v1.5-f16")
+            .unwrap();
         assert_eq!(f16.quant, Quantization::F16);
         assert!((f16.disk_mib - 1202.2).abs() < f32::EPSILON);
     }

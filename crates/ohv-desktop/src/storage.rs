@@ -564,10 +564,8 @@ mod tests {
 
     #[test]
     fn corrupt_config_is_backed_up_before_default_fallback() {
-        let root = std::env::temp_dir().join(format!(
-            "ohv_storage_corrupt_test_{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("ohv_storage_corrupt_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let paths = AppPaths::from_root(root.clone());
         fs::write(&paths.config_file, "this is = [not valid toml").expect("seed corrupt");
@@ -588,10 +586,8 @@ mod tests {
     fn save_config_creates_0600_file() {
         use std::os::unix::fs::PermissionsExt;
 
-        let root = std::env::temp_dir().join(format!(
-            "ohv_storage_mode_test_{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("ohv_storage_mode_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let paths = AppPaths::from_root(root.clone());
         let mut cfg = AppConfig::default();

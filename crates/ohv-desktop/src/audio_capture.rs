@@ -476,10 +476,7 @@ pub struct LiveMicCapture {
 }
 
 impl LiveMicCapture {
-    pub fn start(
-        requested_device: Option<&str>,
-        ring: Arc<PcmRingBuffer>,
-    ) -> Result<Self, String> {
+    pub fn start(requested_device: Option<&str>, ring: Arc<PcmRingBuffer>) -> Result<Self, String> {
         let host = cpal::default_host();
         let mut candidates: Vec<cpal::Device> = Vec::new();
 
@@ -487,9 +484,7 @@ impl LiveMicCapture {
             if !name.is_empty() && name != DEFAULT_MIC_LABEL {
                 if let Ok(devs) = host.input_devices() {
                     let all: Vec<cpal::Device> = devs.collect();
-                    if let Some(found) = all
-                        .iter()
-                        .find(|d| d.name().ok().as_deref() == Some(name))
+                    if let Some(found) = all.iter().find(|d| d.name().ok().as_deref() == Some(name))
                     {
                         candidates.push(found.clone());
                     } else {
@@ -512,9 +507,15 @@ impl LiveMicCapture {
         if let Ok(devs) = host.input_devices() {
             let all: Vec<cpal::Device> = devs.collect();
             for preferred in ["pipewire", "pulse", "default"] {
-                if let Some(d) = all.iter().find(|d| d.name().ok().as_deref() == Some(preferred)) {
+                if let Some(d) = all
+                    .iter()
+                    .find(|d| d.name().ok().as_deref() == Some(preferred))
+                {
                     let cname = d.name().unwrap_or_default();
-                    if !candidates.iter().any(|c| c.name().ok().as_deref() == Some(cname.as_str())) {
+                    if !candidates
+                        .iter()
+                        .any(|c| c.name().ok().as_deref() == Some(cname.as_str()))
+                    {
                         candidates.push(d.clone());
                     }
                 }
