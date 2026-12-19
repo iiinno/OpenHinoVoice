@@ -34,9 +34,9 @@ pub use frontend::{
     MIN_SAMPLES, NORM_EPS, N_FFT, PRE_EMPHASIS, SAMPLE_RATE, TIME_PAD_MULTIPLE, WIN_LENGTH,
 };
 pub use packing::{
-    dequantize_int8_to_f32, dequantize_q4_to_f32, dequantize_ternary_to_f32, pack_q4,
-    pack_ternary, q4_gemv_f32, ternary_gemv_f32, ternary_gemv_tl1_f32, unpack_q4, unpack_ternary,
-    QuantKind, TensorSpec, FORMAT, TERNARY_LUT, TRITS_PER_BYTE,
+    dequantize_int8_to_f32, dequantize_q4_to_f32, dequantize_ternary_to_f32, pack_q4, pack_ternary,
+    q4_gemv_f32, ternary_gemv_f32, ternary_gemv_tl1_f32, unpack_q4, unpack_ternary, QuantKind,
+    TensorSpec, FORMAT, TERNARY_LUT, TRITS_PER_BYTE,
 };
 pub use tokenizer::{SentencePieceTokenizer, BLANK_ID, VOCAB_SIZE};
 pub use weights::{

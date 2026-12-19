@@ -50,18 +50,14 @@ pub fn render_history(
         );
     }
 
-    let mut root = div()
-        .flex()
-        .flex_col()
-        .gap(px(12.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(page_title("履歴", &theme))
-                .child(filter_bar),
-        );
+    let mut root = div().flex().flex_col().gap(px(12.0)).child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(page_title("履歴", &theme))
+            .child(filter_bar),
+    );
 
     if shell.state.history.is_empty() {
         root = root.child(
@@ -116,21 +112,31 @@ pub fn render_history(
                                     .child(
                                         M3Button::new(
                                             SharedString::from(format!("history-copy-{idx}")),
-                                            if is_copied { "コピー済" } else { "コピー" },
+                                            if is_copied {
+                                                "コピー済"
+                                            } else {
+                                                "コピー"
+                                            },
                                         )
                                         .variant(M3ButtonVariant::Tonal)
-                                        .on_click(cx.listener(
-                                            move |this, _ev: &ClickEvent, _window, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    text_to_copy.clone(),
-                                                ));
-                                                this.dispatch_desktop(DesktopCommand::CopyText(
-                                                    text_to_copy.clone(),
-                                                ));
-                                                this.last_copied_index = Some(idx);
-                                                cx.notify();
-                                            },
-                                        )),
+                                        .on_click(
+                                            cx.listener(
+                                                move |this, _ev: &ClickEvent, _window, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(
+                                                            text_to_copy.clone(),
+                                                        ),
+                                                    );
+                                                    this.dispatch_desktop(
+                                                        DesktopCommand::CopyText(
+                                                            text_to_copy.clone(),
+                                                        ),
+                                                    );
+                                                    this.last_copied_index = Some(idx);
+                                                    cx.notify();
+                                                },
+                                            ),
+                                        ),
                                     ),
                             ),
                     )

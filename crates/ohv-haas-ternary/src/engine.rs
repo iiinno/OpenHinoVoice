@@ -196,15 +196,11 @@ impl HaasTernaryEngine {
     }
 
     /// Opens and loads `haas-ja-ternary.safetensors` from disk with an explicit [`HaasConfig`].
-    pub fn load_with_config(
-        path: impl AsRef<Path>,
-        config: HaasConfig,
-    ) -> Result<Self, HaasError> {
+    pub fn load_with_config(path: impl AsRef<Path>, config: HaasConfig) -> Result<Self, HaasError> {
         let t0 = Instant::now();
         // Let explicit `RAYON_NUM_THREADS` win; otherwise apply `config.num_threads` if > 0,
         // or leave Rayon on its default `available_parallelism()` when `num_threads == 0`.
-        let rayon_env_set = std::env::var_os("RAYON_NUM_THREADS")
-            .is_some_and(|v| !v.is_empty());
+        let rayon_env_set = std::env::var_os("RAYON_NUM_THREADS").is_some_and(|v| !v.is_empty());
         if !rayon_env_set && config.num_threads > 0 {
             let _ = rayon::ThreadPoolBuilder::new()
                 .num_threads(config.num_threads)
@@ -753,7 +749,8 @@ impl HaasStreamingSession {
         }
 
         // Lock any newly completed clauses ending at a stable pause boundary.
-        while let Some(rel_split) = find_stable_pause_boundary(&full_pcm_16k[self.committed_offset..])
+        while let Some(rel_split) =
+            find_stable_pause_boundary(&full_pcm_16k[self.committed_offset..])
         {
             let abs_split = self.committed_offset + rel_split;
             let clause = &full_pcm_16k[self.committed_offset..abs_split];
@@ -820,9 +817,8 @@ impl HaasStreamingSession {
                     String::with_capacity(self.committed_text.len() + self.last_tail_text.len());
                 text.push_str(&self.committed_text);
                 text.push_str(&self.last_tail_text);
-                let mut token_ids = Vec::with_capacity(
-                    self.committed_tokens.len() + self.last_tail_tokens.len(),
-                );
+                let mut token_ids =
+                    Vec::with_capacity(self.committed_tokens.len() + self.last_tail_tokens.len());
                 token_ids.extend_from_slice(&self.committed_tokens);
                 token_ids.extend_from_slice(&self.last_tail_tokens);
                 let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;

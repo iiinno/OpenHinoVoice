@@ -167,8 +167,9 @@ mod imp {
             let iter = MessageIterator::for_match_rule(rule, &self.conn, Some(16))
                 .map_err(|e| PortalRequestError::Other(format!("ポータル応答待機エラー: {e}")))?;
 
-            let actual_path = call_fn(&self.conn)
-                .map_err(|e| PortalRequestError::Other(format!("RemoteDesktop.{method} 失敗: {e}")))?;
+            let actual_path = call_fn(&self.conn).map_err(|e| {
+                PortalRequestError::Other(format!("RemoteDesktop.{method} 失敗: {e}"))
+            })?;
             let expected_path = actual_path.as_str().to_string();
 
             let (resp_tx, resp_rx) =
@@ -190,7 +191,10 @@ mod imp {
                         if !response_path_matches(msg_path, &expected_path) {
                             continue;
                         }
-                        match msg.body().deserialize::<(u32, HashMap<String, OwnedValue>)>() {
+                        match msg
+                            .body()
+                            .deserialize::<(u32, HashMap<String, OwnedValue>)>()
+                        {
                             Ok(parsed) => {
                                 let _ = resp_tx.send(Ok(parsed));
                                 return;
@@ -450,10 +454,8 @@ mod tests {
 
     #[test]
     fn write_restricted_file_sets_0600_mode() {
-        let dir = std::env::temp_dir().join(format!(
-            "ohv_wayland_paste_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("ohv_wayland_paste_test_{}", std::process::id()));
         let path = dir.join("portal_restore_token");
         write_restricted_file(&path, b"secret-token-123").expect("write token");
         let meta = std::fs::metadata(&path).expect("metadata");

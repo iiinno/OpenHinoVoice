@@ -108,11 +108,7 @@ impl RenderOnce for M3Button {
                 14.0,
             ),
             M3ButtonVariant::ExpressiveFab { active_morph } => (
-                if active_morph {
-                    c.tertiary
-                } else {
-                    c.primary
-                },
+                if active_morph { c.tertiary } else { c.primary },
                 if active_morph {
                     c.on_tertiary
                 } else {
@@ -335,10 +331,7 @@ impl RenderOnce for M3Card {
                 .bg(c.surface_container_low)
                 .shadow(M3EElevation::Level1.shadows(theme.is_dark())),
             M3CardVariant::Filled => el.bg(c.surface_container_highest),
-            M3CardVariant::Outlined => el
-                .bg(c.surface)
-                .border_1()
-                .border_color(c.outline_variant),
+            M3CardVariant::Outlined => el.bg(c.surface).border_1().border_color(c.outline_variant),
         };
 
         let el = el.children(self.children);
@@ -433,13 +426,7 @@ impl RenderOnce for M3Switch {
             .rounded(theme.shapes.full)
             .bg(if checked { c.on_primary } else { c.outline });
         if checked {
-            thumb = thumb.child(
-                div()
-                    .w(px(7.0))
-                    .h(px(7.0))
-                    .rounded(px(999.0))
-                    .bg(c.primary),
-            );
+            thumb = thumb.child(div().w(px(7.0)).h(px(7.0)).rounded(px(999.0)).bg(c.primary));
         }
         track = track.child(thumb);
 
@@ -509,10 +496,7 @@ impl M3Slider {
         self
     }
 
-    pub fn on_change(
-        mut self,
-        handler: impl Fn(f32, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_change(mut self, handler: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Rc::new(handler));
         self
     }
@@ -555,9 +539,9 @@ impl RenderOnce for M3Slider {
             Some(v.clamp(min, max))
         };
 
-        let track_id = self
-            .id
-            .unwrap_or_else(|| ElementId::Name(SharedString::from(format!("slider-{}", self.label))));
+        let track_id = self.id.unwrap_or_else(|| {
+            ElementId::Name(SharedString::from(format!("slider-{}", self.label)))
+        });
 
         let mut track_area = div()
             .id(track_id)
@@ -677,8 +661,16 @@ impl RenderOnce for M3SegmentedButton {
                     .px(px(14.0))
                     .py(px(6.0))
                     .rounded(theme.shapes.full)
-                    .bg(if is_sel { c.secondary_container } else { c.surface.opacity(0.0) })
-                    .text_color(if is_sel { c.on_secondary_container } else { c.on_surface_variant })
+                    .bg(if is_sel {
+                        c.secondary_container
+                    } else {
+                        c.surface.opacity(0.0)
+                    })
+                    .text_color(if is_sel {
+                        c.on_secondary_container
+                    } else {
+                        c.on_surface_variant
+                    })
                     .child(label)
             }))
     }
@@ -867,10 +859,7 @@ impl M3NavigationRail {
         }
     }
 
-    pub fn on_select(
-        mut self,
-        handler: impl Fn(usize, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_select(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(handler));
         self
     }

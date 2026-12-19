@@ -251,11 +251,8 @@ pub fn render_settings(
         cx,
     );
 
-    let mic_chips = div()
-        .flex()
-        .flex_wrap()
-        .gap(px(8.0))
-        .children(state.available_devices.iter().enumerate().map(|(i, dev)| {
+    let mic_chips = div().flex().flex_wrap().gap(px(8.0)).children(
+        state.available_devices.iter().enumerate().map(|(i, dev)| {
             let selected = dev == &state.selected_device;
             let dev_clone = dev.clone();
             M3Chip::new(dev.clone(), selected)

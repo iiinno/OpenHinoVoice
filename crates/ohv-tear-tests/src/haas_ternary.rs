@@ -111,9 +111,7 @@ fn encode_model_proto(pieces: &[String], with_extra_fields: bool) -> Vec<u8> {
 
 pub fn check_pack_unpack_roundtrip(seed: u64, len: usize) -> Result<(), String> {
     let mut rng = Rng64::new(seed);
-    let trits: Vec<i8> = (0..len)
-        .map(|_| (rng.next_u64() % 3) as i8 - 1)
-        .collect();
+    let trits: Vec<i8> = (0..len).map(|_| (rng.next_u64() % 3) as i8 - 1).collect();
     let packed = pack_ternary(&trits);
     let expected_bytes = len.div_ceil(TRITS_PER_BYTE);
     if packed.len() != expected_bytes {
@@ -142,9 +140,7 @@ pub fn check_gemv_matches_dequant(
 
     let mut rng = Rng64::new(seed);
     let total = rows * cols;
-    let trits: Vec<i8> = (0..total)
-        .map(|_| (rng.next_u64() % 3) as i8 - 1)
-        .collect();
+    let trits: Vec<i8> = (0..total).map(|_| (rng.next_u64() % 3) as i8 - 1).collect();
     let scales: Vec<f32> = (0..(total / width))
         .map(|_| rng.next_f32_signed(2.0))
         .collect();
@@ -344,8 +340,16 @@ pub fn check_segment_audio_property(seed: u64, len: usize) -> Result<(), String>
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HaasAction {
     PackUnpack(usize),
-    GemvTl1 { rows: usize, cols: usize, width: usize },
-    GemvNonDiv5 { rows: usize, cols: usize, width: usize },
+    GemvTl1 {
+        rows: usize,
+        cols: usize,
+        width: usize,
+    },
+    GemvNonDiv5 {
+        rows: usize,
+        cols: usize,
+        width: usize,
+    },
     SentencePieceProto(usize),
     SegmentAudio(usize),
 }
@@ -484,12 +488,41 @@ impl Test for HaasTernaryTest {
             Choice::exact(HaasAction::PackUnpack(0)),
             Choice::exact(HaasAction::PackUnpack(7)).weight(2),
             Choice::exact(HaasAction::PackUnpack(127)).weight(2),
-            Choice::exact(HaasAction::GemvTl1 { rows: 1, cols: 10, width: 5 }),
-            Choice::exact(HaasAction::GemvTl1 { rows: 7, cols: 30, width: 10 }).weight(3),
-            Choice::exact(HaasAction::GemvTl1 { rows: 12, cols: 40, width: 20 }).weight(2),
-            Choice::exact(HaasAction::GemvNonDiv5 { rows: 3, cols: 7, width: 7 }).weight(3),
-            Choice::exact(HaasAction::GemvNonDiv5 { rows: 4, cols: 9, width: 6 }).weight(3),
-            Choice::exact(HaasAction::GemvNonDiv5 { rows: 5, cols: 13, width: 5 }).weight(2),
+            Choice::exact(HaasAction::GemvTl1 {
+                rows: 1,
+                cols: 10,
+                width: 5,
+            }),
+            Choice::exact(HaasAction::GemvTl1 {
+                rows: 7,
+                cols: 30,
+                width: 10,
+            })
+            .weight(3),
+            Choice::exact(HaasAction::GemvTl1 {
+                rows: 12,
+                cols: 40,
+                width: 20,
+            })
+            .weight(2),
+            Choice::exact(HaasAction::GemvNonDiv5 {
+                rows: 3,
+                cols: 7,
+                width: 7,
+            })
+            .weight(3),
+            Choice::exact(HaasAction::GemvNonDiv5 {
+                rows: 4,
+                cols: 9,
+                width: 6,
+            })
+            .weight(3),
+            Choice::exact(HaasAction::GemvNonDiv5 {
+                rows: 5,
+                cols: 13,
+                width: 5,
+            })
+            .weight(2),
             Choice::exact(HaasAction::SentencePieceProto(0)),
             Choice::exact(HaasAction::SentencePieceProto(64)).weight(3),
             Choice::exact(HaasAction::SentencePieceProto(BLANK_TOKEN_ID)).weight(2),
@@ -595,18 +628,8 @@ mod tests {
     fn pbt_segment_audio_contiguous_and_bounded() {
         let mut rng = Rng64::new(0xCAFE_BABE_0000_2026);
         let boundaries = [
-            0usize,
-            1,
-            480,
-            16_000,
-            479_999,
-            480_000,
-            480_001,
-            496_000,
-            960_000,
-            960_001,
-            1_440_000,
-            2_000_000,
+            0usize, 1, 480, 16_000, 479_999, 480_000, 480_001, 496_000, 960_000, 960_001,
+            1_440_000, 2_000_000,
         ];
         for len in boundaries {
             check_segment_audio_property(rng.next_u64(), len).expect("boundary segment_audio");

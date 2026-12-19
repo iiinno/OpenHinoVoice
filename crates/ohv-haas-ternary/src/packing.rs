@@ -200,7 +200,10 @@ pub fn unpack_q4(packed: &[u8], count: usize) -> Vec<i8> {
 
 /// Dequantizes a signed 4-bit group-quantized tensor into `out`.
 pub fn dequantize_q4_to_f32(packed: &[u8], scales: &[f32], width: usize, out: &mut [f32]) {
-    assert!(width > 0, "dequantize_q4_to_f32: group width must be non-zero");
+    assert!(
+        width > 0,
+        "dequantize_q4_to_f32: group width must be non-zero"
+    );
     let numel = out.len();
     assert!(
         packed.len() >= numel.div_ceil(2),
@@ -254,7 +257,9 @@ pub fn q4_gemv_f32(
         out.fill(0.0);
         return;
     }
-    let numel = rows.checked_mul(cols).expect("q4_gemv_f32: dimensions overflow");
+    let numel = rows
+        .checked_mul(cols)
+        .expect("q4_gemv_f32: dimensions overflow");
     assert!(
         packed.len() >= numel.div_ceil(2),
         "q4_gemv_f32: packed length {} too small for {numel} elements",
@@ -524,7 +529,8 @@ pub fn ternary_gemv_f32(
             let mut group_dot = 0.0f32;
             for k in 0..step {
                 let gidx = elem_idx + k;
-                let trit = TERNARY_LUT[packed[gidx / TRITS_PER_BYTE] as usize][gidx % TRITS_PER_BYTE];
+                let trit =
+                    TERNARY_LUT[packed[gidx / TRITS_PER_BYTE] as usize][gidx % TRITS_PER_BYTE];
                 match trit {
                     1 => group_dot += x[c + k],
                     -1 => group_dot -= x[c + k],
@@ -891,14 +897,21 @@ mod tests {
         dequantize_q4_to_f32(&packed, &scales, width, &mut dense);
         for (i, &d) in dense.iter().enumerate() {
             let expected = (vals[i] as f32) * scales[i / width];
-            assert!((d - expected).abs() < 1e-6, "dequant mismatch at {i}: {d} vs {expected}");
+            assert!(
+                (d - expected).abs() < 1e-6,
+                "dequant mismatch at {i}: {d} vs {expected}"
+            );
         }
 
         let mut actual = vec![0.0f32; rows];
         q4_gemv_f32(&packed, &scales, width, rows, cols, &x, &mut actual);
         for r in 0..rows {
             let expected: f32 = (0..cols).map(|c| dense[r * cols + c] * x[c]).sum();
-            assert!((actual[r] - expected).abs() < 1e-4, "aligned gemv r={r}: {} vs {expected}", actual[r]);
+            assert!(
+                (actual[r] - expected).abs() < 1e-4,
+                "aligned gemv r={r}: {} vs {expected}",
+                actual[r]
+            );
         }
 
         // Unaligned odd cols & odd width path (groups cross rows & byte boundaries).
@@ -917,14 +930,29 @@ mod tests {
         dequantize_q4_to_f32(&u_packed, &u_scales, u_width, &mut u_dense);
         for (i, &d) in u_dense.iter().enumerate() {
             let expected = (u_vals[i] as f32) * u_scales[i / u_width];
-            assert!((d - expected).abs() < 1e-6, "unaligned dequant at {i}: {d} vs {expected}");
+            assert!(
+                (d - expected).abs() < 1e-6,
+                "unaligned dequant at {i}: {d} vs {expected}"
+            );
         }
 
         let mut u_actual = vec![0.0f32; u_rows];
-        q4_gemv_f32(&u_packed, &u_scales, u_width, u_rows, u_cols, &u_x, &mut u_actual);
+        q4_gemv_f32(
+            &u_packed,
+            &u_scales,
+            u_width,
+            u_rows,
+            u_cols,
+            &u_x,
+            &mut u_actual,
+        );
         for r in 0..u_rows {
             let expected: f32 = (0..u_cols).map(|c| u_dense[r * u_cols + c] * u_x[c]).sum();
-            assert!((u_actual[r] - expected).abs() < 1e-4, "unaligned gemv r={r}: {} vs {expected}", u_actual[r]);
+            assert!(
+                (u_actual[r] - expected).abs() < 1e-4,
+                "unaligned gemv r={r}: {} vs {expected}",
+                u_actual[r]
+            );
         }
     }
 }

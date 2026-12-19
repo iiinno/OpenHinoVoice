@@ -310,10 +310,7 @@ fn query_speech_cache_paths() -> HashMap<String, PathBuf> {
     let Some(speech_bin) = find_speech_cli() else {
         return map;
     };
-    let Ok(output) = Command::new(speech_bin)
-        .args(["models", "--json"])
-        .output()
-    else {
+    let Ok(output) = Command::new(speech_bin).args(["models", "--json"]).output() else {
         return map;
     };
     if !output.status.success() {
@@ -437,8 +434,7 @@ pub fn download_model(
         .unwrap_or(0);
 
     let mut reader = resp.into_reader();
-    let mut file =
-        File::create(&part_path).map_err(|e| format!("一時ファイル作成に失敗: {e}"))?;
+    let mut file = File::create(&part_path).map_err(|e| format!("一時ファイル作成に失敗: {e}"))?;
     let mut hasher = if !entry.sha256.is_empty() {
         Some(Sha256::new())
     } else {
@@ -584,7 +580,8 @@ impl AsrEngineManager {
         chunk_frames: usize,
         right_context_frames: usize,
     ) {
-        let mode = TranscriptMode::from_str_name(transcript_mode).unwrap_or(TranscriptMode::Verbatim);
+        let mode =
+            TranscriptMode::from_str_name(transcript_mode).unwrap_or(TranscriptMode::Verbatim);
         self.set_transcript_mode(mode);
         self.set_buffered_streaming(
             buffered_streaming,
@@ -650,8 +647,8 @@ impl AsrEngineManager {
         if full_pcm_16k.len() < 1600 {
             return Err("音声が短すぎます（0.1秒以上話してください）。".to_string());
         }
-        let entry = find_catalog_entry(model_id)
-            .ok_or_else(|| format!("不明なモデル ID: {model_id}"))?;
+        let entry =
+            find_catalog_entry(model_id).ok_or_else(|| format!("不明なモデル ID: {model_id}"))?;
         let Some(path) = resolve_installed_model_path(models_dir, entry) else {
             return Err(format!(
                 "モデル「{}」がまだダウンロードされていません。「音声認識」からダウンロードしてください。",
@@ -689,8 +686,8 @@ impl AsrEngineManager {
             self.streaming_session.reset();
             return Err("音声が短すぎます（0.1秒以上話してください）。".to_string());
         }
-        let entry = find_catalog_entry(model_id)
-            .ok_or_else(|| format!("不明なモデル ID: {model_id}"))?;
+        let entry =
+            find_catalog_entry(model_id).ok_or_else(|| format!("不明なモデル ID: {model_id}"))?;
         let Some(path) = resolve_installed_model_path(models_dir, entry) else {
             self.streaming_session.reset();
             return Err(format!(
@@ -739,8 +736,8 @@ impl AsrEngineManager {
             return Err("音声が短すぎます（0.1秒以上話してください）。".to_string());
         }
 
-        let entry = find_catalog_entry(model_id)
-            .ok_or_else(|| format!("不明なモデル ID: {model_id}"))?;
+        let entry =
+            find_catalog_entry(model_id).ok_or_else(|| format!("不明なモデル ID: {model_id}"))?;
         let Some(path) = resolve_installed_model_path(models_dir, entry) else {
             return Err(format!(
                 "モデル「{}」がまだダウンロードされていません。「音声認識」からダウンロードしてください。",
@@ -837,8 +834,12 @@ fn transcribe_via_cli(model_path: &Path, pcm_16k: &[f32]) -> Result<AsrTranscrip
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let wav_path =
-        std::env::temp_dir().join(format!("ohv_utt_{}_{}_{}.wav", std::process::id(), stamp, seq));
+    let wav_path = std::env::temp_dir().join(format!(
+        "ohv_utt_{}_{}_{}.wav",
+        std::process::id(),
+        stamp,
+        seq
+    ));
     write_wav_16k_mono(&wav_path, pcm_16k)?;
 
     let t0 = Instant::now();
@@ -869,7 +870,10 @@ fn transcribe_via_cli(model_path: &Path, pcm_16k: &[f32]) -> Result<AsrTranscrip
     }
 
     let _ = fs::remove_file(&wav_path);
-    Err("speech.cpp エンジンが見つかりません（libspeech または speech コマンドが必要です）。".to_string())
+    Err(
+        "speech.cpp エンジンが見つかりません（libspeech または speech コマンドが必要です）。"
+            .to_string(),
+    )
 }
 
 pub fn write_wav_16k_mono(path: &Path, pcm: &[f32]) -> Result<(), String> {
@@ -885,13 +889,16 @@ pub fn write_wav_16k_mono(path: &Path, pcm: &[f32]) -> Result<(), String> {
     f.write_all(b"WAVEfmt ").map_err(|e| e.to_string())?;
     f.write_all(&16u32.to_le_bytes())
         .map_err(|e| e.to_string())?;
-    f.write_all(&1u16.to_le_bytes()).map_err(|e| e.to_string())?;
-    f.write_all(&1u16.to_le_bytes()).map_err(|e| e.to_string())?;
+    f.write_all(&1u16.to_le_bytes())
+        .map_err(|e| e.to_string())?;
+    f.write_all(&1u16.to_le_bytes())
+        .map_err(|e| e.to_string())?;
     f.write_all(&sample_rate.to_le_bytes())
         .map_err(|e| e.to_string())?;
     f.write_all(&byte_rate.to_le_bytes())
         .map_err(|e| e.to_string())?;
-    f.write_all(&2u16.to_le_bytes()).map_err(|e| e.to_string())?;
+    f.write_all(&2u16.to_le_bytes())
+        .map_err(|e| e.to_string())?;
     f.write_all(&16u16.to_le_bytes())
         .map_err(|e| e.to_string())?;
     f.write_all(b"data").map_err(|e| e.to_string())?;
@@ -899,7 +906,11 @@ pub fn write_wav_16k_mono(path: &Path, pcm: &[f32]) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
 
     for &s in pcm.iter().take((data_bytes / 2) as usize) {
-        let clean = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 };
+        let clean = if s.is_finite() {
+            s.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
         let i = (clean * i16::MAX as f32) as i16;
         f.write_all(&i.to_le_bytes()).map_err(|e| e.to_string())?;
     }
@@ -919,8 +930,14 @@ mod tests {
         assert!(is_haas_ternary_entry(v10));
         assert!(is_haas_ternary_entry(v15t));
         assert!(is_haas_ternary_entry(v15q));
-        assert!(is_haas_ternary_model(HAAS_V15_TERNARY_MODEL_ID, Path::new("model.bin")));
-        assert!(is_haas_ternary_model(HAAS_V15_Q4_MODEL_ID, Path::new("model.bin")));
+        assert!(is_haas_ternary_model(
+            HAAS_V15_TERNARY_MODEL_ID,
+            Path::new("model.bin")
+        ));
+        assert!(is_haas_ternary_model(
+            HAAS_V15_Q4_MODEL_ID,
+            Path::new("model.bin")
+        ));
 
         assert_ne!(v10.filename, v15t.filename);
         assert_ne!(v10.filename, v15q.filename);

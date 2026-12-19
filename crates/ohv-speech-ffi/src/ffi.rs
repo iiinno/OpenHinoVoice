@@ -291,8 +291,7 @@ struct SpeechApiInner {
     speech_model_get_info: unsafe extern "C" fn(*const CSpeechModel) -> *const CSpeechModelInfo,
     speech_model_info_json: unsafe extern "C" fn(*const CSpeechModelInfo) -> *const c_char,
     speech_option_from_name: unsafe extern "C" fn(*const c_char) -> c_int,
-    speech_request_new:
-        unsafe extern "C" fn(*mut CSpeechModel, *mut *mut CSpeechRequest) -> c_int,
+    speech_request_new: unsafe extern "C" fn(*mut CSpeechModel, *mut *mut CSpeechRequest) -> c_int,
     speech_request_free: unsafe extern "C" fn(*mut CSpeechRequest),
     speech_request_set_audio:
         unsafe extern "C" fn(*mut CSpeechRequest, *const c_float, usize, c_int) -> c_int,
@@ -447,39 +446,151 @@ impl SpeechLibrary {
             speech_version,
             speech_api_version_major,
             speech_api_version_minor,
-            speech_status_name: req!(speech_status_name, unsafe extern "C" fn(c_int) -> *const c_char),
-            speech_stop_name: req!(speech_stop_name, unsafe extern "C" fn(c_int) -> *const c_char),
+            speech_status_name: req!(
+                speech_status_name,
+                unsafe extern "C" fn(c_int) -> *const c_char
+            ),
+            speech_stop_name: req!(
+                speech_stop_name,
+                unsafe extern "C" fn(c_int) -> *const c_char
+            ),
             speech_last_error: req!(speech_last_error, unsafe extern "C" fn() -> *const c_char),
-            speech_last_error_option: req!(speech_last_error_option, unsafe extern "C" fn() -> *const c_char),
-            speech_load_params_new: req!(speech_load_params_new, unsafe extern "C" fn() -> *mut CSpeechLoadParams),
-            speech_load_params_free: req!(speech_load_params_free, unsafe extern "C" fn(*mut CSpeechLoadParams)),
-            speech_load_params_set_device: opt!(speech_load_params_set_device, unsafe extern "C" fn(*mut CSpeechLoadParams, *const c_char) -> c_int),
-            speech_load_params_set_threads: opt!(speech_load_params_set_threads, unsafe extern "C" fn(*mut CSpeechLoadParams, c_int) -> c_int),
-            speech_load_params_set_warmup: opt!(speech_load_params_set_warmup, unsafe extern "C" fn(*mut CSpeechLoadParams, c_int) -> c_int),
-            speech_model_load: req!(speech_model_load, unsafe extern "C" fn(*const c_char, *const CSpeechLoadParams, *mut *mut CSpeechModel) -> c_int),
+            speech_last_error_option: req!(
+                speech_last_error_option,
+                unsafe extern "C" fn() -> *const c_char
+            ),
+            speech_load_params_new: req!(
+                speech_load_params_new,
+                unsafe extern "C" fn() -> *mut CSpeechLoadParams
+            ),
+            speech_load_params_free: req!(
+                speech_load_params_free,
+                unsafe extern "C" fn(*mut CSpeechLoadParams)
+            ),
+            speech_load_params_set_device: opt!(
+                speech_load_params_set_device,
+                unsafe extern "C" fn(*mut CSpeechLoadParams, *const c_char) -> c_int
+            ),
+            speech_load_params_set_threads: opt!(
+                speech_load_params_set_threads,
+                unsafe extern "C" fn(*mut CSpeechLoadParams, c_int) -> c_int
+            ),
+            speech_load_params_set_warmup: opt!(
+                speech_load_params_set_warmup,
+                unsafe extern "C" fn(*mut CSpeechLoadParams, c_int) -> c_int
+            ),
+            speech_model_load: req!(
+                speech_model_load,
+                unsafe extern "C" fn(
+                    *const c_char,
+                    *const CSpeechLoadParams,
+                    *mut *mut CSpeechModel,
+                ) -> c_int
+            ),
             speech_model_free: req!(speech_model_free, unsafe extern "C" fn(*mut CSpeechModel)),
-            speech_model_get_info: req!(speech_model_get_info, unsafe extern "C" fn(*const CSpeechModel) -> *const CSpeechModelInfo),
-            speech_model_info_json: req!(speech_model_info_json, unsafe extern "C" fn(*const CSpeechModelInfo) -> *const c_char),
-            speech_option_from_name: req!(speech_option_from_name, unsafe extern "C" fn(*const c_char) -> c_int),
-            speech_request_new: req!(speech_request_new, unsafe extern "C" fn(*mut CSpeechModel, *mut *mut CSpeechRequest) -> c_int),
-            speech_request_free: req!(speech_request_free, unsafe extern "C" fn(*mut CSpeechRequest)),
-            speech_request_set_audio: req!(speech_request_set_audio, unsafe extern "C" fn(*mut CSpeechRequest, *const c_float, usize, c_int) -> c_int),
-            speech_request_set_string: req!(speech_request_set_string, unsafe extern "C" fn(*mut CSpeechRequest, c_int, *const c_char) -> c_int),
-            speech_request_set_bool: req!(speech_request_set_bool, unsafe extern "C" fn(*mut CSpeechRequest, c_int, c_int) -> c_int),
-            speech_request_set_int: opt!(speech_request_set_int, unsafe extern "C" fn(*mut CSpeechRequest, c_int, i64) -> c_int),
-            speech_transcribe: req!(speech_transcribe, unsafe extern "C" fn(*mut CSpeechRequest) -> c_int),
-            speech_request_result: req!(speech_request_result, unsafe extern "C" fn(*const CSpeechRequest) -> *const CSpeechResult),
-            speech_result_text: req!(speech_result_text, unsafe extern "C" fn(*const CSpeechResult) -> *const c_char),
-            speech_result_stop: req!(speech_result_stop, unsafe extern "C" fn(*const CSpeechResult) -> c_int),
-            speech_result_segment_count: req!(speech_result_segment_count, unsafe extern "C" fn(*const CSpeechResult) -> usize),
-            speech_result_segment: req!(speech_result_segment, unsafe extern "C" fn(*const CSpeechResult, usize, *mut c_double, *mut c_double, *mut *const c_char) -> c_int),
-            speech_detection_start: req!(speech_detection_start, unsafe extern "C" fn(*mut CSpeechRequest, c_int, *mut *mut CSpeechDetection) -> c_int),
-            speech_detection_push: req!(speech_detection_push, unsafe extern "C" fn(*mut CSpeechDetection, *const c_float, usize) -> c_int),
-            speech_detection_end: req!(speech_detection_end, unsafe extern "C" fn(*mut CSpeechDetection) -> c_int),
-            speech_detection_speaking: req!(speech_detection_speaking, unsafe extern "C" fn(*const CSpeechDetection, *mut c_double, *mut c_int) -> c_int),
-            speech_detection_region_count: req!(speech_detection_region_count, unsafe extern "C" fn(*const CSpeechDetection) -> usize),
-            speech_detection_region: req!(speech_detection_region, unsafe extern "C" fn(*const CSpeechDetection, usize, *mut c_double, *mut c_double) -> c_int),
-            speech_detection_free: req!(speech_detection_free, unsafe extern "C" fn(*mut CSpeechDetection)),
+            speech_model_get_info: req!(
+                speech_model_get_info,
+                unsafe extern "C" fn(*const CSpeechModel) -> *const CSpeechModelInfo
+            ),
+            speech_model_info_json: req!(
+                speech_model_info_json,
+                unsafe extern "C" fn(*const CSpeechModelInfo) -> *const c_char
+            ),
+            speech_option_from_name: req!(
+                speech_option_from_name,
+                unsafe extern "C" fn(*const c_char) -> c_int
+            ),
+            speech_request_new: req!(
+                speech_request_new,
+                unsafe extern "C" fn(*mut CSpeechModel, *mut *mut CSpeechRequest) -> c_int
+            ),
+            speech_request_free: req!(
+                speech_request_free,
+                unsafe extern "C" fn(*mut CSpeechRequest)
+            ),
+            speech_request_set_audio: req!(
+                speech_request_set_audio,
+                unsafe extern "C" fn(*mut CSpeechRequest, *const c_float, usize, c_int) -> c_int
+            ),
+            speech_request_set_string: req!(
+                speech_request_set_string,
+                unsafe extern "C" fn(*mut CSpeechRequest, c_int, *const c_char) -> c_int
+            ),
+            speech_request_set_bool: req!(
+                speech_request_set_bool,
+                unsafe extern "C" fn(*mut CSpeechRequest, c_int, c_int) -> c_int
+            ),
+            speech_request_set_int: opt!(
+                speech_request_set_int,
+                unsafe extern "C" fn(*mut CSpeechRequest, c_int, i64) -> c_int
+            ),
+            speech_transcribe: req!(
+                speech_transcribe,
+                unsafe extern "C" fn(*mut CSpeechRequest) -> c_int
+            ),
+            speech_request_result: req!(
+                speech_request_result,
+                unsafe extern "C" fn(*const CSpeechRequest) -> *const CSpeechResult
+            ),
+            speech_result_text: req!(
+                speech_result_text,
+                unsafe extern "C" fn(*const CSpeechResult) -> *const c_char
+            ),
+            speech_result_stop: req!(
+                speech_result_stop,
+                unsafe extern "C" fn(*const CSpeechResult) -> c_int
+            ),
+            speech_result_segment_count: req!(
+                speech_result_segment_count,
+                unsafe extern "C" fn(*const CSpeechResult) -> usize
+            ),
+            speech_result_segment: req!(
+                speech_result_segment,
+                unsafe extern "C" fn(
+                    *const CSpeechResult,
+                    usize,
+                    *mut c_double,
+                    *mut c_double,
+                    *mut *const c_char,
+                ) -> c_int
+            ),
+            speech_detection_start: req!(
+                speech_detection_start,
+                unsafe extern "C" fn(
+                    *mut CSpeechRequest,
+                    c_int,
+                    *mut *mut CSpeechDetection,
+                ) -> c_int
+            ),
+            speech_detection_push: req!(
+                speech_detection_push,
+                unsafe extern "C" fn(*mut CSpeechDetection, *const c_float, usize) -> c_int
+            ),
+            speech_detection_end: req!(
+                speech_detection_end,
+                unsafe extern "C" fn(*mut CSpeechDetection) -> c_int
+            ),
+            speech_detection_speaking: req!(
+                speech_detection_speaking,
+                unsafe extern "C" fn(*const CSpeechDetection, *mut c_double, *mut c_int) -> c_int
+            ),
+            speech_detection_region_count: req!(
+                speech_detection_region_count,
+                unsafe extern "C" fn(*const CSpeechDetection) -> usize
+            ),
+            speech_detection_region: req!(
+                speech_detection_region,
+                unsafe extern "C" fn(
+                    *const CSpeechDetection,
+                    usize,
+                    *mut c_double,
+                    *mut c_double,
+                ) -> c_int
+            ),
+            speech_detection_free: req!(
+                speech_detection_free,
+                unsafe extern "C" fn(*mut CSpeechDetection)
+            ),
             _library: lib,
         };
 
@@ -510,7 +621,11 @@ impl SpeechLibrary {
         &self.loaded_path
     }
 
-    pub fn load_model(&self, model_path: &Path, params: &LoadParams) -> Result<SpeechModel, FfiError> {
+    pub fn load_model(
+        &self,
+        model_path: &Path,
+        params: &LoadParams,
+    ) -> Result<SpeechModel, FfiError> {
         let c_path = CString::new(model_path.to_string_lossy().as_ref())?;
         let raw_params = unsafe { (self.api.speech_load_params_new)() };
         let _params_guard = LoadParamsGuard {
@@ -649,7 +764,13 @@ impl SpeechModel {
         if let Some(lang) = opts.language.as_deref().filter(|l| !l.trim().is_empty()) {
             if let Some(opt_id) = api.resolve_option("language")? {
                 let c_lang = CString::new(lang)?;
-                unsafe { api.check((api.speech_request_set_string)(req, opt_id, c_lang.as_ptr()))? };
+                unsafe {
+                    api.check((api.speech_request_set_string)(
+                        req,
+                        opt_id,
+                        c_lang.as_ptr(),
+                    ))?
+                };
             }
         }
 
@@ -696,7 +817,11 @@ impl SpeechModel {
                 )? {
                     let c_mode = CString::new(mode)?;
                     unsafe {
-                        api.check((api.speech_request_set_string)(req, opt_id, c_mode.as_ptr()))?
+                        api.check((api.speech_request_set_string)(
+                            req,
+                            opt_id,
+                            c_mode.as_ptr(),
+                        ))?
                     };
                 }
             }
@@ -750,7 +875,11 @@ impl SpeechModel {
             if let Some(opt_id) = api.resolve_option("voice")? {
                 let c_voice = CString::new(voice)?;
                 unsafe {
-                    api.check((api.speech_request_set_string)(req, opt_id, c_voice.as_ptr()))?
+                    api.check((api.speech_request_set_string)(
+                        req,
+                        opt_id,
+                        c_voice.as_ptr(),
+                    ))?
                 };
             }
         }
@@ -772,7 +901,9 @@ impl SpeechModel {
         for i in 0..seg_count {
             let (mut s, mut e, mut t_ptr) = (0.0f64, 0.0f64, ptr::null());
             unsafe {
-                api.check((api.speech_result_segment)(res, i, &mut s, &mut e, &mut t_ptr))?;
+                api.check((api.speech_result_segment)(
+                    res, i, &mut s, &mut e, &mut t_ptr,
+                ))?;
             }
             segments.push(TranscriptSegment {
                 start_sec: s,
@@ -853,7 +984,13 @@ unsafe impl Send for SpeechDetection {}
 impl SpeechDetection {
     pub fn push(&mut self, pcm: &[f32]) -> Result<(), FfiError> {
         let api = &self.model.api;
-        unsafe { api.check((api.speech_detection_push)(self.det, pcm.as_ptr(), pcm.len()))? };
+        unsafe {
+            api.check((api.speech_detection_push)(
+                self.det,
+                pcm.as_ptr(),
+                pcm.len(),
+            ))?
+        };
         Ok(())
     }
 
@@ -866,7 +1003,8 @@ impl SpeechDetection {
     pub fn speaking(&self) -> (bool, f64, bool) {
         let api = &self.model.api;
         let (mut start_sec, mut kept) = (0.0f64, 0i32);
-        let active = unsafe { (api.speech_detection_speaking)(self.det, &mut start_sec, &mut kept) };
+        let active =
+            unsafe { (api.speech_detection_speaking)(self.det, &mut start_sec, &mut kept) };
         (active != 0, start_sec, kept != 0)
     }
 
@@ -877,9 +1015,11 @@ impl SpeechDetection {
     pub fn region(&self, index: usize) -> Result<(f64, f64), FfiError> {
         let (mut start, mut end) = (0.0f64, 0.0f64);
         unsafe {
-            self.model.api.check((self.model.api.speech_detection_region)(
-                self.det, index, &mut start, &mut end,
-            ))?;
+            self.model
+                .api
+                .check((self.model.api.speech_detection_region)(
+                    self.det, index, &mut start, &mut end,
+                ))?;
         }
         Ok((start, end))
     }

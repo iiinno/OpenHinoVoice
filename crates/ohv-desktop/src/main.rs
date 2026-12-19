@@ -165,10 +165,7 @@ fn finish_recognition_flow(
         asr_mgr.unload();
         *last_asr_used = None;
     }
-    tray.set_status(
-        &format!("待機中 · キー {}", session.config().hotkey),
-        false,
-    );
+    tray.set_status(&format!("待機中 · キー {}", session.config().hotkey), false);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -218,10 +215,7 @@ fn handle_backend_command(
             session.cancel_recording();
             session.append_usage_log("recording_cancelled");
             sound::play_for_config(session.config(), SoundCue::Cancel);
-            tray.set_status(
-                &format!("待機中 · キー {}", session.config().hotkey),
-                false,
-            );
+            tray.set_status(&format!("待機中 · キー {}", session.config().hotkey), false);
             let _ = ui_tx.send(BackendUpdate::RecordingStopped);
             let _ = ui_tx.send(BackendUpdate::Notice {
                 message: "録音をキャンセルしました".to_string(),
@@ -251,14 +245,7 @@ fn handle_backend_command(
                     *active_capture = None;
                     hotkey_mgr.set_recording_hotkeys_active(false);
                     if let Some(pcm) = session.stop_and_take_pcm() {
-                        finish_recognition_flow(
-                            session,
-                            &pcm,
-                            asr_mgr,
-                            tray,
-                            ui_tx,
-                            last_asr_used,
-                        );
+                        finish_recognition_flow(session, &pcm, asr_mgr, tray, ui_tx, last_asr_used);
                     } else {
                         let _ = ui_tx.send(BackendUpdate::RecordingStopped);
                     }
@@ -376,11 +363,15 @@ fn handle_backend_command(
         }
         DesktopCommand::UpdateVad(vad) => {
             let _ = session.update_vad(&vad);
-            let _ = ui_tx.send(BackendUpdate::VadConfigChanged(session.config().vad_state()));
+            let _ = ui_tx.send(BackendUpdate::VadConfigChanged(
+                session.config().vad_state(),
+            ));
         }
         DesktopCommand::ResetVad => {
             let _ = session.reset_vad();
-            let _ = ui_tx.send(BackendUpdate::VadConfigChanged(session.config().vad_state()));
+            let _ = ui_tx.send(BackendUpdate::VadConfigChanged(
+                session.config().vad_state(),
+            ));
             let _ = ui_tx.send(BackendUpdate::Notice {
                 message: "VAD 感度を既定値に戻しました".to_string(),
                 is_error: false,
@@ -397,10 +388,7 @@ fn handle_backend_command(
                     Ok(()) => {
                         tray.set_status(&format!("待機中 · キー {}", input.hotkey), false);
                         let _ = ui_tx.send(BackendUpdate::Notice {
-                            message: format!(
-                                "ショートカットを「{}」に設定しました",
-                                input.hotkey
-                            ),
+                            message: format!("ショートカットを「{}」に設定しました", input.hotkey),
                             is_error: false,
                         });
                     }
@@ -1420,12 +1408,9 @@ fn main() {
                         false
                     };
                     if !focused_existing {
-                        main_handle = open_main_window_async(
-                            cx,
-                            shadow_state.clone(),
-                            cmd_tx_reopen.clone(),
-                        )
-                        .await;
+                        main_handle =
+                            open_main_window_async(cx, shadow_state.clone(), cmd_tx_reopen.clone())
+                                .await;
                         if let Some(ref h) = main_handle {
                             if let Ok(mut guard) = main_window_id_set.lock() {
                                 *guard = Some(h.window_id());

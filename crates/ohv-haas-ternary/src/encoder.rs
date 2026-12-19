@@ -1006,10 +1006,10 @@ impl HaasEncoder {
                 }
             });
 
-        let mut out = self
-            .pre_encode
-            .out
-            .linear_batch(flat, self.pre_encode.out_bias.as_deref(), h);
+        let mut out =
+            self.pre_encode
+                .out
+                .linear_batch(flat, self.pre_encode.out_bias.as_deref(), h);
 
         let scale = self.pre_encode.scale;
         out.par_chunks_mut(4096).for_each(|chunk| {
@@ -2259,7 +2259,12 @@ unsafe fn conv2d_3x3_s2_4oc_c1_neon(
     ];
 
     let op0 = out_planes.as_mut_ptr();
-    let ops = [op0, op0.add(out_hw), op0.add(2 * out_hw), op0.add(3 * out_hw)];
+    let ops = [
+        op0,
+        op0.add(out_hw),
+        op0.add(2 * out_hw),
+        op0.add(3 * out_hw),
+    ];
     let w_slice = [&w4[0..9], &w4[9..18], &w4[18..27], &w4[27..36]];
 
     let ow_end = if w_out >= 2 && (w_out - 1) * 2 + 1 < w_in {
@@ -2872,9 +2877,9 @@ unsafe fn exp_f32x8_avx2(x: std::arch::x86_64::__m256) -> std::arch::x86_64::__m
     let bias127 = _mm256_set1_epi32(127);
 
     let xc = _mm256_max_ps(lo_clamp, _mm256_min_ps(hi_clamp, x));
-    let kf = _mm256_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(
-        _mm256_mul_ps(xc, log2e),
-    );
+    let kf = _mm256_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(_mm256_mul_ps(
+        xc, log2e,
+    ));
     let r = _mm256_fnmadd_ps(kf, ln2, xc);
     let poly = _mm256_fmadd_ps(
         r,
@@ -3010,13 +3015,7 @@ unsafe fn layer_norm_row_avx2(src: &[f32], weight: &[f32], bias: &[f32], dst: &m
     }
 }
 
-fn layer_norm(
-    x: &[f32],
-    seq_len: usize,
-    d_model: usize,
-    ln: &LayerNormWeights,
-    out: &mut [f32],
-) {
+fn layer_norm(x: &[f32], seq_len: usize, d_model: usize, ln: &LayerNormWeights, out: &mut [f32]) {
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     let use_avx2 = d_model >= 8
         && std::arch::is_x86_feature_detected!("avx2")
@@ -3172,19 +3171,8 @@ fn run_rel_pos_attn(
                 // disjoint column ranges `[h_off .. h_off + HEAD_DIM]` of `concat_buf`.
                 unsafe {
                     run_attn_head_avx2(
-                        q,
-                        k_h,
-                        v_h,
-                        p_h,
-                        bias_u,
-                        bias_v,
-                        seq_len,
-                        valid_j,
-                        d_model,
-                        h_off,
-                        scale,
-                        scores_4,
-                        dst_base.0,
+                        q, k_h, v_h, p_h, bias_u, bias_v, seq_len, valid_j, d_model, h_off, scale,
+                        scores_4, dst_base.0,
                     );
                 }
                 return;
@@ -3263,8 +3251,13 @@ fn run_rel_pos_attn(
             }
         });
 
-    attn.linear_out
-        .linear_batch_into(concat_buf, None, attn.bias_out.as_deref(), seq_len, attn_out);
+    attn.linear_out.linear_batch_into(
+        concat_buf,
+        None,
+        attn.bias_out.as_deref(),
+        seq_len,
+        attn_out,
+    );
     axpy_slice(x, attn_out, 1.0);
 }
 
@@ -3391,8 +3384,13 @@ fn run_conv_module(
     );
 
     // Pointwise conv2: [T, d_model] -> [T, d_model]
-    conv.pointwise_conv2
-        .linear_batch_into(dw_buf, None, conv.pw2_bias.as_deref(), seq_len, pw2_out);
+    conv.pointwise_conv2.linear_batch_into(
+        dw_buf,
+        None,
+        conv.pw2_bias.as_deref(),
+        seq_len,
+        pw2_out,
+    );
     axpy_slice(x, pw2_out, 1.0);
 }
 
@@ -3409,9 +3407,21 @@ unsafe fn dot128_avx2(a: *const f32, b: *const f32) -> f32 {
     let mut d = 0usize;
     while d < HEAD_DIM {
         s0 = _mm256_fmadd_ps(_mm256_loadu_ps(a.add(d)), _mm256_loadu_ps(b.add(d)), s0);
-        s1 = _mm256_fmadd_ps(_mm256_loadu_ps(a.add(d + 8)), _mm256_loadu_ps(b.add(d + 8)), s1);
-        s2 = _mm256_fmadd_ps(_mm256_loadu_ps(a.add(d + 16)), _mm256_loadu_ps(b.add(d + 16)), s2);
-        s3 = _mm256_fmadd_ps(_mm256_loadu_ps(a.add(d + 24)), _mm256_loadu_ps(b.add(d + 24)), s3);
+        s1 = _mm256_fmadd_ps(
+            _mm256_loadu_ps(a.add(d + 8)),
+            _mm256_loadu_ps(b.add(d + 8)),
+            s1,
+        );
+        s2 = _mm256_fmadd_ps(
+            _mm256_loadu_ps(a.add(d + 16)),
+            _mm256_loadu_ps(b.add(d + 16)),
+            s2,
+        );
+        s3 = _mm256_fmadd_ps(
+            _mm256_loadu_ps(a.add(d + 24)),
+            _mm256_loadu_ps(b.add(d + 24)),
+            s3,
+        );
         d += 32;
     }
     hsum256_ps(_mm256_add_ps(_mm256_add_ps(s0, s1), _mm256_add_ps(s2, s3)))
@@ -4170,7 +4180,9 @@ mod tests {
         let dw_bias: Vec<f32> = (0..d_model).map(|i| (i as f32) * 0.01 - 0.3).collect();
         let bn_weight: Vec<f32> = (0..d_model).map(|i| 0.8 + (i as f32) * 0.005).collect();
         let bn_bias: Vec<f32> = (0..d_model).map(|i| -0.1 + (i as f32) * 0.002).collect();
-        let bn_mean: Vec<f32> = (0..d_model).map(|i| ((i as f32) * 0.3).sin() * 0.5).collect();
+        let bn_mean: Vec<f32> = (0..d_model)
+            .map(|i| ((i as f32) * 0.3).sin() * 0.5)
+            .collect();
         let bn_var: Vec<f32> = (0..d_model).map(|i| 0.2 + (i as f32) * 0.03).collect();
 
         let (dw_kd_folded, fused_bias) = fold_depthwise_bn(
@@ -4453,7 +4465,9 @@ mod tests {
         let dw_bias: Vec<f32> = (0..d_model).map(|i| (i as f32) * 0.02 - 0.2).collect();
         let bn_weight: Vec<f32> = (0..d_model).map(|i| 0.7 + (i as f32) * 0.03).collect();
         let bn_bias: Vec<f32> = (0..d_model).map(|i| -0.15 + (i as f32) * 0.02).collect();
-        let bn_mean: Vec<f32> = (0..d_model).map(|i| ((i as f32) * 0.4).sin() * 0.3).collect();
+        let bn_mean: Vec<f32> = (0..d_model)
+            .map(|i| ((i as f32) * 0.4).sin() * 0.3)
+            .collect();
         let bn_var: Vec<f32> = (0..d_model).map(|i| 0.25 + (i as f32) * 0.05).collect();
 
         let (dw_kd, fused_bias) = fold_depthwise_bn(
@@ -4529,7 +4543,8 @@ mod tests {
                 let got = actual[t * d_model + c];
                 max_diff_unfolded = max_diff_unfolded.max((got - ref_unfolded).abs());
                 max_diff_subtract = max_diff_subtract.max((got - ref_subtract).abs());
-                max_diff_vs_offline = max_diff_vs_offline.max((got - offline[t * d_model + c]).abs());
+                max_diff_vs_offline =
+                    max_diff_vs_offline.max((got - offline[t * d_model + c]).abs());
             }
         }
         assert!(
