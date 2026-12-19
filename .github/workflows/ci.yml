@@ -193,6 +193,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+      - name: Export rustfmt patch for any remaining formatting drift
+        run: |
+          if ! cargo fmt --all -- --check; then
+            cargo fmt --all
+            git diff > /tmp/rustfmt.patch
+            git checkout -- .
+          else
+            : > /tmp/rustfmt.patch
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rustfmt-patch-${{ github.sha }}
+          path: /tmp/rustfmt.patch
+          retention-days: 7
       - name: Run unit tests for Haas v1.5 and speech.cpp FFI crates
         run: |
           cargo test -p ohv-haas-ternary -p ohv-speech-ffi -p ohv-mobile-ffi --locked --lib
@@ -249,15 +264,46 @@ jobs:
             "7336e3c5430803d504587f0365b16488f444116f6c6b8f087c57ceb62f0ab1c7" "/tmp/haas-v15/haas-ja-v1.5-ternary.safetensors" \
             "559901173f1b651fea2d6c776d3eef2b1b69a857b7a31cb7043a38c05c62443f" "/tmp/haas-v15/haas-ja-v1.5-q4.safetensors" \
             | sha256sum -c -
-      - name: Run real inference smoke on short.wav (Ternary & Q4)
+      - name: Fetch one real Google FLEURS ja_jp test WAV and reference
+        run: |
+          python3 - <<'PY'
+          import urllib.request, tarfile, pathlib, wave
+          out = pathlib.Path("/tmp/haas-v15")
+          out.mkdir(parents=True, exist_ok=True)
+          url = "https://huggingface.co/datasets/google/fleurs/resolve/main/data/ja_jp/audio/test.tar.gz"
+          req = urllib.request.Request(url, headers={"User-Agent": "curl/8.0"})
+          wav_name = None
+          with urllib.request.urlopen(req, timeout=30) as r:
+              with tarfile.open(fileobj=r, mode="r|gz") as tf:
+                  for m in tf:
+                      if m.isfile() and m.name.endswith(".wav"):
+                          wav_name = pathlib.Path(m.name).name
+                          data = tf.extractfile(m).read()
+                          (out / "sample.wav").write_bytes(data)
+                          break
+          assert wav_name, "no wav found in FLEURS archive"
+          with wave.open(str(out / "sample.wav"), "rb") as w:
+              print(f"FLEURS WAV={wav_name} ch={w.getnchannels()} width={w.getsampwidth()} sr={w.getframerate()} dur={w.getnframes()/w.getframerate():.2f}s")
+          tsv_url = "https://huggingface.co/datasets/google/fleurs/resolve/main/data/ja_jp/test.tsv"
+          tsv = urllib.request.urlopen(urllib.request.Request(tsv_url, headers={"User-Agent": "curl/8.0"}), timeout=30).read().decode("utf-8")
+          ref = ""
+          for line in tsv.splitlines():
+              parts = line.split("\t")
+              if len(parts) >= 3 and parts[1] == wav_name:
+                  ref = parts[2]
+                  break
+          (out / "sample.ref.txt").write_text(ref, encoding="utf-8")
+          print("REF:", ref)
+          PY
+      - name: Run real inference smoke on FLEURS ja_jp WAV (Ternary & Q4)
         run: |
           echo "=== Reference ==="
-          cat tests/corpus/short.ref.txt
+          cat /tmp/haas-v15/sample.ref.txt
           echo ""
           echo "=== Haas-ja-v1.5-Ternary ==="
-          target/release/examples/haas_bench --iters 2 --v15-smoke /tmp/haas-v15/haas-ja-v1.5-ternary.safetensors tests/corpus/short.wav
+          target/release/examples/haas_bench --iters 2 --v15-smoke /tmp/haas-v15/haas-ja-v1.5-ternary.safetensors /tmp/haas-v15/sample.wav
           echo "=== Haas-ja-v1.5-Q4 ==="
-          target/release/examples/haas_bench --iters 2 --v15-smoke /tmp/haas-v15/haas-ja-v1.5-q4.safetensors tests/corpus/short.wav
+          target/release/examples/haas_bench --iters 2 --v15-smoke /tmp/haas-v15/haas-ja-v1.5-q4.safetensors /tmp/haas-v15/sample.wav
 
   ui-check:
     name: Explicit UI diagnostics
