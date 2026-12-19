@@ -205,6 +205,60 @@ jobs:
           sudo apt-get install -y libasound2-dev pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libfreetype6-dev
           cargo test -p ohv-desktop --locked -- asr_worker::tests storage::tests
 
+  android-check:
+    name: Android Kotlin compile check
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - name: Compile Android debug Kotlin sources
+        working-directory: android
+        run: gradle :app:compileDebugKotlin --no-daemon
+
+  real-model-smoke:
+    name: Real Haas-ja-v1.5 Ternary & Q4 inference smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Build haas_bench release binary
+        run: cargo build --release -p ohv-haas-ternary --example haas_bench --locked
+      - name: Download and verify Haas-ja-v1.5 Ternary & Q4 weights
+        run: |
+          mkdir -p /tmp/haas-v15
+          curl -fsSL -o /tmp/haas-v15/haas-ja-v1.5-ternary.safetensors \
+            "https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.5-Ternary-4bit/resolve/main/output/haas-ja-ternary.safetensors"
+          curl -fsSL -o /tmp/haas-v15/haas-ja-v1.5-q4.safetensors \
+            "https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.5-Ternary-4bit/resolve/main/output/haas-ja-q4.safetensors"
+          printf '%s  %s\n' \
+            "7336e3c5430803d504587f0365b16488f444116f6c6b8f087c57ceb62f0ab1c7" "/tmp/haas-v15/haas-ja-v1.5-ternary.safetensors" \
+            "559901173f1b651fea2d6c776d3eef2b1b69a857b7a31cb7043a38c05c62443f" "/tmp/haas-v15/haas-ja-v1.5-q4.safetensors" \
+            | sha256sum -c -
+      - name: Run real inference smoke on short.wav (Ternary & Q4)
+        run: |
+          echo "=== Reference ==="
+          cat tests/corpus/short.ref.txt
+          echo ""
+          echo "=== Haas-ja-v1.5-Ternary ==="
+          target/release/examples/haas_bench --iters 2 --v15-smoke /tmp/haas-v15/haas-ja-v1.5-ternary.safetensors tests/corpus/short.wav
+          echo "=== Haas-ja-v1.5-Q4 ==="
+          target/release/examples/haas_bench --iters 2 --v15-smoke /tmp/haas-v15/haas-ja-v1.5-q4.safetensors tests/corpus/short.wav
+
   ui-check:
     name: Explicit UI diagnostics
     needs: build-and-test
