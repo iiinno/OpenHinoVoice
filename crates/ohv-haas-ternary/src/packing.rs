@@ -902,7 +902,7 @@ mod tests {
         }
 
         // Unaligned odd cols & odd width path (groups cross rows & byte boundaries).
-        let (u_rows, u_cols, u_width) = (3, 7, 5);
+        let (u_rows, u_cols, u_width): (usize, usize, usize) = (3, 7, 5);
         let u_total = u_rows * u_cols;
         let u_vals: Vec<i8> = (0..u_total)
             .map(|i| (((i * 5 + 1) % 16) as i8) - 8)
