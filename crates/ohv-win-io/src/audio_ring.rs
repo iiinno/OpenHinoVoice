@@ -121,7 +121,11 @@ impl StreamingDownsampler16k {
         while (self.phase as usize) < len {
             let idx = self.phase as usize;
             let frac = (self.phase - idx as f64) as f32;
-            let raw0 = if idx == 0 { self.last_sample } else { input[idx - 1] };
+            let raw0 = if idx == 0 {
+                self.last_sample
+            } else {
+                input[idx - 1]
+            };
             let raw1 = input[idx];
             let s0 = if raw0.is_finite() { raw0 } else { 0.0 };
             let s1 = if raw1.is_finite() { raw1 } else { 0.0 };
