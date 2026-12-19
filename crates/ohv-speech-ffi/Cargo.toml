@@ -3,7 +3,7 @@ name = "ohv-speech-ffi"
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-description = "Safe dynamic libloading FFI bindings, streaming Silero-VAD gate, and v1.0 model catalog for nyosegawa/speech.cpp v0.18.1"
+description = "Safe dynamic libloading FFI bindings, streaming Silero-VAD gate, and v1.0/v1.5 model catalog for nyosegawa/speech.cpp (C API 4.x / v0.18.1-v0.20.0+)"
 publish = false
 
 [dependencies]
