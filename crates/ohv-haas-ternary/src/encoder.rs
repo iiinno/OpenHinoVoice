@@ -4418,12 +4418,12 @@ mod tests {
         }
 
         // Non-zero offset (offset = 1), left = 1, chunk = 3, right = 1, n_frames = 7
-        // i=0: t=-1, cs=-2+1=-1 -> start=0, end=2
+        // i=0: t=-1, div_euclid(-1, 3)=-1, cs=-3+1=-2 -> start=0, end=1
         // i=1..=3: cs=1 -> start=0, end=4
         // i=4..=6: cs=4 -> start=3, end=7
         let m1 = streaming_masks(7, 1, 3, 1, 1);
         assert_eq!(m1.visible_start, vec![0, 0, 0, 0, 3, 3, 3]);
-        assert_eq!(m1.visible_end, vec![2, 4, 4, 4, 7, 7, 7]);
+        assert_eq!(m1.visible_end, vec![1, 4, 4, 4, 7, 7, 7]);
         for i in 0..7 {
             assert!(m1.visible_end[i] >= i);
             for j in 0..7 {
