@@ -265,7 +265,9 @@ pub fn handle_json_rpc_line(paths: &AppPaths, line: &str) -> Option<String> {
     let req: Value = match serde_json::from_str(trimmed) {
         Ok(v) => v,
         Err(err) => {
-            return Some(rpc_error(Value::Null, -32700, &format!("parse error: {err}")).to_string());
+            return Some(
+                rpc_error(Value::Null, -32700, &format!("parse error: {err}")).to_string(),
+            );
         }
     };
 
@@ -326,10 +328,8 @@ mod tests {
 
     fn temp_paths(label: &str) -> (PathBuf, AppPaths) {
         let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "ohv-mcp-test-{label}-{}-{seq}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("ohv-mcp-test-{label}-{}-{seq}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let paths = AppPaths::from_root(root.clone());
         (root, paths)
@@ -358,11 +358,9 @@ mod tests {
             "notifications must not emit responses"
         );
 
-        let list = handle_json_rpc_line(
-            &paths,
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
-        )
-        .expect("tools/list response");
+        let list =
+            handle_json_rpc_line(&paths, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+                .expect("tools/list response");
         let list_val: Value = serde_json::from_str(&list).unwrap();
         let names: Vec<&str> = list_val["result"]["tools"]
             .as_array()

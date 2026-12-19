@@ -9,9 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use ohv_format_fast::{
-    FastLexicon, FormatProfile, FormattingPipeline, LexiconEntry, Tier0Config,
-};
+use ohv_format_fast::{FastLexicon, FormatProfile, FormattingPipeline, LexiconEntry, Tier0Config};
 use ohv_speech_ffi::{HybridVadConfig, HybridVadGate, VadEvent};
 use ohv_ui_app::{
     DisplaySettingsState, FormatSettingsState, HistoryItem, InputSettingsState, ModelCardState,
@@ -21,8 +19,7 @@ use ohv_win_io::PcmRingBuffer;
 
 use crate::asr_worker::find_catalog_entry;
 use crate::storage::{
-    now_hms, unix_now_secs, AppConfig, AppPaths, ArchiveEntry, DEFAULT_MIC_LABEL,
-    MAX_HISTORY_ITEMS,
+    now_hms, unix_now_secs, AppConfig, AppPaths, ArchiveEntry, DEFAULT_MIC_LABEL, MAX_HISTORY_ITEMS,
 };
 
 pub const VAD_FRAME_SAMPLES: usize = 160;
