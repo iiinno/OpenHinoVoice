@@ -15,7 +15,22 @@ use crate::asr_worker::find_catalog_entry;
 
 pub const DEFAULT_MIC_LABEL: &str = "システム既定のマイク";
 pub const DEFAULT_MODEL_ID: &str = "haas-ja-v1.0:q4_k";
+pub const DEFAULT_TRANSCRIPT_MODE: &str = "verbatim";
+pub const DEFAULT_STREAM_CHUNK_FRAMES: usize = 2;
+pub const DEFAULT_STREAM_RIGHT_FRAMES: usize = 8;
 pub const MAX_HISTORY_ITEMS: usize = 200;
+
+fn default_transcript_mode() -> String {
+    DEFAULT_TRANSCRIPT_MODE.to_string()
+}
+
+fn default_stream_chunk_frames() -> usize {
+    DEFAULT_STREAM_CHUNK_FRAMES
+}
+
+fn default_stream_right_frames() -> usize {
+    DEFAULT_STREAM_RIGHT_FRAMES
+}
 
 static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -93,6 +108,14 @@ pub struct AppConfig {
     pub startup_sound: bool,
     pub edit_mode: bool,
     pub silero_enabled: bool,
+    #[serde(default = "default_transcript_mode")]
+    pub transcript_mode: String,
+    #[serde(default)]
+    pub haas_buffered_streaming: bool,
+    #[serde(default = "default_stream_chunk_frames")]
+    pub haas_stream_chunk_frames: usize,
+    #[serde(default = "default_stream_right_frames")]
+    pub haas_stream_right_frames: usize,
     pub segment: SegmentConfig,
     pub format: FormatConfig,
 }
@@ -123,6 +146,10 @@ impl Default for AppConfig {
             startup_sound: display.startup_sound,
             edit_mode: fmt.edit_mode,
             silero_enabled: true,
+            transcript_mode: default_transcript_mode(),
+            haas_buffered_streaming: false,
+            haas_stream_chunk_frames: default_stream_chunk_frames(),
+            haas_stream_right_frames: default_stream_right_frames(),
             segment: SegmentConfig::default(),
             format: FormatConfig::default(),
         }
@@ -146,6 +173,12 @@ impl AppConfig {
         self.volume = self.volume.min(100);
         self.max_recording_minutes = self.max_recording_minutes.clamp(1, 60);
         self.keep_worker_minutes = self.keep_worker_minutes.min(120);
+        self.transcript_mode = match self.transcript_mode.trim().to_ascii_lowercase().as_str() {
+            "intended" => "intended".to_string(),
+            _ => DEFAULT_TRANSCRIPT_MODE.to_string(),
+        };
+        self.haas_stream_chunk_frames = self.haas_stream_chunk_frames.clamp(1, 32);
+        self.haas_stream_right_frames = self.haas_stream_right_frames.min(64);
 
         let def_seg = SegmentConfig::default();
         self.segment.preroll_ms = if self.segment.preroll_ms.is_finite() {
@@ -572,5 +605,27 @@ mod tests {
             & 0o777;
         assert_eq!(mode, 0o600);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_config_defaults_v15_fields_and_sanitize_normalizes() {
+        let mut cfg: AppConfig = toml::from_str(r#"active_model_id = "haas-ja-v1.5-ternary""#)
+            .expect("parse legacy config");
+        assert_eq!(cfg.transcript_mode, "verbatim");
+        assert!(!cfg.haas_buffered_streaming);
+        assert_eq!(cfg.haas_stream_chunk_frames, 2);
+        assert_eq!(cfg.haas_stream_right_frames, 8);
+
+        cfg.transcript_mode = " INTENDED ".to_string();
+        cfg.haas_stream_chunk_frames = 0;
+        cfg.haas_stream_right_frames = 999;
+        cfg.sanitize();
+        assert_eq!(cfg.transcript_mode, "intended");
+        assert_eq!(cfg.haas_stream_chunk_frames, 1);
+        assert_eq!(cfg.haas_stream_right_frames, 64);
+
+        cfg.transcript_mode = "unknown".to_string();
+        cfg.sanitize();
+        assert_eq!(cfg.transcript_mode, "verbatim");
     }
 }
