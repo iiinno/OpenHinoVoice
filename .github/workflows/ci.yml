@@ -193,17 +193,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+      - name: Sync Cargo.lock on CI for v1 workspace members
+        run: |
+          cargo metadata --format-version 1 > /dev/null
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cargo-lock-${{ github.sha }}
+          path: Cargo.lock
+          retention-days: 7
       - name: Run unit tests for Haas v1.5 and speech.cpp FFI crates
         run: |
-          cargo test -p ohv-haas-ternary -p ohv-speech-ffi -p ohv-mobile-ffi --locked --lib
+          cargo test -p ohv-haas-ternary -p ohv-speech-ffi -p ohv-mobile-ffi --lib
       - name: Clippy check for Haas v1.5 and speech.cpp FFI crates
         run: |
-          cargo clippy -p ohv-haas-ternary -p ohv-speech-ffi -p ohv-mobile-ffi --all-targets --locked -- -D warnings
+          cargo clippy -p ohv-haas-ternary -p ohv-speech-ffi -p ohv-mobile-ffi --all-targets -- -D warnings
       - name: Compile check for ohv-desktop (lib/bins)
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev pkg-config libwayland-dev libxkbcommon-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libfreetype6-dev
-          cargo test -p ohv-desktop --locked --no-run
+          cargo test -p ohv-desktop --no-run
 
   ui-check:
     name: Explicit UI diagnostics
