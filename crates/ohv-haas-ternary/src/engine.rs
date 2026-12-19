@@ -1,4 +1,4 @@
-//! `HaasTernaryEngine` — end-to-end pure-Rust Haas-ja-v1.0-Ternary ASR inference engine
+//! `HaasTernaryEngine` — end-to-end pure-Rust Haas-ja v1.0/v1.5 Ternary & Q4 ASR inference engine
 //! (16 kHz Log-Mel frontend -> 24-layer FastConformer encoder -> 2-layer KDA predictor ->
 //! TDT greedy duration-skip decoder -> embedded SentencePiece tokenizer).
 
@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use thiserror::Error;
 
-use crate::decoder::{DecoderScratch, HaasDecoder};
-use crate::encoder::{EncoderScratchpad, HaasEncoder};
+use crate::decoder::{DecoderScratch, HaasDecoder, TranscriptMode};
+use crate::encoder::{EncoderScratchpad, HaasEncoder, SpeakerVoiceprint, StreamConfig};
 use crate::frontend::{
     segment_audio_ranges, FrontendScratchpad, HaasFrontend, MIN_SAMPLES, N_FFT, SAMPLE_RATE,
     WIN_LENGTH,
@@ -177,7 +177,7 @@ pub fn segment_audio(pcm_16k: &[f32]) -> Vec<(usize, usize)> {
     segment_audio_ranges(pcm_16k)
 }
 
-/// End-to-end pure-Rust Haas-ja-v1.0-Ternary inference engine.
+/// End-to-end pure-Rust Haas-ja v1.0/v1.5 Ternary & Q4 inference engine.
 pub struct HaasTernaryEngine {
     frontend: HaasFrontend,
     encoder: HaasEncoder,
@@ -185,6 +185,8 @@ pub struct HaasTernaryEngine {
     tokenizer: SentencePieceTokenizer,
     scratch: Mutex<EngineScratchpad>,
     stats: EngineStats,
+    mode: TranscriptMode,
+    speaker_voiceprint: Option<SpeakerVoiceprint>,
 }
 
 impl HaasTernaryEngine {
@@ -271,7 +273,7 @@ impl HaasTernaryEngine {
 
         let stats = EngineStats {
             mmap_bytes,
-            quantized_tensor_count: 0,
+            quantized_tensor_count: weights.quantized_tensor_count(),
             vocab_size: tokenizer.vocab_size(),
             load_ms: t0.elapsed().as_secs_f32() * 1000.0,
         };
@@ -283,6 +285,8 @@ impl HaasTernaryEngine {
             tokenizer,
             scratch,
             stats,
+            mode: TranscriptMode::Verbatim,
+            speaker_voiceprint: None,
         })
     }
 
@@ -306,12 +310,85 @@ impl HaasTernaryEngine {
         &self.tokenizer
     }
 
-    /// Transcribes 16 kHz mono `f32` PCM audio end-to-end.
+    /// Returns the currently selected default [`TranscriptMode`] for [`Self::transcribe`].
+    pub fn mode(&self) -> TranscriptMode {
+        self.mode
+    }
+
+    /// Sets the default [`TranscriptMode`] used by [`Self::transcribe`] and streaming sessions
+    /// that do not override mode explicitly.
+    pub fn set_mode(&mut self, mode: TranscriptMode) -> Result<(), HaasError> {
+        if mode == TranscriptMode::Intended && !self.decoder.supports_intended_mode() {
+            return Err(HaasError::InferenceError(
+                "model archive does not carry mode_tags.prednet_term".into(),
+            ));
+        }
+        self.mode = mode;
+        Ok(())
+    }
+
+    /// Returns `true` when the loaded model supports [`TranscriptMode::Intended`].
+    pub fn supports_intended_mode(&self) -> bool {
+        self.decoder.supports_intended_mode()
+    }
+
+    /// Returns `true` when the loaded model supports Focus Mode FiLM speaker conditioning.
+    pub fn supports_speaker_conditioning(&self) -> bool {
+        self.encoder.supports_speaker_conditioning()
+    }
+
+    /// Returns the currently configured Focus Mode speaker voiceprint, if any.
+    pub fn speaker_voiceprint(&self) -> Option<&SpeakerVoiceprint> {
+        self.speaker_voiceprint.as_ref()
+    }
+
+    /// Configures or clears the Focus Mode FiLM speaker voiceprint (192-d ReDimNet2-B6 embedding).
+    ///
+    /// Note: The `haas-ja-speaker.safetensors` embedder is not yet uploaded on StudioYebisu's
+    /// Hugging Face repository, so callers supply precomputed 192-d `f32` voiceprints directly.
+    pub fn set_speaker_voiceprint(
+        &mut self,
+        vp: Option<SpeakerVoiceprint>,
+    ) -> Result<(), HaasError> {
+        if vp.is_some() && !self.encoder.supports_speaker_conditioning() {
+            return Err(HaasError::InferenceError(
+                "model archive does not carry speaker_modulation.proj.0.{weight,bias}".into(),
+            ));
+        }
+        self.speaker_voiceprint = vp;
+        Ok(())
+    }
+
+    fn validate_request(&self, mode: TranscriptMode) -> Result<(), HaasError> {
+        if mode == TranscriptMode::Intended && !self.decoder.supports_intended_mode() {
+            return Err(HaasError::InferenceError(
+                "model archive does not carry mode_tags.prednet_term".into(),
+            ));
+        }
+        if self.speaker_voiceprint.is_some() && !self.encoder.supports_speaker_conditioning() {
+            return Err(HaasError::InferenceError(
+                "model archive does not carry speaker_modulation.proj.0.{weight,bias}".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Transcribes 16 kHz mono `f32` PCM audio end-to-end using the engine's current [`TranscriptMode`].
     ///
     /// Empty or all-silent inputs return an empty transcript cleanly. Short non-silent
     /// clips (< 480 samples) are zero-padded to `MIN_SAMPLES` by the frontend. Audio longer
     /// than 30 seconds is segmented at minimum-energy windows via [`segment_audio`].
     pub fn transcribe(&self, pcm_16k: &[f32]) -> Result<HaasTranscript, HaasError> {
+        self.transcribe_with_mode(pcm_16k, self.mode)
+    }
+
+    /// Transcribes 16 kHz mono `f32` PCM audio end-to-end with an explicit [`TranscriptMode`].
+    pub fn transcribe_with_mode(
+        &self,
+        pcm_16k: &[f32],
+        mode: TranscriptMode,
+    ) -> Result<HaasTranscript, HaasError> {
+        self.validate_request(mode)?;
         let t0 = Instant::now();
         let audio_duration_secs = pcm_16k.len() as f64 / SAMPLE_RATE as f64;
 
@@ -346,22 +423,134 @@ impl HaasTernaryEngine {
                 continue;
             }
             let mel = self.frontend.extract(chunk, &mut scratch.frontend);
-            let (enc_proj, out_len) = self
-                .encoder
-                .encode_mel_features_with_scratch(&mel, &mut scratch.encoder)?;
+            let (enc_proj, out_len) = self.encoder.encode_mel_features_with_options(
+                &mel,
+                None,
+                self.speaker_voiceprint.as_ref(),
+                &mut scratch.encoder,
+            )?;
             if out_len == 0 {
                 continue;
             }
-            let tokens = self.decoder.decode_greedy_with_scratch(
+            let tokens = self.decoder.decode_greedy_with_mode_and_scratch(
                 &enc_proj,
                 out_len,
+                mode,
                 &mut scratch.decoder,
-            );
+            )?;
             let chunk_text = self.tokenizer.decode(&tokens);
             if !chunk_text.is_empty() {
                 chunk_texts.push(chunk_text);
             }
             all_tokens.extend(tokens);
+        }
+
+        drop(scratch);
+
+        let text = chunk_texts.concat();
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let rtf = if audio_duration_secs > 0.0 {
+            (elapsed_ms / 1000.0) / audio_duration_secs
+        } else {
+            0.0
+        };
+
+        Ok(HaasTranscript {
+            text,
+            token_ids: all_tokens,
+            elapsed_ms,
+            audio_duration_secs,
+            rtf,
+        })
+    }
+
+    /// Transcribes 16 kHz mono `f32` PCM audio using Haas-ja-v1.5 buffered streaming masks
+    /// (attention visibility window + depthwise-conv future-leak correction) and chunk-by-chunk
+    /// TDT decoding with persistent recurrent state and `carry_t` duration carry-over,
+    /// mirroring `haas.py::stream_transcribe`.
+    pub fn transcribe_buffered_streaming(
+        &self,
+        pcm_16k: &[f32],
+        cfg: StreamConfig,
+        mode: TranscriptMode,
+    ) -> Result<HaasTranscript, HaasError> {
+        if cfg.chunk_frames == 0 {
+            return Err(HaasError::InferenceError(
+                "stream chunk_frames must be > 0".into(),
+            ));
+        }
+        self.validate_request(mode)?;
+        let t0 = Instant::now();
+        let audio_duration_secs = pcm_16k.len() as f64 / SAMPLE_RATE as f64;
+
+        if pcm_16k.is_empty() || pcm_16k.iter().all(|&s| s == 0.0) {
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let rtf = if audio_duration_secs > 0.0 {
+                (elapsed_ms / 1000.0) / audio_duration_secs
+            } else {
+                0.0
+            };
+            return Ok(HaasTranscript {
+                text: String::new(),
+                token_ids: Vec::new(),
+                elapsed_ms,
+                audio_duration_secs,
+                rtf,
+            });
+        }
+
+        let segments = segment_audio(pcm_16k);
+        let mut all_tokens: Vec<usize> = Vec::new();
+        let mut chunk_texts: Vec<String> = Vec::with_capacity(segments.len());
+        let joint_dim = self.decoder.joint_dim();
+
+        let mut scratch = self
+            .scratch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        for (start, end) in segments {
+            let chunk = &pcm_16k[start..end];
+            if chunk.is_empty() || chunk.iter().all(|&s| s == 0.0) {
+                continue;
+            }
+            let mel = self.frontend.extract(chunk, &mut scratch.frontend);
+            let (enc_proj, out_len) = self.encoder.encode_mel_features_with_options(
+                &mel,
+                Some((cfg, 0)),
+                self.speaker_voiceprint.as_ref(),
+                &mut scratch.encoder,
+            )?;
+            if out_len == 0 {
+                continue;
+            }
+
+            self.decoder
+                .init_stream_scratch(mode, &mut scratch.decoder)?;
+            let mut carry_t = 0usize;
+            let mut seg_tokens: Vec<usize> = Vec::new();
+            let mut pos = 0usize;
+            while pos < out_len {
+                let win_end = (pos + cfg.chunk_frames).min(out_len);
+                let chunk_len = win_end - pos;
+                let chunk_enc = &enc_proj[pos * joint_dim..win_end * joint_dim];
+                let (tokens, next_carry) = self.decoder.decode_chunk_with_mode_and_scratch(
+                    chunk_enc,
+                    chunk_len,
+                    carry_t,
+                    mode,
+                    &mut scratch.decoder,
+                )?;
+                carry_t = next_carry;
+                seg_tokens.extend(tokens);
+                pos = win_end;
+            }
+
+            let seg_text = self.tokenizer.decode(&seg_tokens);
+            if !seg_text.is_empty() {
+                chunk_texts.push(seg_text);
+            }
+            all_tokens.extend(seg_tokens);
         }
 
         drop(scratch);
@@ -504,6 +693,7 @@ pub fn find_stable_pause_boundary(uncommitted_pcm: &[f32]) -> Option<usize> {
 /// ~0 ms when only trailing silence (`<= 350 ms`) arrived after the last partial tick.
 #[derive(Debug, Default, Clone)]
 pub struct HaasStreamingSession {
+    mode: Option<TranscriptMode>,
     committed_offset: usize,
     committed_text: String,
     committed_tokens: Vec<usize>,
@@ -513,12 +703,28 @@ pub struct HaasStreamingSession {
 }
 
 impl HaasStreamingSession {
-    /// Creates an empty streaming session.
+    /// Creates an empty streaming session that inherits `engine.mode()` unless overridden.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Resets all committed prefix state for a new utterance.
+    /// Returns the explicit mode override for this session, or `None` if inheriting `engine.mode()`.
+    pub fn mode(&self) -> Option<TranscriptMode> {
+        self.mode
+    }
+
+    /// Sets an explicit [`TranscriptMode`] override for this session.
+    ///
+    /// Clears committed prefix state when the override changes so verbatim and intended
+    /// segments are never mixed inside a single utterance.
+    pub fn set_mode(&mut self, mode: TranscriptMode) {
+        if self.mode != Some(mode) {
+            self.mode = Some(mode);
+            self.reset();
+        }
+    }
+
+    /// Resets all committed prefix state for a new utterance (preserving any mode override).
     pub fn reset(&mut self) {
         self.committed_offset = 0;
         self.committed_text.clear();
@@ -539,6 +745,8 @@ impl HaasStreamingSession {
         engine: &HaasTernaryEngine,
         full_pcm_16k: &[f32],
     ) -> Result<StreamingPartial, HaasError> {
+        let mode = self.mode.unwrap_or_else(|| engine.mode());
+        engine.validate_request(mode)?;
         let t0 = Instant::now();
         if full_pcm_16k.len() < self.committed_offset {
             self.reset();
@@ -550,7 +758,7 @@ impl HaasStreamingSession {
             let abs_split = self.committed_offset + rel_split;
             let clause = &full_pcm_16k[self.committed_offset..abs_split];
             if clause.len() >= MIN_SAMPLES && pcm_rms(clause) >= 0.002 {
-                let res = engine.transcribe(clause)?;
+                let res = engine.transcribe_with_mode(clause, mode)?;
                 if !res.text.is_empty() {
                     self.committed_text.push_str(&res.text);
                 }
@@ -562,7 +770,7 @@ impl HaasStreamingSession {
         // Decode only the active uncommitted tail.
         let tail = &full_pcm_16k[self.committed_offset..];
         if tail.len() >= MIN_SAMPLES && pcm_rms(tail) >= 0.002 {
-            let res = engine.transcribe(tail)?;
+            let res = engine.transcribe_with_mode(tail, mode)?;
             self.last_tail_text = res.text;
             self.last_tail_tokens = res.token_ids;
         } else {
@@ -592,6 +800,8 @@ impl HaasStreamingSession {
         engine: &HaasTernaryEngine,
         full_pcm_16k: &[f32],
     ) -> Result<HaasTranscript, HaasError> {
+        let mode = self.mode.unwrap_or_else(|| engine.mode());
+        engine.validate_request(mode)?;
         let t0 = Instant::now();
         let audio_duration_secs = full_pcm_16k.len() as f64 / SAMPLE_RATE as f64;
 
@@ -636,7 +846,7 @@ impl HaasStreamingSession {
         let mut text = self.committed_text.clone();
         let mut token_ids = self.committed_tokens.clone();
         if tail.len() >= MIN_SAMPLES && !tail.iter().all(|&s| s == 0.0) {
-            let res = engine.transcribe(tail)?;
+            let res = engine.transcribe_with_mode(tail, mode)?;
             text.push_str(&res.text);
             token_ids.extend(res.token_ids);
         }
@@ -816,5 +1026,88 @@ mod tests {
         assert!(sess.committed_text.is_empty());
         assert!(sess.committed_tokens.is_empty());
         assert_eq!(sess.last_partial_len, 0);
+    }
+
+    #[test]
+    fn transcript_mode_from_str_name_parses_case_insensitively() {
+        assert_eq!(TranscriptMode::default(), TranscriptMode::Verbatim);
+        assert_eq!(TranscriptMode::Verbatim.as_str(), "verbatim");
+        assert_eq!(TranscriptMode::Intended.as_str(), "intended");
+
+        assert_eq!(
+            TranscriptMode::from_str_name("verbatim"),
+            Some(TranscriptMode::Verbatim)
+        );
+        assert_eq!(
+            TranscriptMode::from_str_name("  VeRbAtIm "),
+            Some(TranscriptMode::Verbatim)
+        );
+        assert_eq!(
+            TranscriptMode::from_str_name("intended"),
+            Some(TranscriptMode::Intended)
+        );
+        assert_eq!(
+            TranscriptMode::from_str_name(" INTENDED\t"),
+            Some(TranscriptMode::Intended)
+        );
+        assert_eq!(TranscriptMode::from_str_name(""), None);
+        assert_eq!(TranscriptMode::from_str_name("unknown"), None);
+    }
+
+    #[test]
+    fn speaker_voiceprint_validates_and_normalizes() {
+        use crate::encoder::SPEAKER_EMBED_DIM;
+
+        assert!(SpeakerVoiceprint::from_slice(&[]).is_err());
+        assert!(SpeakerVoiceprint::from_slice(&[1.0; SPEAKER_EMBED_DIM - 1]).is_err());
+        assert!(SpeakerVoiceprint::from_slice(&[1.0; SPEAKER_EMBED_DIM + 1]).is_err());
+
+        let mut bad_nan = [1.0_f32; SPEAKER_EMBED_DIM];
+        bad_nan[7] = f32::NAN;
+        assert!(SpeakerVoiceprint::from_slice(&bad_nan).is_err());
+
+        let mut bad_inf = [1.0_f32; SPEAKER_EMBED_DIM];
+        bad_inf[3] = f32::INFINITY;
+        assert!(SpeakerVoiceprint::from_slice(&bad_inf).is_err());
+
+        assert!(SpeakerVoiceprint::from_slice(&[0.0; SPEAKER_EMBED_DIM]).is_err());
+        assert!(SpeakerVoiceprint::from_slice(&[1e-8; SPEAKER_EMBED_DIM]).is_err());
+
+        let raw: Vec<f32> = (0..SPEAKER_EMBED_DIM)
+            .map(|i| (i as f32 + 1.0) * 0.25)
+            .collect();
+        let vp = SpeakerVoiceprint::from_slice(&raw).unwrap();
+        let norm_sq: f64 = vp.as_slice().iter().map(|&v| (v as f64) * (v as f64)).sum();
+        assert!((norm_sq.sqrt() - 1.0).abs() < 1e-5);
+
+        let mut bytes = Vec::with_capacity(SPEAKER_EMBED_DIM * 4);
+        for &v in &raw {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        assert!(SpeakerVoiceprint::from_f32_bytes(&bytes[..bytes.len() - 1]).is_err());
+        assert!(SpeakerVoiceprint::from_f32_bytes(&[0u8; 4]).is_err());
+        let vp_from_bytes = SpeakerVoiceprint::from_f32_bytes(&bytes).unwrap();
+        assert_eq!(vp_from_bytes, vp);
+    }
+
+    #[test]
+    fn stream_config_default_and_session_set_mode() {
+        let cfg = StreamConfig::default();
+        assert_eq!(cfg.left_context_frames, 70);
+        assert_eq!(cfg.chunk_frames, 2);
+        assert_eq!(cfg.right_context_frames, 8);
+
+        let mut sess = HaasStreamingSession::new();
+        assert_eq!(sess.mode(), None);
+        sess.committed_offset = 16_000;
+        sess.committed_text.push_str("前");
+        sess.set_mode(TranscriptMode::Intended);
+        assert_eq!(sess.mode(), Some(TranscriptMode::Intended));
+        assert_eq!(sess.committed_samples(), 0);
+        assert!(sess.committed_text.is_empty());
+        sess.committed_offset = 8_000;
+        sess.reset();
+        assert_eq!(sess.committed_samples(), 0);
+        assert_eq!(sess.mode(), Some(TranscriptMode::Intended));
     }
 }

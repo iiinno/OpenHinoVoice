@@ -1,9 +1,39 @@
 //! 2-layer Kimi Delta Attention (KDA) linear-RNN Predictor + TDT Joint + Greedy
-//! Duration-Skip Decoder matching `StudioYebisu-ship-it/Haas-ja-v1.0-Ternary/haas.py`.
+//! Duration-Skip Decoder matching `StudioYebisu-ship-it/Haas-ja-v1.0-Ternary` and
+//! `Haas-ja-v1.5-Ternary-4bit` (`haas.py`).
 
 use crate::tokenizer::{BLANK_ID, VOCAB_SIZE};
 use crate::weights::{HaasWeights, LinearWeight};
 use crate::HaasError;
+
+/// Transcription style selector for Haas-ja-v1.5 models carrying `mode_tags.prednet_term`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TranscriptMode {
+    /// Faithful verbatim transcript (default; supported by both v1.0 and v1.5).
+    #[default]
+    Verbatim,
+    /// Intended / disfluency-cleaned transcript (requires v1.5 `mode_tags.prednet_term`).
+    Intended,
+}
+
+impl TranscriptMode {
+    /// Returns the canonical lowercase mode identifier (`"verbatim"` or `"intended"`).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Verbatim => "verbatim",
+            Self::Intended => "intended",
+        }
+    }
+
+    /// Parses a mode name case-insensitively after trimming surrounding ASCII/Unicode whitespace.
+    pub fn from_str_name(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "verbatim" => Some(Self::Verbatim),
+            "intended" => Some(Self::Intended),
+            _ => None,
+        }
+    }
+}
 
 /// Number of KDA recurrent predictor layers in `Haas-ja-v1.0-Ternary`.
 pub const KDA_NUM_LAYERS: usize = 2;
@@ -1825,6 +1855,7 @@ pub struct HaasDecoder {
     embed: Vec<f32>,
     embed_vocab: usize,
     d_pred: usize,
+    mode_tag_intended: Option<Vec<f32>>,
     layers: Vec<KdaLayer>,
     final_norm_weight: Vec<f32>,
     final_norm_bias: Option<Vec<f32>>,
@@ -1858,6 +1889,16 @@ impl HaasDecoder {
                 embed.len(),
                 embed_vocab * d_pred
             )));
+        }
+
+        let mode_tag_intended = weights.mode_tag_intended()?;
+        if let Some(ref tag) = mode_tag_intended {
+            if tag.len() != d_pred {
+                return Err(HaasError::ShapeMismatch(format!(
+                    "mode_tags.prednet_term len {}, expected d_pred ({d_pred})",
+                    tag.len()
+                )));
+            }
         }
 
         let mut layers = Vec::with_capacity(KDA_NUM_LAYERS);
@@ -1901,6 +1942,7 @@ impl HaasDecoder {
             embed,
             embed_vocab,
             d_pred,
+            mode_tag_intended,
             layers,
             final_norm_weight,
             final_norm_bias,
@@ -1920,6 +1962,24 @@ impl HaasDecoder {
         self.joint_dim
     }
 
+    /// Returns `true` when the loaded archive carries `mode_tags.prednet_term` for
+    /// [`TranscriptMode::Intended`].
+    pub fn supports_intended_mode(&self) -> bool {
+        self.mode_tag_intended.is_some()
+    }
+
+    fn resolve_mode_tag(&self, mode: TranscriptMode) -> Result<Option<&[f32]>, HaasError> {
+        match mode {
+            TranscriptMode::Verbatim => Ok(None),
+            TranscriptMode::Intended => match self.mode_tag_intended.as_deref() {
+                Some(tag) => Ok(Some(tag)),
+                None => Err(HaasError::InferenceError(
+                    "model archive does not carry mode_tags.prednet_term".into(),
+                )),
+            },
+        }
+    }
+
     /// Creates a fresh zero-initialized `KdaState` matching this decoder's layer geometry.
     pub fn new_state(&self) -> KdaState {
         let layers = self
@@ -1935,11 +1995,33 @@ impl HaasDecoder {
         DecoderScratch::for_decoder(self)
     }
 
-    fn step_predictor_into(&self, token_id: usize, scratch: &mut DecoderScratch) {
+    /// Resets `scratch` and runs the initial `BLANK_ID` predictor step for chunked streaming.
+    pub fn init_stream_scratch(
+        &self,
+        mode: TranscriptMode,
+        scratch: &mut DecoderScratch,
+    ) -> Result<(), HaasError> {
+        let mode_tag = self.resolve_mode_tag(mode)?;
+        scratch.reset();
+        self.step_predictor_into(BLANK_ID, mode_tag, scratch);
+        Ok(())
+    }
+
+    fn step_predictor_into(
+        &self,
+        token_id: usize,
+        mode_tag: Option<&[f32]>,
+        scratch: &mut DecoderScratch,
+    ) {
         let clamped_id = token_id.min(self.embed_vocab - 1);
         scratch
             .x
             .copy_from_slice(&self.embed[clamped_id * self.d_pred..(clamped_id + 1) * self.d_pred]);
+        if let Some(tag) = mode_tag {
+            for (xi, &ti) in scratch.x.iter_mut().zip(tag.iter()) {
+                *xi += ti;
+            }
+        }
 
         for (layer, layer_state) in self.layers.iter().zip(scratch.state.layers.iter_mut()) {
             layer.step_with_scratch(
@@ -1977,29 +2059,42 @@ impl HaasDecoder {
         );
     }
 
-    /// Advances the 2-layer KDA predictor by one token and projects into the joint space.
+    /// Advances the 2-layer KDA predictor by one token (in [`TranscriptMode::Verbatim`])
+    /// and projects into the joint space.
     pub fn step_predictor(&self, token_id: usize, state: &mut KdaState) -> Vec<f32> {
         let mut scratch = self.new_scratch();
         std::mem::swap(&mut scratch.state, state);
-        self.step_predictor_into(token_id, &mut scratch);
+        self.step_predictor_into(token_id, None, &mut scratch);
         std::mem::swap(&mut scratch.state, state);
         scratch.pred
     }
 
-    /// Runs TDT greedy duration-skip decoding using a caller-supplied reusable `DecoderScratch`
-    /// with zero per-step heap allocations.
-    pub fn decode_greedy_with_scratch(
+    /// Advances the 2-layer KDA predictor by one token with an explicit [`TranscriptMode`].
+    pub fn step_predictor_with_mode(
+        &self,
+        token_id: usize,
+        mode: TranscriptMode,
+        state: &mut KdaState,
+    ) -> Result<Vec<f32>, HaasError> {
+        let mode_tag = self.resolve_mode_tag(mode)?;
+        let mut scratch = self.new_scratch();
+        std::mem::swap(&mut scratch.state, state);
+        self.step_predictor_into(token_id, mode_tag, &mut scratch);
+        std::mem::swap(&mut scratch.state, state);
+        Ok(scratch.pred)
+    }
+
+    fn decode_frames_inner(
         &self,
         enc_proj: &[f32],
-        out_len: usize,
+        frame_count: usize,
+        start_t: usize,
+        mode_tag: Option<&[f32]>,
         scratch: &mut DecoderScratch,
-    ) -> Vec<usize> {
-        if out_len == 0 || enc_proj.is_empty() {
-            return Vec::new();
-        }
+    ) -> (Vec<usize>, usize) {
         assert!(
-            enc_proj.len() >= out_len * self.joint_dim,
-            "decode_greedy enc_proj len {} < out_len ({out_len}) * joint_dim ({})",
+            enc_proj.len() >= frame_count * self.joint_dim,
+            "decode_greedy enc_proj len {} < frame_count ({frame_count}) * joint_dim ({})",
             enc_proj.len(),
             self.joint_dim
         );
@@ -2010,18 +2105,10 @@ impl HaasDecoder {
         let mut steps = 0usize;
 
         let token_vocab_plus_blank = VOCAB_SIZE + 1;
-        scratch.reset();
-        if prof {
-            let s = std::time::Instant::now();
-            self.step_predictor_into(BLANK_ID, scratch);
-            pred_kda_ms += s.elapsed().as_secs_f64() * 1e3;
-        } else {
-            self.step_predictor_into(BLANK_ID, scratch);
-        }
-        let mut tokens: Vec<usize> = Vec::with_capacity(out_len / 2 + 8);
+        let mut tokens: Vec<usize> = Vec::with_capacity(frame_count / 2 + 8);
 
-        let mut t = 0usize;
-        while t < out_len {
+        let mut t = start_t;
+        while t < frame_count {
             let enc_t = &enc_proj[t * self.joint_dim..(t + 1) * self.joint_dim];
             let mut emitted_this_frame = 0usize;
 
@@ -2061,10 +2148,10 @@ impl HaasDecoder {
                     tokens.push(token);
                     if prof {
                         let s = std::time::Instant::now();
-                        self.step_predictor_into(token, scratch);
+                        self.step_predictor_into(token, mode_tag, scratch);
                         pred_kda_ms += s.elapsed().as_secs_f64() * 1e3;
                     } else {
-                        self.step_predictor_into(token, scratch);
+                        self.step_predictor_into(token, mode_tag, scratch);
                     }
                     emitted_this_frame += 1;
                     if dur > 0 || emitted_this_frame >= MAX_SYMBOLS_PER_FRAME {
@@ -2085,17 +2172,88 @@ impl HaasDecoder {
             );
         }
 
-        tokens
+        (tokens, t)
+    }
+
+    /// Runs TDT greedy duration-skip decoding (in [`TranscriptMode::Verbatim`]) using a
+    /// caller-supplied reusable `DecoderScratch` with zero per-step heap allocations.
+    pub fn decode_greedy_with_scratch(
+        &self,
+        enc_proj: &[f32],
+        out_len: usize,
+        scratch: &mut DecoderScratch,
+    ) -> Vec<usize> {
+        if out_len == 0 || enc_proj.is_empty() {
+            return Vec::new();
+        }
+        scratch.reset();
+        self.step_predictor_into(BLANK_ID, None, scratch);
+        self.decode_frames_inner(enc_proj, out_len, 0, None, scratch)
+            .0
+    }
+
+    /// Runs TDT greedy duration-skip decoding with an explicit [`TranscriptMode`] and reusable
+    /// `DecoderScratch`.
+    pub fn decode_greedy_with_mode_and_scratch(
+        &self,
+        enc_proj: &[f32],
+        out_len: usize,
+        mode: TranscriptMode,
+        scratch: &mut DecoderScratch,
+    ) -> Result<Vec<usize>, HaasError> {
+        let mode_tag = self.resolve_mode_tag(mode)?;
+        if out_len == 0 || enc_proj.is_empty() {
+            return Ok(Vec::new());
+        }
+        scratch.reset();
+        self.step_predictor_into(BLANK_ID, mode_tag, scratch);
+        Ok(self
+            .decode_frames_inner(enc_proj, out_len, 0, mode_tag, scratch)
+            .0)
+    }
+
+    /// Decodes one streaming chunk of TDT frames `[chunk_len, joint_dim]` starting at
+    /// relative frame index `start_t` while preserving recurrent KDA state inside `scratch`.
+    ///
+    /// Call [`Self::init_stream_scratch`] once before the first chunk of an utterance.
+    /// Returns `(emitted_tokens, carry_t)` where `carry_t = t.saturating_sub(chunk_len)`.
+    pub fn decode_chunk_with_mode_and_scratch(
+        &self,
+        enc_proj: &[f32],
+        chunk_len: usize,
+        start_t: usize,
+        mode: TranscriptMode,
+        scratch: &mut DecoderScratch,
+    ) -> Result<(Vec<usize>, usize), HaasError> {
+        let mode_tag = self.resolve_mode_tag(mode)?;
+        if chunk_len == 0 || enc_proj.is_empty() {
+            return Ok((Vec::new(), start_t));
+        }
+        let (tokens, t) =
+            self.decode_frames_inner(enc_proj, chunk_len, start_t, mode_tag, scratch);
+        Ok((tokens, t.saturating_sub(chunk_len)))
     }
 
     /// Runs TDT greedy duration-skip decoding over projected encoder frames `enc_proj`
-    /// (`[out_len, joint_dim]`) and returns emitted non-blank SentencePiece token IDs.
+    /// (`[out_len, joint_dim]`) in [`TranscriptMode::Verbatim`].
     pub fn decode_greedy(&self, enc_proj: &[f32], out_len: usize) -> Vec<usize> {
         if out_len == 0 || enc_proj.is_empty() {
             return Vec::new();
         }
         let mut scratch = self.new_scratch();
         self.decode_greedy_with_scratch(enc_proj, out_len, &mut scratch)
+    }
+
+    /// Runs TDT greedy duration-skip decoding over projected encoder frames `enc_proj`
+    /// (`[out_len, joint_dim]`) with an explicit [`TranscriptMode`].
+    pub fn decode_greedy_with_mode(
+        &self,
+        enc_proj: &[f32],
+        out_len: usize,
+        mode: TranscriptMode,
+    ) -> Result<Vec<usize>, HaasError> {
+        let mut scratch = self.new_scratch();
+        self.decode_greedy_with_mode_and_scratch(enc_proj, out_len, mode, &mut scratch)
     }
 }
 
@@ -2293,6 +2451,7 @@ mod tests {
             embed: vec![0.0f32; (VOCAB_SIZE + 1) * 2],
             embed_vocab: VOCAB_SIZE + 1,
             d_pred: 2,
+            mode_tag_intended: None,
             layers: Vec::new(),
             final_norm_weight: vec![1.0, 1.0],
             final_norm_bias: None,
@@ -2399,5 +2558,128 @@ mod tests {
                 y_simd[i]
             );
         }
+    }
+
+    #[test]
+    fn intended_mode_adds_mode_tag_and_errors_when_missing() {
+        let d_pred = 4;
+        let joint_dim = 4;
+        let out_rows = (VOCAB_SIZE + 1) + TDT_NUM_DURATIONS;
+        let mut eye = vec![0.0_f32; joint_dim * d_pred];
+        for i in 0..joint_dim {
+            eye[i * d_pred + i] = 1.0;
+        }
+        let mut embed = vec![0.0_f32; (VOCAB_SIZE + 1) * d_pred];
+        embed[0] = 1.0;
+        embed[1] = 2.0;
+        embed[2] = 3.0;
+        embed[3] = 4.0;
+        let mode_tag = vec![4.0, 1.0, -2.0, 1.0];
+
+        let mut joint_out_bias = vec![-10.0_f32; out_rows];
+        joint_out_bias[BLANK_ID] = 5.0;
+        joint_out_bias[VOCAB_SIZE + 1 + 2] = 5.0; // dur = 2
+
+        let mut decoder = HaasDecoder {
+            embed: embed.clone(),
+            embed_vocab: VOCAB_SIZE + 1,
+            d_pred,
+            mode_tag_intended: Some(mode_tag.clone()),
+            layers: Vec::new(),
+            final_norm_weight: vec![1.0_f32; d_pred],
+            final_norm_bias: None,
+            joint_pred: LinearWeight::F32 {
+                data: eye,
+                rows: joint_dim,
+                cols: d_pred,
+            },
+            joint_pred_bias: None,
+            joint_out: LinearWeight::F32 {
+                data: vec![0.0_f32; out_rows * joint_dim],
+                rows: out_rows,
+                cols: joint_dim,
+            },
+            joint_out_bias: Some(joint_out_bias),
+            joint_dim,
+        };
+
+        assert!(decoder.supports_intended_mode());
+        let mut st_v = decoder.new_state();
+        let mut st_i = decoder.new_state();
+        let pred_v = decoder
+            .step_predictor_with_mode(0, TranscriptMode::Verbatim, &mut st_v)
+            .unwrap();
+        let pred_i = decoder
+            .step_predictor_with_mode(0, TranscriptMode::Intended, &mut st_i)
+            .unwrap();
+
+        let expected_v = layer_norm(&embed[..d_pred], &[1.0; 4], None, LAYER_NORM_EPS);
+        let shifted: Vec<f32> = embed[..d_pred]
+            .iter()
+            .zip(mode_tag.iter())
+            .map(|(a, b)| a + b)
+            .collect();
+        let expected_i = layer_norm(&shifted, &[1.0; 4], None, LAYER_NORM_EPS);
+
+        for d in 0..d_pred {
+            assert!((pred_v[d] - expected_v[d]).abs() < 1e-5);
+            assert!((pred_i[d] - expected_i[d]).abs() < 1e-5);
+        }
+        let diff_vi = pred_v
+            .iter()
+            .zip(pred_i.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(diff_vi > 1e-2);
+
+        // Missing mode_tag must error cleanly on Intended mode.
+        decoder.mode_tag_intended = None;
+        assert!(!decoder.supports_intended_mode());
+        let zero_enc = [0.0_f32; 8];
+        let err = decoder
+            .decode_greedy_with_mode(&zero_enc, 2, TranscriptMode::Intended)
+            .unwrap_err();
+        assert!(
+            matches!(err, HaasError::InferenceError(ref msg) if msg.contains("mode_tags.prednet_term")),
+            "unexpected error: {err:?}"
+        );
+
+        // Chunked decode with carry_t across chunk boundaries matches offline duration skips.
+        let mut scratch = decoder.new_scratch();
+        decoder
+            .init_stream_scratch(TranscriptMode::Verbatim, &mut scratch)
+            .unwrap();
+        let full_enc = [0.0_f32; 20];
+        let (toks_a, carry_a) = decoder
+            .decode_chunk_with_mode_and_scratch(
+                &full_enc[..2 * joint_dim],
+                2,
+                0,
+                TranscriptMode::Verbatim,
+                &mut scratch,
+            )
+            .unwrap();
+        assert_eq!(carry_a, 0);
+        let (toks_b, carry_b) = decoder
+            .decode_chunk_with_mode_and_scratch(
+                &full_enc[2 * joint_dim..3 * joint_dim],
+                1,
+                carry_a,
+                TranscriptMode::Verbatim,
+                &mut scratch,
+            )
+            .unwrap();
+        assert_eq!(carry_b, 1);
+        let (toks_c, carry_c) = decoder
+            .decode_chunk_with_mode_and_scratch(
+                &full_enc[3 * joint_dim..4 * joint_dim],
+                1,
+                carry_b,
+                TranscriptMode::Verbatim,
+                &mut scratch,
+            )
+            .unwrap();
+        assert_eq!(carry_c, 0);
+        assert!(toks_a.is_empty() && toks_b.is_empty() && toks_c.is_empty());
     }
 }

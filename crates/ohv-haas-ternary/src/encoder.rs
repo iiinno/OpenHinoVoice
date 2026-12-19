@@ -1,5 +1,5 @@
 //! Pure-Rust 8x Conv2d Pre-Encoder and 24-layer FastConformer Encoder
-//! matching `StudioYebisu-ship-it/Haas-ja-v1.0-Ternary/haas.py`.
+//! matching `StudioYebisu-ship-it/Haas-ja-v1.0-Ternary` and `Haas-ja-v1.5-Ternary-4bit` (`haas.py`).
 
 use rayon::prelude::*;
 
@@ -8,10 +8,210 @@ use crate::{HaasError, D_MODEL, ENCODER_LAYERS, HEAD_DIM, NUM_HEADS};
 
 const LAYER_NORM_EPS: f32 = 1e-5;
 const BATCH_NORM_EPS: f32 = 1e-5;
-const MASK_NEG_INF: f32 = -1e9;
 const PRE_ENCODE_CONV_INDICES: [usize; 5] = [0, 2, 3, 5, 6];
 /// Precomputed relative sinusoidal positional embedding capacity (covers up to ~41s @ 80ms/frame).
 const MAX_POS_SEQ: usize = 512;
+
+/// Dimensionality of precomputed speaker voiceprint embeddings (ReDimNet2-B6).
+pub const SPEAKER_EMBED_DIM: usize = 192;
+
+/// Validated, L2-normalized 192-dimensional speaker voiceprint for Focus Mode (FiLM conditioning).
+///
+/// Note: The `haas-ja-speaker.safetensors` (ReDimNet2-B6 embedder) is not yet uploaded on the
+/// StudioYebisu Hugging Face repository, so this API accepts precomputed 192-d `f32` voiceprints
+/// directly.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpeakerVoiceprint([f32; SPEAKER_EMBED_DIM]);
+
+impl SpeakerVoiceprint {
+    /// Validates and L2-normalizes a 192-element `f32` speaker embedding slice.
+    ///
+    /// Rejects slices whose length is not [`SPEAKER_EMBED_DIM`], that contain non-finite
+    /// values (`NaN` / `±inf`), or whose L2 norm is `<= 1e-6`.
+    pub fn from_slice(values: &[f32]) -> Result<Self, HaasError> {
+        if values.len() != SPEAKER_EMBED_DIM {
+            return Err(HaasError::InferenceError(format!(
+                "speaker voiceprint length must be {SPEAKER_EMBED_DIM}, got {}",
+                values.len()
+            )));
+        }
+        let mut sum_sq = 0.0_f64;
+        for (i, &v) in values.iter().enumerate() {
+            if !v.is_finite() {
+                return Err(HaasError::InferenceError(format!(
+                    "speaker voiceprint contains non-finite value at index {i}"
+                )));
+            }
+            sum_sq += (v as f64) * (v as f64);
+        }
+        let norm = sum_sq.sqrt();
+        if norm <= 1e-6 {
+            return Err(HaasError::InferenceError(format!(
+                "speaker voiceprint L2 norm ({norm}) must be > 1e-6"
+            )));
+        }
+        let inv_norm = (1.0_f64 / norm) as f32;
+        let mut out = [0.0_f32; SPEAKER_EMBED_DIM];
+        for (dst, &src) in out.iter_mut().zip(values.iter()) {
+            *dst = src * inv_norm;
+        }
+        Ok(Self(out))
+    }
+
+    /// Parses little-endian IEEE 754 `f32` bytes (`192 * 4 = 768` bytes) and validates/normalizes.
+    pub fn from_f32_bytes(bytes: &[u8]) -> Result<Self, HaasError> {
+        let expected_bytes = SPEAKER_EMBED_DIM * std::mem::size_of::<f32>();
+        if bytes.len() != expected_bytes {
+            return Err(HaasError::InferenceError(format!(
+                "speaker voiceprint byte length must be {expected_bytes}, got {}",
+                bytes.len()
+            )));
+        }
+        let mut values = [0.0_f32; SPEAKER_EMBED_DIM];
+        for (dst, chunk) in values.iter_mut().zip(bytes.chunks_exact(4)) {
+            *dst = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        }
+        Self::from_slice(&values)
+    }
+
+    /// Returns the unit-normalized 192-dimensional embedding array.
+    pub fn as_slice(&self) -> &[f32; SPEAKER_EMBED_DIM] {
+        &self.0
+    }
+}
+
+/// Configuration for buffered streaming inference matching `Haas-ja-v1.5`.
+///
+/// Default values `(left=70, chunk=2, right=8)` correspond to 5.6 s left context,
+/// 160 ms emit chunk, and 640 ms right lookahead (800 ms algorithmic latency at 80 ms/frame).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamConfig {
+    pub left_context_frames: usize,
+    pub chunk_frames: usize,
+    pub right_context_frames: usize,
+}
+
+impl Default for StreamConfig {
+    fn default() -> Self {
+        Self {
+            left_context_frames: 70,
+            chunk_frames: 2,
+            right_context_frames: 8,
+        }
+    }
+}
+
+/// Per-frame streaming attention visibility mask and depthwise-conv future horizon
+/// produced by [`streaming_masks`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamingMasks {
+    /// Flattened `[n_frames * n_frames]` mask where `attn_blocked[i * n_frames + j]` is `true`
+    /// iff key frame `j` is blocked for query frame `i` (`j < start || j > end`).
+    pub attn_blocked: Vec<bool>,
+    /// Per-frame inclusive start index `[n_frames]` of visible attention keys.
+    pub visible_start: Vec<usize>,
+    /// Per-frame inclusive end index `[n_frames]` of visible attention keys and depthwise conv.
+    pub visible_end: Vec<usize>,
+    pub n_frames: usize,
+}
+
+/// Computes Haas-ja-v1.5 buffered-streaming attention and depthwise-conv visibility masks,
+/// matching `haas.py::streaming_masks(n_frames, left, chunk, right, offset)`.
+pub fn streaming_masks(
+    n_frames: usize,
+    left: usize,
+    chunk: usize,
+    right: usize,
+    offset: usize,
+) -> StreamingMasks {
+    if n_frames == 0 {
+        return StreamingMasks {
+            attn_blocked: Vec::new(),
+            visible_start: Vec::new(),
+            visible_end: Vec::new(),
+            n_frames: 0,
+        };
+    }
+    assert!(chunk > 0, "streaming_masks: chunk must be > 0");
+    let offset_mod = offset % chunk;
+    let chunk_i = chunk as isize;
+    let offset_i = offset_mod as isize;
+    let left_i = left as isize;
+    let right_i = right as isize;
+
+    let mut visible_start = Vec::with_capacity(n_frames);
+    let mut visible_end = Vec::with_capacity(n_frames);
+    let mut attn_blocked = vec![false; n_frames * n_frames];
+
+    for i in 0..n_frames {
+        let t = i as isize - offset_i;
+        let cs = t.div_euclid(chunk_i) * chunk_i + offset_i;
+        let start = (cs - left_i).max(0) as usize;
+        let end = (cs + chunk_i - 1 + right_i).max(0) as usize;
+        visible_start.push(start);
+        visible_end.push(end);
+
+        let row = &mut attn_blocked[i * n_frames..(i + 1) * n_frames];
+        for (j, blocked) in row.iter_mut().enumerate() {
+            *blocked = j < start || j > end;
+        }
+    }
+
+    StreamingMasks {
+        attn_blocked,
+        visible_start,
+        visible_end,
+        n_frames,
+    }
+}
+
+/// Applies FiLM speaker conditioning (`x = x + x * gamma + beta` with `[gamma; beta] = W * vp + b`)
+/// in-place to encoder frames `[t, d_model]`.
+fn apply_film_with_params(
+    x: &mut [f32],
+    t: usize,
+    d_model: usize,
+    weight: &[f32],
+    bias: &[f32],
+    vp: &SpeakerVoiceprint,
+) -> Result<(), HaasError> {
+    if x.len() < t * d_model {
+        return Err(HaasError::ShapeMismatch(format!(
+            "apply_film input len {} < t ({t}) * d_model ({d_model})",
+            x.len()
+        )));
+    }
+    let expected_out = 2 * d_model;
+    if bias.len() != expected_out || weight.len() != expected_out * SPEAKER_EMBED_DIM {
+        return Err(HaasError::ShapeMismatch(format!(
+            "speaker_modulation shape mismatch: weight len {}, bias len {}, expected {} and {}",
+            weight.len(),
+            bias.len(),
+            expected_out * SPEAKER_EMBED_DIM,
+            expected_out
+        )));
+    }
+
+    let emb = vp.as_slice();
+    let mut params = vec![0.0_f32; expected_out];
+    for (r, dst) in params.iter_mut().enumerate() {
+        let row = &weight[r * SPEAKER_EMBED_DIM..(r + 1) * SPEAKER_EMBED_DIM];
+        let mut acc = bias[r];
+        for (&w, &e) in row.iter().zip(emb.iter()) {
+            acc += w * e;
+        }
+        *dst = acc;
+    }
+
+    let (gamma, beta) = params.split_at(d_model);
+    x[..t * d_model].par_chunks_mut(d_model).for_each(|frame| {
+        for d in 0..d_model {
+            let v = frame[d];
+            frame[d] = v + v * gamma[d] + beta[d];
+        }
+    });
+    Ok(())
+}
 
 /// Reusable scratch buffers for `HaasEncoder::encode_with_scratch` to eliminate
 /// per-utterance `mmap`/`munmap` allocations and per-head heap allocations.
@@ -157,6 +357,7 @@ struct FastConformerLayer {
 
 pub struct HaasEncoder {
     pre_encode: PreEncode,
+    speaker_mod: Option<(Vec<f32>, Vec<f32>)>,
     layers: Vec<FastConformerLayer>,
     joint_enc: LinearWeight,
     joint_enc_bias: Option<Vec<f32>>,
@@ -369,12 +570,27 @@ impl HaasEncoder {
             });
         }
 
+        let speaker_mod = weights.speaker_modulation()?;
+        if let Some((ref w, ref b)) = speaker_mod {
+            let expected_out = 2 * d_model;
+            if b.len() != expected_out || w.len() != expected_out * SPEAKER_EMBED_DIM {
+                return Err(HaasError::ShapeMismatch(format!(
+                    "speaker_modulation shape mismatch: weight len {}, bias len {}, expected {} and {}",
+                    w.len(),
+                    b.len(),
+                    expected_out * SPEAKER_EMBED_DIM,
+                    expected_out
+                )));
+            }
+        }
+
         let joint_enc = weights.get_linear("joint.enc.weight")?;
         let joint_enc_bias = weights.get_f32_opt("joint.enc.bias");
         let pos_emb_table = sinusoidal_positions(MAX_POS_SEQ, d_model);
 
         Ok(Self {
             pre_encode,
+            speaker_mod,
             layers,
             joint_enc,
             joint_enc_bias,
@@ -387,6 +603,40 @@ impl HaasEncoder {
         self.joint_enc.rows()
     }
 
+    /// Returns `true` when the loaded archive provides `speaker_modulation.proj.0.{weight,bias}`
+    /// for Focus Mode (FiLM speaker conditioning).
+    pub fn supports_speaker_conditioning(&self) -> bool {
+        self.speaker_mod.is_some()
+    }
+
+    /// Applies FiLM speaker conditioning in-place to encoder input features `x` (`[t, d_model]`).
+    ///
+    /// Computes `[gamma; beta] = W * vp + b` (length `2 * d_model = 2048`) and applies
+    /// `x = x + x * gamma[d] + beta[d]` for every frame and feature dimension.
+    ///
+    /// Note: The `haas-ja-speaker.safetensors` (ReDimNet2-B6 embedder) is not yet uploaded on
+    /// StudioYebisu's Hugging Face repo, so callers must pass a precomputed 192-d voiceprint.
+    pub fn apply_film(
+        &self,
+        x: &mut [f32],
+        t: usize,
+        d_model: usize,
+        vp: &SpeakerVoiceprint,
+    ) -> Result<(), HaasError> {
+        let Some((ref weight, ref bias)) = self.speaker_mod else {
+            return Err(HaasError::InferenceError(
+                "model archive does not carry speaker_modulation.proj.0.{weight,bias}".into(),
+            ));
+        };
+        if d_model != self.d_model {
+            return Err(HaasError::ShapeMismatch(format!(
+                "apply_film d_model mismatch: expected {}, got {d_model}",
+                self.d_model
+            )));
+        }
+        apply_film_with_params(x, t, d_model, weight, bias, vp)
+    }
+
     pub fn new_scratchpad(&self, max_seq_len: usize) -> EncoderScratchpad {
         let ffn_dim = self
             .layers
@@ -396,7 +646,7 @@ impl HaasEncoder {
     }
 
     /// Runs the 8x Conv2d pre-encoder, 24 FastConformer layers, and `joint.enc` projection
-    /// using a reusable `EncoderScratchpad`.
+    /// using a reusable `EncoderScratchpad` (offline mode, no speaker conditioning).
     pub fn encode_with_scratch(
         &self,
         mel: &[f32],
@@ -405,6 +655,35 @@ impl HaasEncoder {
         valid_len: usize,
         scratch: &mut EncoderScratchpad,
     ) -> Result<(Vec<f32>, usize), HaasError> {
+        self.encode_with_scratch_options(mel, n_mels, t_padded, valid_len, None, None, scratch)
+    }
+
+    /// Runs the 8x Conv2d pre-encoder, optional FiLM speaker conditioning, 24 FastConformer
+    /// layers (with optional buffered streaming masks and depthwise-conv future-leak cut),
+    /// and `joint.enc` projection using a reusable `EncoderScratchpad`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_with_scratch_options(
+        &self,
+        mel: &[f32],
+        n_mels: usize,
+        t_padded: usize,
+        valid_len: usize,
+        stream: Option<(StreamConfig, usize)>,
+        voiceprint: Option<&SpeakerVoiceprint>,
+        scratch: &mut EncoderScratchpad,
+    ) -> Result<(Vec<f32>, usize), HaasError> {
+        if let Some((cfg, _)) = stream {
+            if cfg.chunk_frames == 0 {
+                return Err(HaasError::InferenceError(
+                    "stream chunk_frames must be > 0".into(),
+                ));
+            }
+        }
+        if voiceprint.is_some() && self.speaker_mod.is_none() {
+            return Err(HaasError::InferenceError(
+                "model archive does not carry speaker_modulation.proj.0.{weight,bias}".into(),
+            ));
+        }
         if mel.len() != n_mels * t_padded {
             return Err(HaasError::InvalidFormat(format!(
                 "mel length {} does not match n_mels ({n_mels}) * t_padded ({t_padded})",
@@ -431,6 +710,27 @@ impl HaasEncoder {
         if out_len == 0 {
             return Ok((Vec::new(), 0));
         }
+
+        // 1b. Optional Focus Mode FiLM speaker conditioning right after pre_encode (x32)
+        //     and before encoder layer 0.
+        if let Some(vp) = voiceprint {
+            self.apply_film(&mut x, seq_len, self.d_model, vp)?;
+        }
+
+        // 1c. Optional buffered streaming attention/conv masks.
+        let stream_masks = stream.map(|(cfg, offset)| {
+            streaming_masks(
+                seq_len,
+                cfg.left_context_frames,
+                cfg.chunk_frames,
+                cfg.right_context_frames,
+                offset,
+            )
+        });
+        let stream_window = stream_masks
+            .as_ref()
+            .map(|m| (m.visible_start.as_slice(), m.visible_end.as_slice()));
+        let visible_end = stream_masks.as_ref().map(|m| m.visible_end.as_slice());
 
         // 2. Slice precomputed relative positional embeddings `[2 * seq_len - 1, d_model]`
         let t_pos = std::time::Instant::now();
@@ -497,6 +797,7 @@ impl HaasEncoder {
                 seq_len,
                 out_len,
                 self.d_model,
+                stream_window,
                 &mut scratch.norm_buf[..td],
                 &mut scratch.q_buf[..td],
                 &mut scratch.k_buf[..td],
@@ -520,6 +821,7 @@ impl HaasEncoder {
                 seq_len,
                 out_len,
                 self.d_model,
+                visible_end,
                 &mut scratch.norm_buf[..td],
                 &mut scratch.conv_pw1_buf[..seq_len * 2 * self.d_model],
                 &mut scratch.conv_glu_buf[..td],
@@ -610,6 +912,26 @@ impl HaasEncoder {
             mel.n_mels,
             mel.padded_frames,
             mel.valid_frames,
+            scratch,
+        )
+    }
+
+    /// Convenience wrapper accepting `MelFeatures`, optional buffered streaming configuration
+    /// `(StreamConfig, offset)`, optional [`SpeakerVoiceprint`], and a reusable `EncoderScratchpad`.
+    pub fn encode_mel_features_with_options(
+        &self,
+        mel: &crate::frontend::MelFeatures,
+        stream: Option<(StreamConfig, usize)>,
+        voiceprint: Option<&SpeakerVoiceprint>,
+        scratch: &mut EncoderScratchpad,
+    ) -> Result<(Vec<f32>, usize), HaasError> {
+        self.encode_with_scratch_options(
+            &mel.data,
+            mel.n_mels,
+            mel.padded_frames,
+            mel.valid_frames,
+            stream,
+            voiceprint,
             scratch,
         )
     }
@@ -2745,6 +3067,7 @@ fn run_rel_pos_attn(
     seq_len: usize,
     valid_out_len: usize,
     d_model: usize,
+    stream_window: Option<(&[usize], &[usize])>,
     norm_buf: &mut [f32],
     q: &mut [f32],
     k: &mut [f32],
@@ -2842,8 +3165,9 @@ fn run_rel_pos_attn(
                 p_h[dst_off..dst_off + HEAD_DIM].copy_from_slice(&p[src_off..src_off + HEAD_DIM]);
             }
 
+            // Offline fast path is completely unchanged when `stream_window` is `None`.
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            if use_avx2 {
+            if use_avx2 && stream_window.is_none() {
                 // SAFETY: AVX2 + FMA checked once outside parallel loop; each head writes to
                 // disjoint column ranges `[h_off .. h_off + HEAD_DIM]` of `concat_buf`.
                 unsafe {
@@ -2871,6 +3195,28 @@ fn run_rel_pos_attn(
             let scores = &mut scores_4[..seq_len];
 
             for i in 0..seq_len {
+                let (lo, hi) = if let Some((v_start, v_end)) = stream_window {
+                    if valid_j == 0 {
+                        (0, 0)
+                    } else {
+                        let s = v_start[i].min(valid_j);
+                        let e = v_end[i].saturating_add(1).min(valid_j);
+                        (s, e)
+                    }
+                } else {
+                    (0, valid_j)
+                };
+
+                // SAFETY: Disjoint column slice `[h_off .. h_off + HEAD_DIM]` for row `i`.
+                let out_slice = unsafe {
+                    std::slice::from_raw_parts_mut(dst_base.0.add(i * d_model + h_off), HEAD_DIM)
+                };
+                out_slice.fill(0.0);
+
+                if lo >= hi {
+                    continue;
+                }
+
                 let q_slice = &q[i * d_model + h_off..i * d_model + h_off + HEAD_DIM];
                 for d in 0..HEAD_DIM {
                     u_vec[d] = q_slice[d] + bias_u[d];
@@ -2878,45 +3224,38 @@ fn run_rel_pos_attn(
                 }
 
                 let mut max_score = f32::NEG_INFINITY;
-                for j in 0..seq_len {
-                    if j >= valid_j {
-                        scores[j] = MASK_NEG_INF;
-                    } else {
-                        let k_slice = &k_h[j * HEAD_DIM..(j + 1) * HEAD_DIM];
-                        let m = (seq_len - 1) + j - i;
-                        let p_slice = &p_h[m * HEAD_DIM..(m + 1) * HEAD_DIM];
+                for j in lo..hi {
+                    let k_slice = &k_h[j * HEAD_DIM..(j + 1) * HEAD_DIM];
+                    let m = (seq_len - 1) + j - i;
+                    let p_slice = &p_h[m * HEAD_DIM..(m + 1) * HEAD_DIM];
 
-                        let mut ac = 0.0_f32;
-                        let mut bd = 0.0_f32;
-                        for d in 0..HEAD_DIM {
-                            ac += u_vec[d] * k_slice[d];
-                            bd += r_vec[d] * p_slice[d];
-                        }
-                        scores[j] = (ac + bd) * scale;
+                    let mut ac = 0.0_f32;
+                    let mut bd = 0.0_f32;
+                    for d in 0..HEAD_DIM {
+                        ac += u_vec[d] * k_slice[d];
+                        bd += r_vec[d] * p_slice[d];
                     }
-                    if scores[j] > max_score {
-                        max_score = scores[j];
+                    let sc = (ac + bd) * scale;
+                    scores[j] = sc;
+                    if sc > max_score {
+                        max_score = sc;
                     }
                 }
 
                 let mut exp_sum = 0.0_f32;
-                for s in scores.iter_mut().take(valid_j) {
+                for s in &mut scores[lo..hi] {
                     *s = (*s - max_score).exp();
                     exp_sum += *s;
                 }
                 let inv_sum = 1.0 / exp_sum;
 
-                // SAFETY: Disjoint column slice `[h_off .. h_off + HEAD_DIM]` for row `i`.
-                let out_slice = unsafe {
-                    std::slice::from_raw_parts_mut(dst_base.0.add(i * d_model + h_off), HEAD_DIM)
-                };
-                out_slice.fill(0.0);
-                for (j, &s_val) in scores.iter().take(valid_j).enumerate() {
+                for (j, &s_val) in scores[lo..hi].iter().enumerate() {
                     let w = s_val * inv_sum;
                     if w == 0.0 {
                         continue;
                     }
-                    let v_slice = &v_h[j * HEAD_DIM..(j + 1) * HEAD_DIM];
+                    let key_idx = lo + j;
+                    let v_slice = &v_h[key_idx * HEAD_DIM..(key_idx + 1) * HEAD_DIM];
                     for d in 0..HEAD_DIM {
                         out_slice[d] += w * v_slice[d];
                     }
@@ -2929,6 +3268,68 @@ fn run_rel_pos_attn(
     axpy_slice(x, attn_out, 1.0);
 }
 
+/// Depthwise Conv1d (with BatchNorm already folded into `dw_kd` and `fused_bias`) followed by SiLU.
+///
+/// When `visible_end` is `Some(ve)` (buffered streaming mode), future kernel taps where
+/// `ti > ve[t]` are excluded prior to SiLU — algebraically exact with subtracting the leaked
+/// future taps `fused_dw_weight[pad + o] * h[t + o]` before bias/activation, without float
+/// cancellation or reading beyond the visible horizon.
+#[allow(clippy::too_many_arguments)]
+fn depthwise_conv_1d_folded(
+    glu_buf: &[f32],
+    dw_kd: &[f32],
+    fused_bias: &[f32],
+    seq_len: usize,
+    d_model: usize,
+    kernel_size: usize,
+    visible_end: Option<&[usize]>,
+    dw_buf: &mut [f32],
+) {
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    let use_avx2 =
+        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma");
+
+    let pad = kernel_size / 2;
+    dw_buf
+        .par_chunks_mut(d_model)
+        .enumerate()
+        .take(seq_len)
+        .for_each(|(t, dst)| {
+            dst.copy_from_slice(fused_bias);
+            let max_ti = match visible_end {
+                Some(ve) => ve[t].min(seq_len - 1) as isize,
+                None => (seq_len - 1) as isize,
+            };
+            for ki in 0..kernel_size {
+                let ti = t as isize + ki as isize - pad as isize;
+                if ti >= 0 && ti <= max_ti {
+                    let src_row = &glu_buf[(ti as usize) * d_model..(ti as usize + 1) * d_model];
+                    let w_row = &dw_kd[ki * d_model..(ki + 1) * d_model];
+                    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                    if use_avx2 {
+                        // SAFETY: AVX2 + FMA checked above; all slices have length d_model.
+                        unsafe { mul_add_slice_avx2(dst, src_row, w_row) };
+                        continue;
+                    }
+                    for c in 0..d_model {
+                        dst[c] += src_row[c] * w_row[c];
+                    }
+                }
+            }
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            if use_avx2 {
+                // SAFETY: AVX2 + FMA checked above; dst has length d_model.
+                unsafe {
+                    silu_slice_avx2(dst);
+                }
+                return;
+            }
+            for v in dst.iter_mut() {
+                *v = silu(*v);
+            }
+        });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_conv_module(
     conv: &ConvModule,
@@ -2936,6 +3337,7 @@ fn run_conv_module(
     seq_len: usize,
     valid_out_len: usize,
     d_model: usize,
+    visible_end: Option<&[usize]>,
     norm_buf: &mut [f32],
     pw1: &mut [f32],
     glu_buf: &mut [f32],
@@ -2977,45 +3379,16 @@ fn run_conv_module(
 
     // Depthwise Conv1d (k=9, pad=4, groups=d_model) with load-time folded BatchNorm1d + AVX2 SiLU
     // Contiguous over `d_model` (outer `ki`, inner `c`) for full vectorization.
-    let k = conv.kernel_size;
-    let pad = k / 2;
-    let dw_kd = &conv.depthwise_weight_kd;
-    let fused_bias = &conv.fused_bias;
-
-    dw_buf
-        .par_chunks_mut(d_model)
-        .enumerate()
-        .take(seq_len)
-        .for_each(|(t, dst)| {
-            dst.copy_from_slice(fused_bias);
-            for ki in 0..k {
-                let ti = t as isize + ki as isize - pad as isize;
-                if ti >= 0 && ti < seq_len as isize {
-                    let src_row = &glu_buf[(ti as usize) * d_model..(ti as usize + 1) * d_model];
-                    let w_row = &dw_kd[ki * d_model..(ki + 1) * d_model];
-                    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-                    if use_avx2 {
-                        // SAFETY: AVX2 + FMA checked above; all slices have length d_model.
-                        unsafe { mul_add_slice_avx2(dst, src_row, w_row) };
-                        continue;
-                    }
-                    for c in 0..d_model {
-                        dst[c] += src_row[c] * w_row[c];
-                    }
-                }
-            }
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            if use_avx2 {
-                // SAFETY: AVX2 + FMA checked above; dst has length d_model.
-                unsafe {
-                    silu_slice_avx2(dst);
-                }
-                return;
-            }
-            for c in 0..d_model {
-                dst[c] = silu(dst[c]);
-            }
-        });
+    depthwise_conv_1d_folded(
+        glu_buf,
+        &conv.depthwise_weight_kd,
+        &conv.fused_bias,
+        seq_len,
+        d_model,
+        conv.kernel_size,
+        visible_end,
+        dw_buf,
+    );
 
     // Pointwise conv2: [T, d_model] -> [T, d_model]
     conv.pointwise_conv2
@@ -4021,6 +4394,197 @@ mod tests {
                         "3x3 s2 dw mismatch oc={oc} ({oh},{ow}): got={got} ref={ref_v}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn test_streaming_masks_offset_and_boundaries() {
+        let empty = streaming_masks(0, 70, 2, 8, 0);
+        assert_eq!(empty.n_frames, 0);
+        assert!(empty.attn_blocked.is_empty());
+        assert!(empty.visible_start.is_empty());
+        assert!(empty.visible_end.is_empty());
+
+        // offset = 0, left = 2, chunk = 2, right = 1, n_frames = 6
+        let m0 = streaming_masks(6, 2, 2, 1, 0);
+        assert_eq!(m0.visible_start, vec![0, 0, 0, 0, 2, 2]);
+        assert_eq!(m0.visible_end, vec![2, 2, 4, 4, 6, 6]);
+        for i in 0..6 {
+            for j in 0..6 {
+                let expected = j < m0.visible_start[i] || j > m0.visible_end[i];
+                assert_eq!(m0.attn_blocked[i * 6 + j], expected, "m0 ({i},{j})");
+            }
+        }
+
+        // Non-zero offset (offset = 1), left = 1, chunk = 3, right = 1, n_frames = 7
+        // i=0: t=-1, cs=-2+1=-1 -> start=0, end=2
+        // i=1..=3: cs=1 -> start=0, end=4
+        // i=4..=6: cs=4 -> start=3, end=7
+        let m1 = streaming_masks(7, 1, 3, 1, 1);
+        assert_eq!(m1.visible_start, vec![0, 0, 0, 0, 3, 3, 3]);
+        assert_eq!(m1.visible_end, vec![2, 4, 4, 4, 7, 7, 7]);
+        for i in 0..7 {
+            assert!(m1.visible_end[i] >= i);
+            for j in 0..7 {
+                let expected = j < m1.visible_start[i] || j > m1.visible_end[i];
+                assert_eq!(m1.attn_blocked[i * 7 + j], expected, "m1 ({i},{j})");
+            }
+        }
+
+        // offset wraps modulo chunk
+        assert_eq!(streaming_masks(7, 1, 3, 1, 4), m1);
+        assert_eq!(streaming_masks(7, 1, 3, 1, 7), m1);
+    }
+
+    #[test]
+    fn test_depthwise_conv_future_leak_correction_matches_masked_conv() {
+        let seq_len = 12;
+        let d_model = 16;
+        let kernel_size = 9;
+        let pad = kernel_size / 2;
+
+        let glu: Vec<f32> = (0..seq_len * d_model)
+            .map(|i| ((i as f32) * 0.13).sin() * 1.9 + 0.1)
+            .collect();
+        let dw_raw: Vec<f32> = (0..d_model * kernel_size)
+            .map(|i| ((i as f32) * 0.27).cos() * 0.45)
+            .collect();
+        let dw_bias: Vec<f32> = (0..d_model).map(|i| (i as f32) * 0.02 - 0.2).collect();
+        let bn_weight: Vec<f32> = (0..d_model).map(|i| 0.7 + (i as f32) * 0.03).collect();
+        let bn_bias: Vec<f32> = (0..d_model).map(|i| -0.15 + (i as f32) * 0.02).collect();
+        let bn_mean: Vec<f32> = (0..d_model).map(|i| ((i as f32) * 0.4).sin() * 0.3).collect();
+        let bn_var: Vec<f32> = (0..d_model).map(|i| 0.25 + (i as f32) * 0.05).collect();
+
+        let (dw_kd, fused_bias) = fold_depthwise_bn(
+            &dw_raw,
+            Some(&dw_bias),
+            kernel_size,
+            d_model,
+            &bn_weight,
+            &bn_bias,
+            &bn_mean,
+            &bn_var,
+        );
+
+        let masks = streaming_masks(seq_len, 4, 2, 1, 0);
+        let mut actual = vec![0.0_f32; seq_len * d_model];
+        depthwise_conv_1d_folded(
+            &glu,
+            &dw_kd,
+            &fused_bias,
+            seq_len,
+            d_model,
+            kernel_size,
+            Some(&masks.visible_end),
+            &mut actual,
+        );
+
+        let mut offline = vec![0.0_f32; seq_len * d_model];
+        depthwise_conv_1d_folded(
+            &glu,
+            &dw_kd,
+            &fused_bias,
+            seq_len,
+            d_model,
+            kernel_size,
+            None,
+            &mut offline,
+        );
+
+        let mut max_diff_unfolded = 0.0_f32;
+        let mut max_diff_subtract = 0.0_f32;
+        let mut max_diff_vs_offline = 0.0_f32;
+        for t in 0..seq_len {
+            let ve = masks.visible_end[t];
+            for c in 0..d_model {
+                // Reference 1: naive unfolded masked conv -> BN -> SiLU
+                let mut conv_masked = dw_bias[c];
+                for ki in 0..kernel_size {
+                    let ti = t as isize + ki as isize - pad as isize;
+                    if ti >= 0 && ti < seq_len as isize && ti <= ve as isize {
+                        conv_masked +=
+                            glu[ti as usize * d_model + c] * dw_raw[c * kernel_size + ki];
+                    }
+                }
+                let bn_scale = bn_weight[c] / (bn_var[c] + BATCH_NORM_EPS).sqrt();
+                let bn_shift = bn_bias[c] - bn_mean[c] * bn_scale;
+                let ref_unfolded = silu(conv_masked * bn_scale + bn_shift);
+
+                // Reference 2: full folded conv minus leaked future taps o in 1..=4
+                let mut full_folded = fused_bias[c];
+                for ki in 0..kernel_size {
+                    let ti = t as isize + ki as isize - pad as isize;
+                    if ti >= 0 && ti < seq_len as isize {
+                        full_folded += glu[ti as usize * d_model + c] * dw_kd[ki * d_model + c];
+                    }
+                }
+                for o in 1..=pad {
+                    if t + o > ve && t + o < seq_len {
+                        full_folded -= glu[(t + o) * d_model + c] * dw_kd[(pad + o) * d_model + c];
+                    }
+                }
+                let ref_subtract = silu(full_folded);
+
+                let got = actual[t * d_model + c];
+                max_diff_unfolded = max_diff_unfolded.max((got - ref_unfolded).abs());
+                max_diff_subtract = max_diff_subtract.max((got - ref_subtract).abs());
+                max_diff_vs_offline = max_diff_vs_offline.max((got - offline[t * d_model + c]).abs());
+            }
+        }
+        assert!(
+            max_diff_unfolded < 1e-5,
+            "unfolded masked conv max diff {max_diff_unfolded}"
+        );
+        assert!(
+            max_diff_subtract < 1e-5,
+            "future-leak subtract max diff {max_diff_subtract}"
+        );
+        assert!(
+            max_diff_vs_offline > 1e-2,
+            "expected streaming mask to alter frames with blocked future taps"
+        );
+    }
+
+    #[test]
+    fn test_apply_film_matches_reference_formula() {
+        let t = 3;
+        let d_model = 4;
+        let out_dim = 2 * d_model;
+        let raw_vp: Vec<f32> = (0..SPEAKER_EMBED_DIM)
+            .map(|i| ((i as f32) * 0.07).sin())
+            .collect();
+        let vp = SpeakerVoiceprint::from_slice(&raw_vp).unwrap();
+        let weight: Vec<f32> = (0..out_dim * SPEAKER_EMBED_DIM)
+            .map(|i| ((i as f32) * 0.11).cos() * 0.05)
+            .collect();
+        let bias: Vec<f32> = (0..out_dim).map(|r| (r as f32) * 0.1 - 0.3).collect();
+
+        let orig_x: Vec<f32> = (0..t * d_model)
+            .map(|i| ((i as f32) * 0.31).sin() * 2.0)
+            .collect();
+        let mut x = orig_x.clone();
+        apply_film_with_params(&mut x, t, d_model, &weight, &bias, &vp).unwrap();
+
+        let emb = vp.as_slice();
+        let mut gb = vec![0.0_f32; out_dim];
+        for (r, dst) in gb.iter_mut().enumerate() {
+            let row = &weight[r * SPEAKER_EMBED_DIM..(r + 1) * SPEAKER_EMBED_DIM];
+            let mut acc = bias[r];
+            for (&w, &e) in row.iter().zip(emb.iter()) {
+                acc += w * e;
+            }
+            *dst = acc;
+        }
+        for frame in 0..t {
+            for d in 0..d_model {
+                let v = orig_x[frame * d_model + d];
+                let expected = v + v * gb[d] + gb[d_model + d];
+                let got = x[frame * d_model + d];
+                assert!(
+                    (got - expected).abs() < 1e-5,
+                    "FiLM mismatch at ({frame},{d}): got={got} expected={expected}"
+                );
             }
         }
     }
