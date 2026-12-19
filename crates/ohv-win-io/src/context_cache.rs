@@ -53,10 +53,7 @@ impl ForegroundContextCache {
     }
 
     pub fn snapshot(&self) -> ActiveAppContext {
-        self.current
-            .read()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        self.current.read().map(|g| g.clone()).unwrap_or_default()
     }
 }
 
