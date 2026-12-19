@@ -193,21 +193,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - name: Export rustfmt patch for any remaining formatting drift
-        run: |
-          if ! cargo fmt --all -- --check; then
-            cargo fmt --all
-            git diff > /tmp/rustfmt.patch
-            git checkout -- .
-          else
-            : > /tmp/rustfmt.patch
-          fi
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: rustfmt-patch-${{ github.sha }}
-          path: /tmp/rustfmt.patch
-          retention-days: 7
       - name: Run unit tests for Haas v1.5 and speech.cpp FFI crates
         run: |
           cargo test -p ohv-haas-ternary -p ohv-speech-ffi -p ohv-mobile-ffi --locked --lib
@@ -267,23 +252,48 @@ jobs:
       - name: Fetch one real Google FLEURS ja_jp test WAV and reference
         run: |
           python3 - <<'PY'
-          import urllib.request, tarfile, pathlib, wave
+          import urllib.request, tarfile, pathlib, wave, struct
           out = pathlib.Path("/tmp/haas-v15")
           out.mkdir(parents=True, exist_ok=True)
           url = "https://huggingface.co/datasets/google/fleurs/resolve/main/data/ja_jp/audio/test.tar.gz"
           req = urllib.request.Request(url, headers={"User-Agent": "curl/8.0"})
           wav_name = None
+          raw_wav = None
           with urllib.request.urlopen(req, timeout=30) as r:
               with tarfile.open(fileobj=r, mode="r|gz") as tf:
                   for m in tf:
                       if m.isfile() and m.name.endswith(".wav"):
                           wav_name = pathlib.Path(m.name).name
-                          data = tf.extractfile(m).read()
-                          (out / "sample.wav").write_bytes(data)
+                          raw_wav = tf.extractfile(m).read()
                           break
-          assert wav_name, "no wav found in FLEURS archive"
-          with wave.open(str(out / "sample.wav"), "rb") as w:
-              print(f"FLEURS WAV={wav_name} ch={w.getnchannels()} width={w.getsampwidth()} sr={w.getframerate()} dur={w.getnframes()/w.getframerate():.2f}s")
+          assert wav_name and raw_wav, "no wav found in FLEURS archive"
+          assert raw_wav[:4] == b"RIFF" and raw_wav[8:12] == b"WAVE", "invalid RIFF WAVE"
+          pos, fmt, ch, sr, bps, pcm_data = 12, 1, 1, 16000, 16, b""
+          while pos + 8 <= len(raw_wav):
+              cid = raw_wav[pos:pos+4]
+              csz = struct.unpack_from("<I", raw_wav, pos+4)[0]
+              cstart = pos + 8
+              if cid == b"fmt ":
+                  fmt, ch, sr, _, _, bps = struct.unpack_from("<HHIIHH", raw_wav, cstart)
+              elif cid == b"data":
+                  pcm_data = raw_wav[cstart:cstart+csz]
+              pos = cstart + csz + (csz & 1)
+          if fmt == 3 and bps == 32:
+              n = len(pcm_data) // 4
+              floats = struct.unpack(f"<{n}f", pcm_data[:n*4])
+              ints = [max(-32768, min(32767, int(round(x * 32767.0)))) for x in floats]
+              pcm16 = struct.pack(f"<{len(ints)}h", *ints)
+          elif fmt == 1 and bps == 16:
+              pcm16 = pcm_data
+          else:
+              raise RuntimeError(f"unsupported wav fmt={fmt} bps={bps}")
+          with wave.open(str(out / "sample.wav"), "wb") as w:
+              w.setnchannels(ch)
+              w.setsampwidth(2)
+              w.setframerate(sr)
+              w.writeframes(pcm16)
+          dur = (len(pcm16) // (2 * ch)) / sr
+          print(f"FLEURS WAV={wav_name} orig_fmt={fmt}/{bps}bit -> pcm16 ch={ch} sr={sr} dur={dur:.2f}s")
           tsv_url = "https://huggingface.co/datasets/google/fleurs/resolve/main/data/ja_jp/test.tsv"
           tsv = urllib.request.urlopen(urllib.request.Request(tsv_url, headers={"User-Agent": "curl/8.0"}), timeout=30).read().decode("utf-8")
           ref = ""
