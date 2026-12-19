@@ -202,7 +202,7 @@ jobs:
       - name: Compile and test ohv-desktop (catalog & config)
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev pkg-config libwayland-dev libxkbcommon-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libfreetype6-dev
+          sudo apt-get install -y libasound2-dev pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libfreetype6-dev
           cargo test -p ohv-desktop --locked -- asr_worker::tests storage::tests
 
   ui-check:
