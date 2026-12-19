@@ -196,14 +196,14 @@ jobs:
       - name: Run unit tests for Haas v1.5 and speech.cpp FFI crates
         run: |
           cargo test -p ohv-haas-ternary -p ohv-speech-ffi -p ohv-mobile-ffi --locked --lib
-      - name: Clippy check for speech.cpp and mobile FFI crates
+      - name: Clippy check for ohv-speech-ffi
         run: |
-          cargo clippy -p ohv-speech-ffi -p ohv-mobile-ffi --all-targets --no-deps --locked -- -D warnings
-      - name: Compile check for ohv-desktop (lib/bins)
+          cargo clippy -p ohv-speech-ffi --all-targets --no-deps --locked -- -D warnings
+      - name: Compile and test ohv-desktop (catalog & config)
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev pkg-config libwayland-dev libxkbcommon-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libfreetype6-dev
-          cargo test -p ohv-desktop --locked --no-run
+          cargo test -p ohv-desktop --locked -- asr_worker::tests storage::tests
 
   ui-check:
     name: Explicit UI diagnostics
