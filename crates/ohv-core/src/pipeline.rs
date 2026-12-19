@@ -600,8 +600,7 @@ where
             return;
         }
         let from = std::mem::replace(&mut self.state, next.clone());
-        let timestamp_us =
-            u64::try_from(self.started_at.elapsed().as_micros()).unwrap_or(u64::MAX);
+        let timestamp_us = u64::try_from(self.started_at.elapsed().as_micros()).unwrap_or(u64::MAX);
         self.sink.emit(AppEvent::StateChanged {
             from,
             to: next,
@@ -635,7 +634,11 @@ mod tests {
             "mock-haas-ternary"
         }
 
-        fn begin_utterance(&mut self, _utterance_id: u64, _sample_rate: u32) -> Result<(), PipelineError> {
+        fn begin_utterance(
+            &mut self,
+            _utterance_id: u64,
+            _sample_rate: u32,
+        ) -> Result<(), PipelineError> {
             self.partial_rev = 0;
             Ok(())
         }

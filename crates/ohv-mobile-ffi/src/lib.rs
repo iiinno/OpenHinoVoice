@@ -20,7 +20,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
-use ohv_haas_ternary::{HaasConfig, HaasStreamingSession, HaasTernaryEngine};
+pub use ohv_haas_ternary::TranscriptMode;
+use ohv_haas_ternary::{HaasConfig, HaasStreamingSession, HaasTernaryEngine, SpeakerVoiceprint};
 use serde::{Deserialize, Serialize};
 
 pub use ohv_format_fast::{
@@ -142,10 +143,16 @@ impl std::fmt::Display for MobileFfiError {
             Self::InvalidUtf8(msg) => write!(f, "invalid UTF-8 string: {msg}"),
             Self::InvalidJson(msg) => write!(f, "invalid JSON payload: {msg}"),
             Self::BufferLimitExceeded { max_samples } => {
-                write!(f, "utterance buffer exceeded limit of {max_samples} samples")
+                write!(
+                    f,
+                    "utterance buffer exceeded limit of {max_samples} samples"
+                )
             }
             Self::ModelNotLoaded => {
-                write!(f, "no ASR model loaded; call load_model before transcribing")
+                write!(
+                    f,
+                    "no ASR model loaded; call load_model before transcribing"
+                )
             }
             Self::ModelLoadFailed(msg) => write!(f, "failed to load ASR model: {msg}"),
             Self::TranscribeFailed(msg) => write!(f, "ASR transcription failed: {msg}"),
@@ -169,7 +176,11 @@ pub struct MobileConfig {
     #[serde(default, alias = "model_path")]
     pub model_path: Option<String>,
     /// Worker thread count for inference (default: 4; 0 resolves to 4).
-    #[serde(default = "default_num_threads", alias = "num_threads", alias = "threads")]
+    #[serde(
+        default = "default_num_threads",
+        alias = "num_threads",
+        alias = "threads"
+    )]
     pub num_threads: usize,
     /// Maximum scratchpad bucket duration in seconds (default: 30).
     #[serde(default = "default_max_bucket_seconds", alias = "max_bucket_seconds")]
@@ -187,7 +198,10 @@ pub struct MobileConfig {
     #[serde(default = "default_vad_silence_ms", alias = "vad_silence_ms")]
     pub vad_silence_ms: u32,
     /// Maximum recording duration in seconds before clean auto-commit (default: 300 = 5 min).
-    #[serde(default = "default_max_recording_seconds", alias = "max_recording_seconds")]
+    #[serde(
+        default = "default_max_recording_seconds",
+        alias = "max_recording_seconds"
+    )]
     pub max_recording_seconds: u32,
     /// Enable streaming partial transcription preview during recording (Desktop `partial_caption`).
     #[serde(default = "default_true", alias = "enable_partial_caption")]
@@ -590,6 +604,39 @@ impl FormatterState {
 struct AsrState {
     engine: Option<HaasTernaryEngine>,
     streaming: HaasStreamingSession,
+    transcript_mode: TranscriptMode,
+    speaker_voiceprint: Option<SpeakerVoiceprint>,
+}
+
+fn clone_voiceprint(vp: &SpeakerVoiceprint) -> Option<SpeakerVoiceprint> {
+    SpeakerVoiceprint::from_slice(vp.as_slice()).ok()
+}
+
+fn effective_transcript_mode(
+    engine: &HaasTernaryEngine,
+    requested: TranscriptMode,
+) -> TranscriptMode {
+    if requested == TranscriptMode::Intended && !engine.supports_intended_mode() {
+        TranscriptMode::Verbatim
+    } else {
+        requested
+    }
+}
+
+fn apply_asr_settings(
+    engine: &mut HaasTernaryEngine,
+    streaming: &mut HaasStreamingSession,
+    requested_mode: TranscriptMode,
+    voiceprint: Option<&SpeakerVoiceprint>,
+) {
+    let effective_mode = effective_transcript_mode(engine, requested_mode);
+    let _ = engine.set_mode(effective_mode);
+    streaming.set_mode(effective_mode);
+    if let Some(vp) = voiceprint {
+        if engine.supports_speaker_conditioning() {
+            let _ = engine.set_speaker_voiceprint(clone_voiceprint(vp));
+        }
+    }
 }
 
 pub struct MobileVoiceEngine {
@@ -648,6 +695,8 @@ impl MobileVoiceEngine {
             asr: Mutex::new(AsrState {
                 engine: None,
                 streaming: HaasStreamingSession::new(),
+                transcript_mode: TranscriptMode::Verbatim,
+                speaker_voiceprint: None,
             }),
             formatter: RwLock::new(formatter),
         })
@@ -671,14 +720,20 @@ impl MobileVoiceEngine {
         let Some(path) = model_path else {
             return Err(MobileFfiError::ModelNotLoaded);
         };
-        let engine = HaasTernaryEngine::load(path)
+        let mut engine = HaasTernaryEngine::load(path)
             .map_err(|e| MobileFfiError::ModelLoadFailed(e.to_string()))?;
         let mut asr_guard = self
             .asr
             .lock()
             .map_err(|_| MobileFfiError::Internal("ASR mutex poisoned".to_owned()))?;
-        asr_guard.engine = Some(engine);
         asr_guard.streaming.reset();
+        let mode = asr_guard.transcript_mode;
+        let vp = asr_guard
+            .speaker_voiceprint
+            .as_ref()
+            .and_then(clone_voiceprint);
+        apply_asr_settings(&mut engine, &mut asr_guard.streaming, mode, vp.as_ref());
+        asr_guard.engine = Some(engine);
         self.model_loaded.store(true, Ordering::Release);
         Ok(())
     }
@@ -691,8 +746,12 @@ impl MobileVoiceEngine {
         let AsrState {
             ref engine,
             ref mut streaming,
+            transcript_mode,
+            ..
         } = *asr_guard;
         let engine = engine.as_ref()?;
+        let effective_mode = effective_transcript_mode(engine, transcript_mode);
+        streaming.set_mode(effective_mode);
         let partial = streaming.update_partial(engine, full_pcm).ok()?;
         let trimmed = partial.text.trim();
         if trimmed.is_empty() {
@@ -720,8 +779,12 @@ impl MobileVoiceEngine {
             let AsrState {
                 ref engine,
                 ref mut streaming,
+                transcript_mode,
+                ..
             } = *asr_guard;
             let engine = engine.as_ref().ok_or(MobileFfiError::ModelNotLoaded)?;
+            let effective_mode = effective_transcript_mode(engine, transcript_mode);
+            streaming.set_mode(effective_mode);
             let res = streaming
                 .finalize(engine, pcm)
                 .map_err(|e| MobileFfiError::TranscribeFailed(e.to_string()));
@@ -730,6 +793,75 @@ impl MobileVoiceEngine {
         };
         let committed_text = self.format_text(&raw_text)?;
         Ok((raw_text, committed_text))
+    }
+
+    /// Returns the active transcript mode (`Verbatim` by default).
+    pub fn transcript_mode(&self) -> TranscriptMode {
+        self.asr
+            .lock()
+            .map(|g| g.transcript_mode)
+            .unwrap_or(TranscriptMode::Verbatim)
+    }
+
+    /// Sets the active transcript mode (`Verbatim` or `Intended`).
+    ///
+    /// If a model is loaded and does not carry `mode_tags.prednet_term`, requesting
+    /// `TranscriptMode::Intended` returns `Err(MobileFfiError::InvalidArgument(_))`
+    /// without mutating the active mode.
+    pub fn set_transcript_mode(&self, mode: TranscriptMode) -> Result<(), MobileFfiError> {
+        let mut asr_guard = self
+            .asr
+            .lock()
+            .map_err(|_| MobileFfiError::Internal("ASR mutex poisoned".to_owned()))?;
+        if let Some(ref mut engine) = asr_guard.engine {
+            engine
+                .set_mode(mode)
+                .map_err(|e| MobileFfiError::InvalidArgument(e.to_string()))?;
+        }
+        asr_guard.transcript_mode = mode;
+        asr_guard.streaming.set_mode(mode);
+        Ok(())
+    }
+
+    /// Returns `true` if a model is loaded and supports `TranscriptMode::Intended`.
+    pub fn supports_intended_mode(&self) -> bool {
+        self.asr
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.engine
+                    .as_ref()
+                    .map(HaasTernaryEngine::supports_intended_mode)
+            })
+            .unwrap_or(false)
+    }
+
+    /// Configures or clears the optional 192-d FiLM speaker voiceprint for focus mode.
+    pub fn set_speaker_voiceprint(&self, vp: Option<Vec<f32>>) -> Result<(), MobileFfiError> {
+        let validated = match vp {
+            Some(values) => Some(
+                SpeakerVoiceprint::from_slice(&values)
+                    .map_err(|e| MobileFfiError::InvalidArgument(e.to_string()))?,
+            ),
+            None => None,
+        };
+        let mut asr_guard = self
+            .asr
+            .lock()
+            .map_err(|_| MobileFfiError::Internal("ASR mutex poisoned".to_owned()))?;
+        if let Some(ref mut engine) = asr_guard.engine {
+            if validated.is_some() && !engine.supports_speaker_conditioning() {
+                return Err(MobileFfiError::InvalidArgument(
+                    "loaded model does not support speaker conditioning".to_owned(),
+                ));
+            }
+            let engine_vp = validated.as_ref().and_then(clone_voiceprint);
+            engine
+                .set_speaker_voiceprint(engine_vp)
+                .map_err(|e| MobileFfiError::InvalidArgument(e.to_string()))?;
+        }
+        asr_guard.speaker_voiceprint = validated;
+        Ok(())
     }
 
     /// Returns the current state of the Tap-to-Toggle state machine.
@@ -755,14 +887,20 @@ impl MobileVoiceEngine {
         }
 
         match HaasTernaryEngine::load(&path_buf) {
-            Ok(engine) => {
+            Ok(mut engine) => {
                 let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
                 {
                     let Ok(mut asr_guard) = self.asr.lock() else {
                         return ModelLoadResult::err("ASR mutex poisoned");
                     };
-                    asr_guard.engine = Some(engine);
                     asr_guard.streaming.reset();
+                    let mode = asr_guard.transcript_mode;
+                    let vp = asr_guard
+                        .speaker_voiceprint
+                        .as_ref()
+                        .and_then(clone_voiceprint);
+                    apply_asr_settings(&mut engine, &mut asr_guard.streaming, mode, vp.as_ref());
+                    asr_guard.engine = Some(engine);
                     self.model_loaded.store(true, Ordering::Release);
                 }
                 {
@@ -903,8 +1041,7 @@ impl MobileVoiceEngine {
             } else {
                 // Slowly adapt ambient noise floor during non-speech frames.
                 if added_samples > 0 && rms > 0.0 {
-                    guard.noise_floor =
-                        (guard.noise_floor * 0.94 + rms * 0.06).clamp(0.0005, 0.05);
+                    guard.noise_floor = (guard.noise_floor * 0.94 + rms * 0.06).clamp(0.0005, 0.05);
                 }
                 if guard.speech_detected {
                     guard.silence_samples = guard.silence_samples.saturating_add(added_samples);
@@ -927,7 +1064,7 @@ impl MobileVoiceEngine {
                 / 1000;
             let max_rec_samples = ((DEFAULT_SAMPLE_RATE_HZ as usize)
                 .saturating_mul(guard.config.max_recording_seconds.clamp(30, 3600) as usize))
-                .min(MAX_UTTERANCE_SAMPLES);
+            .min(MAX_UTTERANCE_SAMPLES);
 
             let hit_max_duration = guard.pcm_buffer.len() >= max_rec_samples;
             let should_auto_commit = hit_max_duration
@@ -938,17 +1075,25 @@ impl MobileVoiceEngine {
 
             if !should_auto_commit {
                 let enable_partial = guard.config.enable_partial_caption;
-                let has_preview_energy = if guard.speech_detected || rms >= STREAMING_PARTIAL_RMS_FLOOR {
+                let has_preview_energy = if guard.speech_detected
+                    || rms >= STREAMING_PARTIAL_RMS_FLOOR
+                {
                     true
                 } else {
-                    let window_start = guard.pcm_buffer.len().saturating_sub(STREAMING_PARTIAL_STEP_SAMPLES);
+                    let window_start = guard
+                        .pcm_buffer
+                        .len()
+                        .saturating_sub(STREAMING_PARTIAL_STEP_SAMPLES);
                     compute_rms(&guard.pcm_buffer[window_start..]) >= STREAMING_PARTIAL_RMS_FLOOR
                 };
                 let maybe_partial_pcm = if enable_partial
                     && has_preview_energy
                     && self.model_loaded.load(Ordering::Acquire)
                     && guard.pcm_buffer.len() >= STREAMING_MIN_SAMPLES
-                    && guard.pcm_buffer.len().saturating_sub(guard.last_partial_samples)
+                    && guard
+                        .pcm_buffer
+                        .len()
+                        .saturating_sub(guard.last_partial_samples)
                         >= STREAMING_PARTIAL_STEP_SAMPLES
                 {
                     guard.last_partial_samples = guard.pcm_buffer.len();
@@ -1089,7 +1234,9 @@ impl MobileVoiceEngine {
         let t0 = Instant::now();
         match self.finish_session() {
             Ok(res) => res,
-            Err(err) => FinishSessionResult::err(err.to_string(), t0.elapsed().as_secs_f64() * 1000.0),
+            Err(err) => {
+                FinishSessionResult::err(err.to_string(), t0.elapsed().as_secs_f64() * 1000.0)
+            }
         }
     }
 
@@ -1228,10 +1375,7 @@ impl MobileVoiceEngine {
 
     /// Returns the number of currently buffered PCM samples.
     pub fn buffered_samples(&self) -> usize {
-        self.audio
-            .lock()
-            .map(|g| g.pcm_buffer.len())
-            .unwrap_or(0)
+        self.audio.lock().map(|g| g.pcm_buffer.len()).unwrap_or(0)
     }
 
     /// Returns the stored model path (retained across `trim_memory` for lazy reload).
@@ -1396,10 +1540,7 @@ mod c_abi {
     /// Loads `Haas-ja-v1.0-Ternary` weights from `model_path` and returns a newly
     /// allocated UTF-8 JSON string (`{ok, error?, loadMs?}`). Free with [`ohv_mobile_free_string`].
     #[no_mangle]
-    pub extern "C" fn ohv_mobile_load_model(
-        handle: u64,
-        model_path: *const c_char,
-    ) -> *mut c_char {
+    pub extern "C" fn ohv_mobile_load_model(handle: u64, model_path: *const c_char) -> *mut c_char {
         let json = catch_unwind(AssertUnwindSafe(|| {
             let engine = match HandleRegistry::global().get(handle) {
                 Ok(e) => e,
@@ -1554,6 +1695,42 @@ mod c_abi {
         .unwrap_or(OhvStatus::InternalError as i32)
     }
 
+    /// Sets the active transcript mode (`"verbatim"` or `"intended"`).
+    /// Returns `OhvStatus::Ok` (0) on success or a non-zero error code.
+    #[no_mangle]
+    pub extern "C" fn ohv_set_transcript_mode(handle: u64, mode: *const c_char) -> i32 {
+        catch_unwind(AssertUnwindSafe(|| {
+            let engine = match HandleRegistry::global().get(handle) {
+                Ok(e) => e,
+                Err(err) => return err.status_code() as i32,
+            };
+            let mode_str = match cstr_to_str(mode) {
+                Ok(s) => s,
+                Err(err) => return err.status_code() as i32,
+            };
+            let Some(parsed) = TranscriptMode::from_str_name(mode_str) else {
+                return OhvStatus::InvalidArgument as i32;
+            };
+            match engine.set_transcript_mode(parsed) {
+                Ok(()) => OhvStatus::Ok as i32,
+                Err(err) => err.status_code() as i32,
+            }
+        }))
+        .unwrap_or(OhvStatus::InternalError as i32)
+    }
+
+    /// Returns `1` if the loaded model supports `intended` transcript mode, `0` otherwise.
+    #[no_mangle]
+    pub extern "C" fn ohv_supports_intended_mode(handle: u64) -> i32 {
+        catch_unwind(AssertUnwindSafe(|| {
+            let Ok(engine) = HandleRegistry::global().get(handle) else {
+                return 0;
+            };
+            i32::from(engine.supports_intended_mode())
+        }))
+        .unwrap_or(0)
+    }
+
     /// Frees any UTF-8 C string allocated by `ohv_mobile_*` functions. Null pointers are a no-op.
     #[no_mangle]
     pub extern "C" fn ohv_mobile_free_string(ptr: *mut c_char) {
@@ -1676,7 +1853,10 @@ mod tests {
         assert_eq!(ohv_mobile_trim_memory(handle, 15), OhvStatus::Ok as i32);
         assert_eq!(ohv_mobile_destroy(handle), OhvStatus::Ok as i32);
         assert_eq!(ohv_mobile_destroy(handle), OhvStatus::InvalidHandle as i32);
-        assert_eq!(ohv_mobile_start_session(handle), OhvStatus::InvalidHandle as i32);
+        assert_eq!(
+            ohv_mobile_start_session(handle),
+            OhvStatus::InvalidHandle as i32
+        );
     }
 
     #[test]
@@ -1770,5 +1950,63 @@ mod tests {
             .format_text("えーっと、はーすを使う")
             .expect("format");
         assert_eq!(out, "えーっと、Haasを使う");
+    }
+
+    #[test]
+    fn transcript_mode_and_voiceprint_validation_work() {
+        let engine = MobileVoiceEngine::new(MobileConfig::default()).expect("create engine");
+        assert_eq!(engine.transcript_mode(), TranscriptMode::Verbatim);
+        assert!(!engine.supports_intended_mode());
+
+        engine
+            .set_transcript_mode(TranscriptMode::Intended)
+            .expect("store mode before model load");
+        assert_eq!(engine.transcript_mode(), TranscriptMode::Intended);
+        engine
+            .set_transcript_mode(TranscriptMode::Verbatim)
+            .expect("restore verbatim");
+        assert_eq!(engine.transcript_mode(), TranscriptMode::Verbatim);
+
+        assert!(engine.set_speaker_voiceprint(Some(vec![1.0; 10])).is_err());
+        assert!(engine.set_speaker_voiceprint(Some(vec![0.0; 192])).is_err());
+        let mut with_nan = vec![1.0; 192];
+        with_nan[0] = f32::NAN;
+        assert!(engine.set_speaker_voiceprint(Some(with_nan)).is_err());
+
+        engine
+            .set_speaker_voiceprint(Some(vec![1.0; 192]))
+            .expect("accept valid 192-d voiceprint");
+        engine
+            .set_speaker_voiceprint(None)
+            .expect("clear voiceprint");
+    }
+
+    #[cfg(feature = "c-abi")]
+    #[test]
+    fn c_abi_transcript_mode_endpoints_validate_inputs() {
+        let handle = ohv_mobile_create(std::ptr::null());
+        assert_ne!(handle, 0);
+        assert_eq!(ohv_supports_intended_mode(handle), 0);
+
+        let intended = CString::new("intended").expect("cstr");
+        let invalid = CString::new("bogus").expect("cstr");
+        assert_eq!(
+            ohv_set_transcript_mode(handle, intended.as_ptr()),
+            OhvStatus::Ok as i32
+        );
+        assert_eq!(
+            ohv_set_transcript_mode(handle, invalid.as_ptr()),
+            OhvStatus::InvalidArgument as i32
+        );
+        assert_eq!(
+            ohv_set_transcript_mode(handle, std::ptr::null()),
+            OhvStatus::InvalidArgument as i32
+        );
+        assert_eq!(
+            ohv_set_transcript_mode(0, intended.as_ptr()),
+            OhvStatus::InvalidHandle as i32
+        );
+        assert_eq!(ohv_supports_intended_mode(0), 0);
+        assert_eq!(ohv_mobile_destroy(handle), OhvStatus::Ok as i32);
     }
 }

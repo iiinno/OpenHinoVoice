@@ -33,44 +33,121 @@ sealed interface ModelState {
     data class Error(val message: String) : ModelState
 }
 
+data class HaasModelSpec(
+    val id: String,
+    val displayName: String,
+    val subtitle: String,
+    val sizeLabel: String,
+    val accuracyNote: String,
+    val filename: String,
+    val url: String,
+    val sha256: String,
+    val expectedBytes: Long,
+    val recommended: Boolean = false,
+)
+
 class HaasModelManager(context: Context) {
 
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val modelsDir = File(context.applicationContext.filesDir, "models")
-    private val modelFile = File(modelsDir, MODEL_FILENAME)
-    private val partFile = File(modelsDir, "$MODEL_FILENAME.part")
 
     private val isDownloading = AtomicBoolean(false)
+    private val downloadingModelId = AtomicReference<String?>(null)
     private val cancelRequested = AtomicBoolean(false)
     private val activeConnection = AtomicReference<HttpURLConnection?>(null)
 
+    private val _activeModelId = MutableStateFlow(resolveInitialModelId())
+    val activeModelId: StateFlow<String> = _activeModelId.asStateFlow()
+
+    private val _modelStates = MutableStateFlow<Map<String, ModelState>>(emptyMap())
+    val modelStates: StateFlow<Map<String, ModelState>> = _modelStates.asStateFlow()
+
     private val _state = MutableStateFlow<ModelState>(ModelState.NotDownloaded)
     val state: StateFlow<ModelState> = _state.asStateFlow()
+
+    val activeModel: HaasModelSpec
+        get() = findSpec(_activeModelId.value) ?: DEFAULT_MODEL_SPEC
 
     init {
         refreshState()
     }
 
-    fun refreshState() {
-        if (isDownloading.get()) return
-        val existing = modelFileOrNull()
-        _state.value = if (existing != null) {
+    private fun resolveInitialModelId(): String {
+        val saved = prefs.getString(KEY_ACTIVE_MODEL_ID, null)
+        if (saved != null && findSpec(saved) != null) {
+            return saved
+        }
+        val legacyFile = File(modelsDir, MODEL_FILENAME)
+        if (legacyFile.exists() && legacyFile.isFile && legacyFile.length() > 0L) {
+            return MODEL_ID_V10_TERNARY
+        }
+        return DEFAULT_MODEL_ID
+    }
+
+    private fun modelFileFor(spec: HaasModelSpec): File = File(modelsDir, spec.filename)
+    private fun partFileFor(spec: HaasModelSpec): File = File(modelsDir, "${spec.filename}.part")
+
+    private fun setModelState(modelId: String, next: ModelState) {
+        val updated = _modelStates.value.toMutableMap()
+        updated[modelId] = next
+        _modelStates.value = updated
+        if (modelId == _activeModelId.value) {
+            _state.value = next
+        }
+    }
+
+    fun selectModel(modelId: String): Boolean {
+        val spec = findSpec(modelId) ?: return false
+        prefs.edit().putString(KEY_ACTIVE_MODEL_ID, spec.id).apply()
+        _activeModelId.value = spec.id
+        _state.value = _modelStates.value[spec.id] ?: diskStateFor(spec)
+        return true
+    }
+
+    private fun diskStateFor(spec: HaasModelSpec): ModelState {
+        val existing = modelFileFor(spec)
+        return if (existing.exists() && existing.isFile && existing.length() > 0L) {
             ModelState.Ready(file = existing, sizeBytes = existing.length())
         } else {
             ModelState.NotDownloaded
         }
     }
 
-    fun modelFileOrNull(): File? {
-        return if (modelFile.exists() && modelFile.isFile && modelFile.length() > 0L) {
-            modelFile
+    fun refreshState() {
+        val inFlightId = downloadingModelId.get()
+        val currentMap = _modelStates.value
+        val nextMap = LinkedHashMap<String, ModelState>(SUPPORTED_MODELS.size)
+        for (spec in SUPPORTED_MODELS) {
+            nextMap[spec.id] = if (isDownloading.get() && spec.id == inFlightId) {
+                currentMap[spec.id] ?: diskStateFor(spec)
+            } else {
+                diskStateFor(spec)
+            }
+        }
+        _modelStates.value = nextMap
+        _state.value = nextMap[_activeModelId.value] ?: ModelState.NotDownloaded
+    }
+
+    fun modelFileOrNull(): File? = modelFileOrNull(_activeModelId.value)
+
+    fun modelFileOrNull(modelId: String): File? {
+        val spec = findSpec(modelId) ?: return null
+        val file = modelFileFor(spec)
+        return if (file.exists() && file.isFile && file.length() > 0L) {
+            file
         } else {
             null
         }
     }
 
-    suspend fun downloadModel() = withContext(Dispatchers.IO) {
+    suspend fun downloadModel(modelId: String = _activeModelId.value) = withContext(Dispatchers.IO) {
+        val spec = findSpec(modelId) ?: return@withContext
         if (!isDownloading.compareAndSet(false, true)) return@withContext
+        downloadingModelId.set(spec.id)
         cancelRequested.set(false)
+
+        val targetFile = modelFileFor(spec)
+        val partFile = partFileFor(spec)
 
         try {
             if (!modelsDir.exists() && !modelsDir.mkdirs()) {
@@ -80,16 +157,19 @@ class HaasModelManager(context: Context) {
                 partFile.delete()
             }
 
-            _state.value = ModelState.Downloading(
-                bytesRead = 0L,
-                totalBytes = MODEL_EXPECTED_BYTES,
-                progress = 0f,
+            setModelState(
+                spec.id,
+                ModelState.Downloading(
+                    bytesRead = 0L,
+                    totalBytes = spec.expectedBytes,
+                    progress = 0f,
+                ),
             )
 
-            val connection = openFollowingRedirects(MODEL_URL)
+            val connection = openFollowingRedirects(spec.url)
             activeConnection.set(connection)
 
-            val contentLength = connection.contentLengthLong.takeIf { it > 0L } ?: MODEL_EXPECTED_BYTES
+            val contentLength = connection.contentLengthLong.takeIf { it > 0L } ?: spec.expectedBytes
             val digest = MessageDigest.getInstance("SHA-256")
             val buffer = ByteArray(BUFFER_SIZE_BYTES)
             var bytesReadTotal = 0L
@@ -118,10 +198,13 @@ class HaasModelManager(context: Context) {
                             } else {
                                 0f
                             }
-                            _state.value = ModelState.Downloading(
-                                bytesRead = bytesReadTotal,
-                                totalBytes = contentLength,
-                                progress = progress,
+                            setModelState(
+                                spec.id,
+                                ModelState.Downloading(
+                                    bytesRead = bytesReadTotal,
+                                    totalBytes = contentLength,
+                                    progress = progress,
+                                ),
                             )
                         }
                     }
@@ -134,58 +217,73 @@ class HaasModelManager(context: Context) {
                 throw CancellationException("Download cancelled")
             }
 
-            _state.value = ModelState.Verifying
+            setModelState(spec.id, ModelState.Verifying)
             val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
-            if (!actualSha256.equals(MODEL_SHA256, ignoreCase = true)) {
+            if (!actualSha256.equals(spec.sha256, ignoreCase = true)) {
                 partFile.delete()
-                _state.value = ModelState.Error(
-                    "SHA-256 verification failed (expected $MODEL_SHA256, got $actualSha256)"
+                setModelState(
+                    spec.id,
+                    ModelState.Error(
+                        "SHA-256 verification failed (expected ${spec.sha256}, got $actualSha256)"
+                    ),
                 )
                 return@withContext
             }
 
-            if (modelFile.exists() && !modelFile.delete()) {
+            if (targetFile.exists() && !targetFile.delete()) {
                 throw IOException("Failed to replace existing model file")
             }
-            if (!partFile.renameTo(modelFile)) {
+            if (!partFile.renameTo(targetFile)) {
                 throw IOException("Failed to move verified model file into place")
             }
 
-            _state.value = ModelState.Ready(
-                file = modelFile,
-                sizeBytes = modelFile.length(),
+            setModelState(
+                spec.id,
+                ModelState.Ready(
+                    file = targetFile,
+                    sizeBytes = targetFile.length(),
+                ),
             )
         } catch (e: CancellationException) {
             partFile.delete()
-            _state.value = ModelState.NotDownloaded
+            setModelState(spec.id, diskStateFor(spec))
             throw e
         } catch (e: Exception) {
             partFile.delete()
             if (cancelRequested.get()) {
-                _state.value = ModelState.NotDownloaded
+                setModelState(spec.id, diskStateFor(spec))
             } else {
-                _state.value = ModelState.Error(e.message ?: "Model download failed")
+                setModelState(spec.id, ModelState.Error(e.message ?: "Model download failed"))
             }
         } finally {
             activeConnection.getAndSet(null)?.disconnect()
+            downloadingModelId.set(null)
             isDownloading.set(false)
         }
     }
 
-    fun cancelDownload() {
+    fun cancelDownload(modelId: String? = null) {
+        val currentId = downloadingModelId.get()
+        if (modelId != null && currentId != null && currentId != modelId) {
+            return
+        }
         cancelRequested.set(true)
         activeConnection.getAndSet(null)?.disconnect()
         if (!isDownloading.get()) {
-            partFile.delete()
+            val targetSpec = if (modelId != null) findSpec(modelId) else activeModel
+            targetSpec?.let { partFileFor(it).delete() }
             refreshState()
         }
     }
 
-    fun deleteModel() {
-        cancelDownload()
+    fun deleteModel(modelId: String = _activeModelId.value) {
+        val spec = findSpec(modelId) ?: return
+        cancelDownload(spec.id)
+        val partFile = partFileFor(spec)
+        val targetFile = modelFileFor(spec)
         if (partFile.exists()) partFile.delete()
-        if (modelFile.exists()) modelFile.delete()
-        _state.value = ModelState.NotDownloaded
+        if (targetFile.exists()) targetFile.delete()
+        setModelState(spec.id, ModelState.NotDownloaded)
     }
 
     private fun openFollowingRedirects(initialUrl: String): HttpURLConnection {
@@ -228,6 +326,7 @@ class HaasModelManager(context: Context) {
     }
 
     companion object {
+        // Legacy v1.0 constants retained for backwards compatibility.
         const val MODEL_ID = "haas-ja-v1.0-ternary"
         const val MODEL_FILENAME = "haas-ja-ternary.safetensors"
         const val MODEL_URL =
@@ -235,6 +334,63 @@ class HaasModelManager(context: Context) {
         const val MODEL_SHA256 =
             "d213d05ce39b86a345ed165eec036d3620b040c0945ca66508297b98d3b5d84f"
         const val MODEL_EXPECTED_BYTES = 174_627_045L
+
+        const val MODEL_ID_V10_TERNARY = MODEL_ID
+        const val MODEL_ID_V15_TERNARY = "haas-ja-v1.5-ternary"
+        const val MODEL_ID_V15_Q4 = "haas-ja-v1.5-q4"
+        const val DEFAULT_MODEL_ID = MODEL_ID_V15_TERNARY
+
+        val V15_TERNARY_SPEC = HaasModelSpec(
+            id = MODEL_ID_V15_TERNARY,
+            displayName = "Haas-ja-v1.5 Ternary",
+            subtitle = "StudioYebisu · v1.5 · 3値量子化",
+            sizeLabel = "168.1 MB",
+            accuracyNote = "軽量・高速のおすすめモデル。Verbatim / Intended モードに対応。",
+            filename = "haas-ja-v1.5-ternary.safetensors",
+            url = "https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.5-Ternary-4bit/resolve/main/output/haas-ja-ternary.safetensors",
+            sha256 = "7336e3c5430803d504587f0365b16488f444116f6c6b8f087c57ceb62f0ab1c7",
+            expectedBytes = 176_211_094L,
+            recommended = true,
+        )
+
+        val V15_Q4_SPEC = HaasModelSpec(
+            id = MODEL_ID_V15_Q4,
+            displayName = "Haas-ja-v1.5 Q4",
+            subtitle = "StudioYebisu · v1.5 · 4-bit 量子化",
+            sizeLabel = "322.9 MB",
+            accuracyNote = "Ternary より高精度。メモリに余裕がある端末向け。Verbatim / Intended モードに対応。",
+            filename = "haas-ja-v1.5-q4.safetensors",
+            url = "https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.5-Ternary-4bit/resolve/main/output/haas-ja-q4.safetensors",
+            sha256 = "559901173f1b651fea2d6c776d3eef2b1b69a857b7a31cb7043a38c05c62443f",
+            expectedBytes = 338_528_822L,
+            recommended = false,
+        )
+
+        val V10_TERNARY_SPEC = HaasModelSpec(
+            id = MODEL_ID_V10_TERNARY,
+            displayName = "Haas-ja-v1.0 Ternary",
+            subtitle = "StudioYebisu · v1.0 · 3値量子化",
+            sizeLabel = "166.5 MB",
+            accuracyNote = "既存の v1.0 軽量互換モデル。",
+            filename = MODEL_FILENAME,
+            url = MODEL_URL,
+            sha256 = MODEL_SHA256,
+            expectedBytes = MODEL_EXPECTED_BYTES,
+            recommended = false,
+        )
+
+        val DEFAULT_MODEL_SPEC = V15_TERNARY_SPEC
+
+        val SUPPORTED_MODELS: List<HaasModelSpec> = listOf(
+            V15_TERNARY_SPEC,
+            V15_Q4_SPEC,
+            V10_TERNARY_SPEC,
+        )
+
+        fun findSpec(modelId: String): HaasModelSpec? = SUPPORTED_MODELS.find { it.id == modelId }
+
+        private const val PREFS_NAME = "ohv_model_prefs"
+        private const val KEY_ACTIVE_MODEL_ID = "active_model_id"
 
         private const val BUFFER_SIZE_BYTES = 64 * 1024
         private const val MAX_REDIRECTS = 10

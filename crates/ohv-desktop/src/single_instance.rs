@@ -86,8 +86,8 @@ mod imp {
 
 #[cfg(not(target_os = "linux"))]
 mod imp {
-    use std::sync::mpsc::Sender;
     use ohv_ui_app::DesktopCommand;
+    use std::sync::mpsc::Sender;
 
     pub fn notify_existing_instance() -> bool {
         false

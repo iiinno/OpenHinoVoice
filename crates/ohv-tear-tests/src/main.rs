@@ -32,7 +32,8 @@ static TRIAL_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn fresh_trial_dir(prefix: &str) -> PathBuf {
     let seq = TRIAL_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("ohv_tear_{prefix}_{}_{}", std::process::id(), seq));
+    let dir =
+        std::env::temp_dir().join(format!("ohv_tear_{prefix}_{}_{}", std::process::id(), seq));
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::create_dir_all(&dir);
     dir
@@ -148,17 +149,23 @@ impl SessionApp {
                     .all(|t| t.rms.is_finite() && t.peak.is_finite());
                 if let Some(_pcm) = step.completed_pcm {
                     // Auto-closed utterance -> commit cleanly
-                    let _ = self
-                        .session
-                        .commit_transcription("えーっと、音声テスト。", step.vad_ms, 18.5, 1.2);
+                    let _ = self.session.commit_transcription(
+                        "えーっと、音声テスト。",
+                        step.vad_ms,
+                        18.5,
+                        1.2,
+                    );
                 }
                 Ok(format!("drained:{}", step.telemetry.len()))
             }
             SessionAction::StopAndCommitOk => {
                 if let Some(_pcm) = self.session.stop_and_take_pcm() {
-                    let _ = self
-                        .session
-                        .commit_transcription("えーと、ＧＰＵＩテスト。", 2.0, 21.0, 1.0);
+                    let _ = self.session.commit_transcription(
+                        "えーと、ＧＰＵＩテスト。",
+                        2.0,
+                        21.0,
+                        1.0,
+                    );
                     Ok("committed".to_string())
                 } else {
                     Ok("ignored_idle".to_string())
@@ -248,7 +255,9 @@ impl Host for DesktopSessionHost {
     type Snap = SessionSnapshot;
 
     fn open(&self, ctx: &HostCtx) -> Result<SessionApp, Failure> {
-        Ok(SessionApp::new(ctx.bug.as_deref() == Some(BUG_SESSION_LEAK)))
+        Ok(SessionApp::new(
+            ctx.bug.as_deref() == Some(BUG_SESSION_LEAK),
+        ))
     }
 
     fn act(
@@ -348,7 +357,10 @@ impl Test for DesktopSessionTest {
         if app.session.phase() == SessionPhase::Idle && app.session.recorded_len() != 0 {
             return Err(Failure::assert(
                 "no-idle-audio-leak",
-                format!("idle session still holds {} samples", app.session.recorded_len()),
+                format!(
+                    "idle session still holds {} samples",
+                    app.session.recorded_len()
+                ),
             ));
         }
 
@@ -372,7 +384,10 @@ impl Test for DesktopSessionTest {
         if find_catalog_entry(&app.session.config().active_model_id).is_none() {
             return Err(Failure::assert(
                 "valid-model-id",
-                format!("invalid active_model_id: {}", app.session.config().active_model_id),
+                format!(
+                    "invalid active_model_id: {}",
+                    app.session.config().active_model_id
+                ),
             ));
         }
 
@@ -392,11 +407,17 @@ impl Test for DesktopSessionTest {
             || !seg.speech_ratio.is_finite()
             || !seg.min_speech_rms.is_finite()
         {
-            return Err(Failure::assert("sanitized-vad", "VAD config escaped bounds"));
+            return Err(Failure::assert(
+                "sanitized-vad",
+                "VAD config escaped bounds",
+            ));
         }
 
         if !app.last_error_rejected_duplicate {
-            return Err(Failure::assert("dedup-download", "duplicate download allowed"));
+            return Err(Failure::assert(
+                "dedup-download",
+                "duplicate download allowed",
+            ));
         }
 
         Ok(())
@@ -925,7 +946,10 @@ impl Test for StoragePersistenceTest {
             return Err(Failure::assert("valid-model", "loaded invalid model ID"));
         }
         if cfg.volume > 100 || cfg.max_recording_minutes == 0 || cfg.max_recording_minutes > 60 {
-            return Err(Failure::assert("sanitized-bounds", "loaded out-of-range config"));
+            return Err(Failure::assert(
+                "sanitized-bounds",
+                "loaded out-of-range config",
+            ));
         }
 
         let hist = app.paths.load_history();

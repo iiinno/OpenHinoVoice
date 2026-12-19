@@ -122,7 +122,9 @@ fn read_varint(buf: &[u8], mut i: usize) -> Result<(u64, usize), HaasError> {
             return Err(HaasError::InvalidTokenizer("varint overflow".into()));
         }
     }
-    Err(HaasError::InvalidTokenizer("unexpected EOF in varint".into()))
+    Err(HaasError::InvalidTokenizer(
+        "unexpected EOF in varint".into(),
+    ))
 }
 
 fn read_len_delimited(buf: &[u8], i: usize) -> Result<(usize, usize), HaasError> {
@@ -146,9 +148,9 @@ fn skip_field(buf: &[u8], i: usize, wire: u64) -> Result<usize, HaasError> {
         0 => Ok(read_varint(buf, i)?.1),
         // 64-bit
         1 => {
-            let end = i
-                .checked_add(8)
-                .ok_or_else(|| HaasError::InvalidTokenizer("64-bit field offset overflow".into()))?;
+            let end = i.checked_add(8).ok_or_else(|| {
+                HaasError::InvalidTokenizer("64-bit field offset overflow".into())
+            })?;
             if end > buf.len() {
                 return Err(HaasError::InvalidTokenizer("truncated 64-bit field".into()));
             }
@@ -161,9 +163,9 @@ fn skip_field(buf: &[u8], i: usize, wire: u64) -> Result<usize, HaasError> {
         }
         // 32-bit
         5 => {
-            let end = i
-                .checked_add(4)
-                .ok_or_else(|| HaasError::InvalidTokenizer("32-bit field offset overflow".into()))?;
+            let end = i.checked_add(4).ok_or_else(|| {
+                HaasError::InvalidTokenizer("32-bit field offset overflow".into())
+            })?;
             if end > buf.len() {
                 return Err(HaasError::InvalidTokenizer("truncated 32-bit field".into()));
             }
@@ -269,10 +271,7 @@ mod tests {
 
     #[test]
     fn handles_invalid_utf8_byte_fallback_lossily() {
-        let tok = SentencePieceTokenizer::from_pieces(vec![
-            "<0xFF>".into(),
-            "ok".into(),
-        ]);
+        let tok = SentencePieceTokenizer::from_pieces(vec!["<0xFF>".into(), "ok".into()]);
         assert_eq!(tok.decode(&[0, 1]), "\u{FFFD}ok");
     }
 }

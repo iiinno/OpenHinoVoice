@@ -203,7 +203,9 @@ pub fn fetch_models(cfg: &FormatConfig) -> Result<Vec<(String, String)>, String>
             let base = if base.is_empty() {
                 "https://api.anthropic.com/v1"
             } else {
-                base.strip_suffix("/messages").unwrap_or(base).trim_end_matches('/')
+                base.strip_suffix("/messages")
+                    .unwrap_or(base)
+                    .trim_end_matches('/')
             };
             let api_key = cfg.api_key.trim();
             if api_key.is_empty() {
@@ -249,11 +251,12 @@ fn parse_model_list(json: &Value) -> Result<Vec<(String, String)>, String> {
         }
     } else if let Some(arr) = json["models"].as_array() {
         for m in arr {
-            if let Some(id) = m["id"].as_str().or_else(|| m["slug"].as_str()).or_else(|| m["name"].as_str()) {
-                let label = m["display_name"]
-                    .as_str()
-                    .unwrap_or(id)
-                    .to_string();
+            if let Some(id) = m["id"]
+                .as_str()
+                .or_else(|| m["slug"].as_str())
+                .or_else(|| m["name"].as_str())
+            {
+                let label = m["display_name"].as_str().unwrap_or(id).to_string();
                 items.push((id.to_string(), label));
             }
         }
@@ -278,26 +281,43 @@ pub fn format_transcript(cfg: &FormatConfig, tier0_text: &str) -> AiFormatOutcom
 
     match cfg.provider.as_str() {
         "openai-compat" => match call_openai_compat(cfg, tier0_text) {
-            Ok(text) => AiFormatOutcome { text, warning: None },
+            Ok(text) => AiFormatOutcome {
+                text,
+                warning: None,
+            },
             Err(err) => AiFormatOutcome {
                 text: tier0_text.to_string(),
-                warning: Some(format!("AI 整形に失敗したため内蔵ルール整形を使用しました: {err}")),
+                warning: Some(format!(
+                    "AI 整形に失敗したため内蔵ルール整形を使用しました: {err}"
+                )),
             },
         },
         "anthropic" => match call_anthropic(cfg, tier0_text) {
-            Ok(text) => AiFormatOutcome { text, warning: None },
+            Ok(text) => AiFormatOutcome {
+                text,
+                warning: None,
+            },
             Err(err) => AiFormatOutcome {
                 text: tier0_text.to_string(),
-                warning: Some(format!("AI 整形に失敗したため内蔵ルール整形を使用しました: {err}")),
+                warning: Some(format!(
+                    "AI 整形に失敗したため内蔵ルール整形を使用しました: {err}"
+                )),
             },
         },
-        "chatgpt" => match chatgpt_auth::format_text(&cfg.model, SYSTEM_PROMPT, tier0_text, cfg.fast) {
-            Ok(text) => AiFormatOutcome { text, warning: None },
-            Err(err) => AiFormatOutcome {
-                text: tier0_text.to_string(),
-                warning: Some(format!("ChatGPT 整形に失敗したため内蔵ルール整形を使用しました: {err}")),
-            },
-        },
+        "chatgpt" => {
+            match chatgpt_auth::format_text(&cfg.model, SYSTEM_PROMPT, tier0_text, cfg.fast) {
+                Ok(text) => AiFormatOutcome {
+                    text,
+                    warning: None,
+                },
+                Err(err) => AiFormatOutcome {
+                    text: tier0_text.to_string(),
+                    warning: Some(format!(
+                        "ChatGPT 整形に失敗したため内蔵ルール整形を使用しました: {err}"
+                    )),
+                },
+            }
+        }
         _ => AiFormatOutcome {
             text: tier0_text.to_string(),
             warning: None,

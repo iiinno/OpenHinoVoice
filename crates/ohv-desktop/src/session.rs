@@ -342,8 +342,16 @@ impl DesktopSession {
             ai_outcome.text
         };
 
-        let safe_vad = if vad_ms.is_finite() { vad_ms.max(0.0) } else { 0.0 };
-        let safe_asr = if asr_ms.is_finite() { asr_ms.max(0.0) } else { 0.0 };
+        let safe_vad = if vad_ms.is_finite() {
+            vad_ms.max(0.0)
+        } else {
+            0.0
+        };
+        let safe_asr = if asr_ms.is_finite() {
+            asr_ms.max(0.0)
+        } else {
+            0.0
+        };
         let safe_paste = if paste_ms.is_finite() {
             paste_ms.max(0.0)
         } else {
@@ -417,8 +425,8 @@ impl DesktopSession {
     }
 
     pub fn select_model(&mut self, model_id: &str) -> Result<String, String> {
-        let entry = find_catalog_entry(model_id)
-            .ok_or_else(|| format!("不明なモデル ID: {model_id}"))?;
+        let entry =
+            find_catalog_entry(model_id).ok_or_else(|| format!("不明なモデル ID: {model_id}"))?;
         self.config.active_model_id = entry.id.to_string();
         self.paths.save_config(&self.config)?;
         Ok(entry.id.to_string())

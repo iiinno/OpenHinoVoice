@@ -80,11 +80,7 @@ fn status_tile(
                         .w(px(7.0))
                         .h(px(7.0))
                         .rounded(px(999.0))
-                        .bg(if active_accent {
-                            c.primary
-                        } else {
-                            c.outline
-                        }),
+                        .bg(if active_accent { c.primary } else { c.outline }),
                 )
                 .child(
                     div()
@@ -164,11 +160,7 @@ pub fn render_dashboard(
             } else {
                 c.outline_variant
             };
-            div()
-                .flex_1()
-                .h(px(h))
-                .rounded(px(999.0))
-                .bg(bar_color)
+            div().flex_1().h(px(h)).rounded(px(999.0)).bg(bar_color)
         }));
 
     let mut action_row = div().flex().items_center().gap(px(10.0));

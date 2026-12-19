@@ -92,7 +92,10 @@ fn probe_onset_preroll_and_silence_close_48k() -> ProbeResult {
     }
 
     // Run real formatter on the closed utterance (representing the non-ASR post-decode step).
-    let formatted = pipeline.format("えーと、ひのぼいすを　じーぴーゆーあいで作る。", FormatProfile::Chat);
+    let formatted = pipeline.format(
+        "えーと、ひのぼいすを　じーぴーゆーあいで作る。",
+        FormatProfile::Chat,
+    );
     let total_ms = elapsed_ms(t0);
 
     if !onset_seen {

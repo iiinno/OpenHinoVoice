@@ -179,6 +179,171 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  v1-crates-check:
+    name: v1 crates test & clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Run unit tests for Haas v1.5 and speech.cpp FFI crates
+        run: |
+          cargo test -p ohv-haas-ternary -p ohv-speech-ffi -p ohv-mobile-ffi --locked --lib
+      - name: Clippy check for ohv-speech-ffi
+        run: |
+          cargo clippy -p ohv-speech-ffi --all-targets --no-deps --locked -- -D warnings
+      - name: Compile and test ohv-desktop (catalog & config)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libfreetype6-dev
+          cargo test -p ohv-desktop --locked -- asr_worker::tests storage::tests
+
+  android-check:
+    name: Android Kotlin compile check
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - name: Compile Android debug Kotlin sources
+        working-directory: android
+        run: gradle :app:compileDebugKotlin --no-daemon
+
+  real-model-smoke:
+    name: Real Haas-ja-v1.5 Ternary & Q4 inference smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Build haas_bench release binary
+        run: cargo build --release -p ohv-haas-ternary --example haas_bench --locked
+      - name: Download and verify Haas-ja-v1.5 Ternary & Q4 weights
+        run: |
+          mkdir -p /tmp/haas-v15
+          curl -fsSL -o /tmp/haas-v15/haas-ja-v1.5-ternary.safetensors \
+            "https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.5-Ternary-4bit/resolve/main/output/haas-ja-ternary.safetensors"
+          curl -fsSL -o /tmp/haas-v15/haas-ja-v1.5-q4.safetensors \
+            "https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.5-Ternary-4bit/resolve/main/output/haas-ja-q4.safetensors"
+          printf '%s  %s\n' \
+            "7336e3c5430803d504587f0365b16488f444116f6c6b8f087c57ceb62f0ab1c7" "/tmp/haas-v15/haas-ja-v1.5-ternary.safetensors" \
+            "559901173f1b651fea2d6c776d3eef2b1b69a857b7a31cb7043a38c05c62443f" "/tmp/haas-v15/haas-ja-v1.5-q4.safetensors" \
+            | sha256sum -c -
+      - name: Fetch one real Google FLEURS ja_jp test WAV and reference
+        run: |
+          python3 - <<'PY'
+          import urllib.request, tarfile, pathlib, wave, struct
+          out = pathlib.Path("/tmp/haas-v15")
+          out.mkdir(parents=True, exist_ok=True)
+          url = "https://huggingface.co/datasets/google/fleurs/resolve/main/data/ja_jp/audio/test.tar.gz"
+          req = urllib.request.Request(url, headers={"User-Agent": "curl/8.0"})
+          wav_name = None
+          raw_wav = None
+          with urllib.request.urlopen(req, timeout=30) as r:
+              with tarfile.open(fileobj=r, mode="r|gz") as tf:
+                  for m in tf:
+                      if m.isfile() and m.name.endswith(".wav"):
+                          wav_name = pathlib.Path(m.name).name
+                          raw_wav = tf.extractfile(m).read()
+                          break
+          assert wav_name and raw_wav, "no wav found in FLEURS archive"
+          assert raw_wav[:4] == b"RIFF" and raw_wav[8:12] == b"WAVE", "invalid RIFF WAVE"
+          pos, fmt, ch, sr, bps, pcm_data = 12, 1, 1, 16000, 16, b""
+          while pos + 8 <= len(raw_wav):
+              cid = raw_wav[pos:pos+4]
+              csz = struct.unpack_from("<I", raw_wav, pos+4)[0]
+              cstart = pos + 8
+              if cid == b"fmt ":
+                  fmt, ch, sr, _, _, bps = struct.unpack_from("<HHIIHH", raw_wav, cstart)
+              elif cid == b"data":
+                  pcm_data = raw_wav[cstart:cstart+csz]
+              pos = cstart + csz + (csz & 1)
+          if fmt == 3 and bps == 32:
+              n = len(pcm_data) // 4
+              floats = struct.unpack(f"<{n}f", pcm_data[:n*4])
+              ints = [max(-32768, min(32767, int(round(x * 32767.0)))) for x in floats]
+              pcm16 = struct.pack(f"<{len(ints)}h", *ints)
+          elif fmt == 1 and bps == 16:
+              pcm16 = pcm_data
+          else:
+              raise RuntimeError(f"unsupported wav fmt={fmt} bps={bps}")
+          with wave.open(str(out / "sample.wav"), "wb") as w:
+              w.setnchannels(ch)
+              w.setsampwidth(2)
+              w.setframerate(sr)
+              w.writeframes(pcm16)
+          dur = (len(pcm16) // (2 * ch)) / sr
+          print(f"FLEURS WAV={wav_name} orig_fmt={fmt}/{bps}bit -> pcm16 ch={ch} sr={sr} dur={dur:.2f}s")
+          tsv_url = "https://huggingface.co/datasets/google/fleurs/resolve/main/data/ja_jp/test.tsv"
+          tsv = urllib.request.urlopen(urllib.request.Request(tsv_url, headers={"User-Agent": "curl/8.0"}), timeout=30).read().decode("utf-8")
+          ref = ""
+          for line in tsv.splitlines():
+              parts = line.split("\t")
+              if len(parts) >= 3 and parts[1] == wav_name:
+                  ref = parts[2]
+                  break
+          (out / "sample.ref.txt").write_text(ref, encoding="utf-8")
+          print("REF:", ref)
+          PY
+      - name: Run real inference smoke on FLEURS ja_jp WAV (Ternary & Q4)
+        run: |
+          echo "=== Reference ==="
+          cat /tmp/haas-v15/sample.ref.txt
+          echo ""
+          echo "=== Haas-ja-v1.5-Ternary ==="
+          target/release/examples/haas_bench --iters 2 --v15-smoke /tmp/haas-v15/haas-ja-v1.5-ternary.safetensors /tmp/haas-v15/sample.wav
+          echo "=== Haas-ja-v1.5-Q4 ==="
+          target/release/examples/haas_bench --iters 2 --v15-smoke /tmp/haas-v15/haas-ja-v1.5-q4.safetensors /tmp/haas-v15/sample.wav
+
+  linux-desktop-release:
+    name: Build Linux ohv-desktop release binary
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libfreetype6-dev
+      - name: Build ohv-desktop release binary
+        run: |
+          cargo build --release -p ohv-desktop --locked
+          mkdir -p target/linux-artifact
+          cp target/release/ohv-desktop target/linux-artifact/ohv-desktop
+          sha256sum target/linux-artifact/ohv-desktop > target/linux-artifact/SHA256SUMS.txt
+      - name: Upload Linux ohv-desktop binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-ohv-desktop-${{ github.sha }}
+          path: target/linux-artifact/*
+          retention-days: 7
+
   ui-check:
     name: Explicit UI diagnostics
     needs: build-and-test

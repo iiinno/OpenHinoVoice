@@ -251,11 +251,8 @@ pub fn render_settings(
         cx,
     );
 
-    let mic_chips = div()
-        .flex()
-        .flex_wrap()
-        .gap(px(8.0))
-        .children(state.available_devices.iter().enumerate().map(|(i, dev)| {
+    let mic_chips = div().flex().flex_wrap().gap(px(8.0)).children(
+        state.available_devices.iter().enumerate().map(|(i, dev)| {
             let selected = dev == &state.selected_device;
             let dev_clone = dev.clone();
             M3Chip::new(dev.clone(), selected)
@@ -265,7 +262,8 @@ pub fn render_settings(
                     this.dispatch_desktop(DesktopCommand::SelectInputDevice(dev_clone.clone()));
                     cx.notify();
                 }))
-        }));
+        }),
+    );
 
     div()
         .flex()
@@ -530,9 +528,15 @@ mod tests {
     #[test]
     fn vad_sensitivity_pct_roundtrip_and_bounds() {
         assert_eq!(speech_ratio_to_sensitivity_pct(SENSITIVITY_RATIO_MAX), 0.0);
-        assert_eq!(speech_ratio_to_sensitivity_pct(SENSITIVITY_RATIO_MIN), 100.0);
+        assert_eq!(
+            speech_ratio_to_sensitivity_pct(SENSITIVITY_RATIO_MIN),
+            100.0
+        );
         assert_eq!(sensitivity_pct_to_speech_ratio(0.0), SENSITIVITY_RATIO_MAX);
-        assert_eq!(sensitivity_pct_to_speech_ratio(100.0), SENSITIVITY_RATIO_MIN);
+        assert_eq!(
+            sensitivity_pct_to_speech_ratio(100.0),
+            SENSITIVITY_RATIO_MIN
+        );
 
         let ratio = sensitivity_pct_to_speech_ratio(50.0);
         assert!((speech_ratio_to_sensitivity_pct(ratio) - 50.0).abs() <= 1.0);

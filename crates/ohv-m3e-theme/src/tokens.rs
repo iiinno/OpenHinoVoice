@@ -222,7 +222,11 @@ pub fn rgb_hex(hex: u32) -> Hsla {
     if d < 1e-6 {
         return hsla(0.0, 0.0, l, 1.0);
     }
-    let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
     let h = if (max - r).abs() < 1e-6 {
         (g - b) / d + if g < b { 6.0 } else { 0.0 }
     } else if (max - g).abs() < 1e-6 {

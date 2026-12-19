@@ -61,7 +61,10 @@ impl<T> LatestSlot<T> {
 
     #[cfg(test)]
     fn try_take(&self) -> Option<T> {
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).take()
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 }
 
