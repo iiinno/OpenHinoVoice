@@ -131,8 +131,10 @@ impl HaasFrontend {
                 *c = Complex::new(0.0, 0.0);
             }
             for k in 0..WIN_LENGTH {
-                scratch.fft_buf[win_offset + k] =
-                    Complex::new(scratch.preemph[start + win_offset + k] * self.window[k], 0.0);
+                scratch.fft_buf[win_offset + k] = Complex::new(
+                    scratch.preemph[start + win_offset + k] * self.window[k],
+                    0.0,
+                );
             }
             self.fft
                 .process_with_scratch(&mut scratch.fft_buf, &mut scratch.fft_scratch);
@@ -274,8 +276,7 @@ mod tests {
         let n_freqs = N_FFT / 2 + 1;
         let window: Vec<f32> = (0..WIN_LENGTH)
             .map(|n| {
-                0.5 - 0.5
-                    * (2.0 * std::f32::consts::PI * (n as f32) / (WIN_LENGTH as f32)).cos()
+                0.5 - 0.5 * (2.0 * std::f32::consts::PI * (n as f32) / (WIN_LENGTH as f32)).cos()
             })
             .collect();
 

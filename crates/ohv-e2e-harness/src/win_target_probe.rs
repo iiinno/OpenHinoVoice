@@ -5,9 +5,9 @@
 //! 4. Injects real Japanese text via `FastInjector::default().inject(...)` and verifies `GetWindowTextW`.
 //! 5. Verifies the Windows clipboard sentinel was NOT corrupted.
 
+use crate::ProbeResult;
 #[cfg(not(target_os = "windows"))]
 use crate::ProbeStatus;
-use crate::ProbeResult;
 
 #[cfg(not(target_os = "windows"))]
 pub fn run_win_target_probes() -> Vec<ProbeResult> {

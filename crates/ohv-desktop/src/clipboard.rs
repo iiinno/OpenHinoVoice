@@ -177,8 +177,7 @@ fn try_auto_paste_linux() -> bool {
         }
     }
 
-    if std::env::var_os("WAYLAND_DISPLAY").is_none()
-        && crate::wayland_paste::paste_ctrl_v().is_ok()
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() && crate::wayland_paste::paste_ctrl_v().is_ok()
     {
         return true;
     }

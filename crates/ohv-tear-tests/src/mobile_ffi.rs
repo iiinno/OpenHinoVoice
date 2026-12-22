@@ -24,9 +24,7 @@ use ohv_mobile_ffi::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tear_host::{
-    expect_eq, Choice, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World,
-};
+use tear_host::{expect_eq, Choice, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World};
 
 const BUG_STALE_BUFFER: &str = "mobile-stale-buffer-after-cancel";
 
@@ -305,7 +303,9 @@ impl MobileFfiApp {
                 let status = ohv_mobile_trim_memory(self.handle, level);
                 self.engine.trim_memory(level);
                 if status != OhvStatus::Ok as i32 {
-                    Err(format!("ohv_mobile_trim_memory({level}) failed: status={status}"))
+                    Err(format!(
+                        "ohv_mobile_trim_memory({level}) failed: status={status}"
+                    ))
                 } else {
                     if level >= 15 {
                         self.expected_state = EngineState::Idle;
@@ -339,9 +339,9 @@ impl MobileFfiApp {
                                 {
                                     Ok(format!("lexicon:{expected_count}"))
                                 }
-                                Ok(formatted) => Err(format!(
-                                    "lexicon replacement did not apply: {formatted}"
-                                )),
+                                Ok(formatted) => {
+                                    Err(format!("lexicon replacement did not apply: {formatted}"))
+                                }
                                 Err(e) => Err(format!("format_text failed: {e}")),
                             }
                         } else {
@@ -552,7 +552,11 @@ impl Test for MobileFfiTest {
         ]
     }
 
-    fn act(&self, w: &mut World<'_, MobileFfiOracle>, action: MobileFfiAction) -> Result<(), Failure> {
+    fn act(
+        &self,
+        w: &mut World<'_, MobileFfiOracle>,
+        action: MobileFfiAction,
+    ) -> Result<(), Failure> {
         w.state.steps += 1;
         w.send("mobile", action);
         Ok(())

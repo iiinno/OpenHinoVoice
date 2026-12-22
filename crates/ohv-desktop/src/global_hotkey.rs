@@ -211,8 +211,7 @@ mod imp {
             })?;
 
             // Plasma 6 native API: setShortcutKeys + setForeignShortcutKeys (a(ai))
-            let keys_v6: Vec<(Vec<i32>,)> =
-                qt_codes.iter().map(|&c| (vec![c, 0, 0, 0],)).collect();
+            let keys_v6: Vec<(Vec<i32>,)> = qt_codes.iter().map(|&c| (vec![c, 0, 0, 0],)).collect();
             if let Err(err) = conn.call_method(
                 Some("org.kde.kglobalaccel"),
                 "/kglobalaccel",
@@ -265,14 +264,17 @@ mod imp {
             let finish_id = finish_action_id();
             let cancel_id = cancel_action_id();
             if active {
-                let finish_ok =
-                    match Self::bind_action_keys(conn, &finish_id, &[QT_KEY_RETURN, QT_KEY_ENTER]) {
-                        Ok(()) => true,
-                        Err(err) => {
-                            eprintln!("[ohv-hotkey] failed to bind Enter finish hotkey: {err}");
-                            false
-                        }
-                    };
+                let finish_ok = match Self::bind_action_keys(
+                    conn,
+                    &finish_id,
+                    &[QT_KEY_RETURN, QT_KEY_ENTER],
+                ) {
+                    Ok(()) => true,
+                    Err(err) => {
+                        eprintln!("[ohv-hotkey] failed to bind Enter finish hotkey: {err}");
+                        false
+                    }
+                };
                 let cancel_ok = match Self::bind_action_keys(conn, &cancel_id, &[QT_KEY_ESCAPE]) {
                     Ok(()) => true,
                     Err(err) => {
