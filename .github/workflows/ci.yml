@@ -193,20 +193,23 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - name: Run unit tests for Haas v1.5 and speech.cpp FFI crates
+      - name: Run unit tests for core, inference, FFI, and IO crates
         run: |
-          cargo test -p ohv-haas-ternary -p ohv-speech-ffi -p ohv-mobile-ffi --locked --lib
+          cargo test -p ohv-core -p ohv-format-fast -p ohv-haas-ternary -p ohv-speech-ffi -p ohv-mobile-ffi -p ohv-win-io --locked --lib
       - name: Clippy check for ohv-speech-ffi
         run: |
           cargo clippy -p ohv-speech-ffi --all-targets --no-deps --locked -- -D warnings
-      - name: Compile and test ohv-desktop (catalog & config)
+      - name: Run tests for GPUI, desktop, and tear integration crates
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libfreetype6-dev
-          cargo test -p ohv-desktop --locked -- asr_worker::tests storage::tests mcp::tests
+          cargo test -p ohv-m3e-theme -p ohv-ui-overlay -p ohv-ui-app -p ohv-desktop -p ohv-tear-tests --locked
+      - name: Check ohv-e2e-harness compilation
+        run: |
+          cargo check -p ohv-e2e-harness --all-targets --locked
 
   android-check:
-    name: Android Kotlin compile check
+    name: Android Kotlin compile & unit tests
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -220,9 +223,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10.2"
-      - name: Compile Android debug Kotlin sources
+      - name: Compile Android debug Kotlin sources and run unit tests
         working-directory: android
-        run: gradle :app:compileDebugKotlin --no-daemon
+        run: gradle :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon
 
   real-model-smoke:
     name: Real Haas-ja-v1.5 Ternary & Q4 inference smoke

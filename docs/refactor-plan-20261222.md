@@ -21,11 +21,11 @@
 
 ### 第2段階: CI（`.github/workflows/ci.yml`）のテスト網羅化と Android テスト拡張
 
-- [ ] `v1-crates-check`（`ubuntu-latest`）で未検証だったクロスプラットフォーム Rust クレート（`ohv-core`, `ohv-format-fast`, `ohv-m3e-theme`, `ohv-ui-app`, `ohv-ui-overlay`, `ohv-tear-tests`）のテストを追加実行する。
-- [ ] `ohv-desktop` のテスト実行を一部フィルタ指定（`asr_worker::tests storage::tests mcp::tests` の 9/20 件）から全テスト（20 件 + 追加分）へ拡張する。
-- [ ] `ohv-win-io` / `ohv-e2e-harness` について、Linux CI でビルド検査可能な範囲と Windows CI で実行すべき範囲を整理し、未検証クレートを解消する。
-- [ ] `android-check` に JUnit 単体テスト基盤（`junit:junit` 等）と純 Kotlin ロジックの単体テストを追加し、`compileDebugKotlin` に加えて `:app:testDebugUnitTest` を CI 実行する。
-- [ ] 完了条件: CI の `v1-crates-check` と `android-check` が GitHub Actions 上で緑になること。
+- [x] `v1-crates-check`（`ubuntu-latest`）で未検証だったクロスプラットフォーム Rust クレート（`ohv-core`, `ohv-format-fast`, `ohv-m3e-theme`, `ohv-ui-app`, `ohv-ui-overlay`, `ohv-tear-tests`）のテストを追加実行する。
+- [x] `ohv-desktop` のテスト実行を一部フィルタ指定（`asr_worker::tests storage::tests mcp::tests` の 9/20 件）から全テスト（20 件 + 追加分）へ拡張する。
+- [x] `ohv-win-io` / `ohv-e2e-harness` について、Linux CI でビルド検査可能な範囲と Windows CI で実行すべき範囲を整理し、未検証クレートを解消する。
+- [x] `android-check` に JUnit 単体テスト基盤（`junit:junit` 等）と純 Kotlin ロジックの単体テストを追加し、`compileDebugKotlin` に加えて `:app:testDebugUnitTest` を CI 実行する。
+- [ ] 完了条件: CI の `v1-crates-check` と `android-check` が GitHub Actions 上で緑になること（push 後に確認）。
 
 ### 第3段階: `ohv-ui-app` ↔ `ohv-desktop` の v1.5 設定 UI 配線（`transcript_mode` / `haas_buffered_streaming`）
 
