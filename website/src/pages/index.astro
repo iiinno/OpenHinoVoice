@@ -4,14 +4,16 @@ import '../styles/global.css';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const repoUrl = 'https://github.com/iiinno/OpenHinoVoice';
-const releaseTag = 'v1.0.0';
+const releaseTag = 'v1.1.0';
+const androidReleaseTag = 'v1.0.0';
 const releaseUrl = `${repoUrl}/releases/tag/${releaseTag}`;
 const dlBase = `${repoUrl}/releases/download/${releaseTag}`;
-const dlAndroid = `${dlBase}/OpenHinoVoice-v1.0.0-android.apk`;
-const dlWindows = `${dlBase}/OpenHinoVoice-v1.0.0-windows-x64.exe`;
-const dlLinux = `${dlBase}/ohv-desktop-v1.0.0-linux-x64`;
+const dlAndroid = `${repoUrl}/releases/download/${androidReleaseTag}/OpenHinoVoice-v1.0.0-android.apk`;
+const dlWindows = `${dlBase}/openhinovoice.exe`;
+const dlLinux = `${dlBase}/ohv-desktop-v1.1.0-linux-x64`;
 const dlChecksums = `${dlBase}/SHA256SUMS.txt`;
-const haasModelUrl = 'https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ternary';
+const haasModelUrl = 'https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.5-Ternary-4bit';
+const haasV10ModelUrl = 'https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ternary';
 ---
 
 <Layout>
@@ -20,7 +22,7 @@ const haasModelUrl = 'https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-T
       <a class="brand" href={`${base}/`}>
         <img src={`${base}/favicon.svg`} alt="OpenHinoVoice" width="26" height="26" />
         <span>OpenHinoVoice</span>
-        <span class="brand-ver">v1.0.0</span>
+        <span class="brand-ver">v1.1.0</span>
       </a>
       <nav class="nav-links" aria-label="主要ナビゲーション">
         <a class="nav-hide-sm" href="#engine">推論エンジン</a>
@@ -42,7 +44,7 @@ const haasModelUrl = 'https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-T
             Linux（Wayland）・Windows・Android で音声データを外部へ送らず高速に文字起こしできます。
           </p>
           <div class="hero-actions">
-            <a class="btn-primary" href="#download">v1.0.0 をダウンロード</a>
+            <a class="btn-primary" href="#download">v1.1.0 をダウンロード</a>
             <a class="btn-secondary" href={repoUrl} target="_blank" rel="noopener noreferrer">
               GitHub リポジトリ
             </a>
@@ -187,8 +189,10 @@ const haasModelUrl = 'https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-T
             <div class="credit-note">
               <strong>モデルクレジット：</strong>
               標準対応する日本語音声認識モデル
-              <a href={haasModelUrl} target="_blank" rel="noopener noreferrer">Haas-ja-v1.0-Ternary</a>
-              （FastConformer 24 層 + KDA 2 層 + TDT、166.5 MB、Apache-2.0 License）は
+              <a href={haasModelUrl} target="_blank" rel="noopener noreferrer">Haas-ja-v1.5-Ternary-4bit</a>
+              および
+              <a href={haasV10ModelUrl} target="_blank" rel="noopener noreferrer">Haas-ja-v1.0-Ternary</a>
+              （Apache-2.0 License）は
               <strong>StudioYebisu</strong> によって開発・公開されているオープンモデルです。
               OpenHinoVoice はそのモデルを高速に実行するための純 Rust 推論エンジンとアプリケーションを開発しています。
             </div>
@@ -338,8 +342,8 @@ const haasModelUrl = 'https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-T
         <div class="section-head">
           <h2>デスクトップと Android を、同じ体験で</h2>
           <p>
-            v1.0.0 では共通の Rust 推論コアを軸に、デスクトップ（Linux Wayland / Windows x64）と
-            Android 音声入力キーボード（IME）の機能と設定を揃えました。
+            v1.1.0 では Haas-ja-v1.5（Ternary / Q4・逐語／整文モード・バッファ付きストリーミング）および
+            <code>ohv-desktop --mcp</code> のローカル stdio MCP サーバーに対応しました。
           </p>
         </div>
 
@@ -372,25 +376,25 @@ const haasModelUrl = 'https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-T
     <section class="section section--tinted" id="download">
       <div class="wrap">
         <div class="section-head">
-          <h2>OpenHinoVoice v1.0.0 をダウンロード</h2>
+          <h2>OpenHinoVoice v1.1.0 をダウンロード</h2>
           <p>
             GitHub の画面を経由せず、各 OS 向けの配布バイナリをここからワンクリックで直接ダウンロードできます。配布バイナリにコード署名はありません。
           </p>
         </div>
 
         <div class="direct-downloads">
-          <a class="btn-primary" href={dlAndroid} download>
-            Android APK を直接ダウンロード（20 MB）
-          </a>
-          <a class="btn-secondary" href={dlWindows} download>
-            Windows x64（.exe · 9.4 MB）
+          <a class="btn-primary" href={dlWindows} download>
+            Windows x64（openhinovoice.exe · 8.1 MB）
           </a>
           <a class="btn-secondary" href={dlLinux} download>
-            Linux x64 Wayland（23 MB）
+            Linux x64 Wayland（22.8 MB）
+          </a>
+          <a class="btn-secondary" href={dlAndroid} download>
+            Android APK（v1.0.0 配布版 · 20 MB）
           </a>
         </div>
         <p class="download-hint">
-          Android はダウンロード完了後、通知または「ファイル」アプリから APK をタップしてインストールできます（初回のみ「不明なアプリのインストール」の許可が必要です）。
+          v1.1.0 の公開配布物は Windows x64 と Linux x64 です。Android APK は現行の公開配布版（v1.0.0）をダウンロードします（初回のみ「不明なアプリのインストール」の許可が必要です）。
         </p>
 
         <div class="table-wrap">
@@ -405,7 +409,27 @@ const haasModelUrl = 'https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-T
             </thead>
             <tbody>
               <tr class="row-highlight">
-                <td>Android（ARM64 / x86_64）</td>
+                <td>Windows x64（v1.1.0）</td>
+                <td class="mono">
+                  <a class="file-dl-link" href={dlWindows} download>openhinovoice.exe</a>
+                </td>
+                <td class="num">8.1 MB</td>
+                <td class="hash-cell" title="abe6667ed08a69bfd724fd8aacffbc3b51ce87009e4bd44c65262468e8e67bf8">
+                  abe6667ed08a69bfd724fd8aacffbc3b51ce87009e4bd44c65262468e8e67bf8
+                </td>
+              </tr>
+              <tr>
+                <td>Linux x64 (Wayland · v1.1.0)</td>
+                <td class="mono">
+                  <a class="file-dl-link" href={dlLinux} download>ohv-desktop-v1.1.0-linux-x64</a>
+                </td>
+                <td class="num">22.8 MB</td>
+                <td class="hash-cell" title="e36472b65fb23b93439f64f4f20da927ba62d9c110dd6f444678c3cf35ed10ef">
+                  e36472b65fb23b93439f64f4f20da927ba62d9c110dd6f444678c3cf35ed10ef
+                </td>
+              </tr>
+              <tr>
+                <td>Android（ARM64 / x86_64 · v1.0.0）</td>
                 <td class="mono">
                   <a class="file-dl-link" href={dlAndroid} download>OpenHinoVoice-v1.0.0-android.apk</a>
                 </td>
@@ -414,39 +438,19 @@ const haasModelUrl = 'https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-T
                   5faf0ea9513a42b28c0ae402255dbcb491a4aab80e92aaa17de93e4f549d9dfc
                 </td>
               </tr>
-              <tr>
-                <td>Windows x64</td>
-                <td class="mono">
-                  <a class="file-dl-link" href={dlWindows} download>OpenHinoVoice-v1.0.0-windows-x64.exe</a>
-                </td>
-                <td class="num">9.4 MB</td>
-                <td class="hash-cell" title="03933bf80451e5161ff98532ab1fbbcc5b4e5b80633d991c3fcc5bf16f0d9022">
-                  03933bf80451e5161ff98532ab1fbbcc5b4e5b80633d991c3fcc5bf16f0d9022
-                </td>
-              </tr>
-              <tr>
-                <td>Linux x64 (Wayland)</td>
-                <td class="mono">
-                  <a class="file-dl-link" href={dlLinux} download>ohv-desktop-v1.0.0-linux-x64</a>
-                </td>
-                <td class="num">23 MB</td>
-                <td class="hash-cell" title="e73d11e7385e5a88a752225c1c98c8b5bdcf17acf5129593f5dbd0e2f36d47e2">
-                  e73d11e7385e5a88a752225c1c98c8b5bdcf17acf5129593f5dbd0e2f36d47e2
-                </td>
-              </tr>
             </tbody>
           </table>
         </div>
 
         <div class="download-actions">
           <a class="btn-secondary" href={dlChecksums} download>
-            SHA256SUMS.txt を取得
+            SHA256SUMS.txt を取得（v1.1.0）
           </a>
           <a class="btn-secondary" href={releaseUrl} target="_blank" rel="noopener noreferrer">
-            GitHub Release v1.0.0 ノート
+            GitHub Release v1.1.0 ノート
           </a>
           <a class="btn-secondary" href={haasModelUrl} target="_blank" rel="noopener noreferrer">
-            対応モデル（StudioYebisu / Haas-ja-v1.0-Ternary）
+            対応モデル（StudioYebisu / Haas-ja-v1.5-Ternary-4bit）
           </a>
         </div>
       </div>
@@ -462,7 +466,8 @@ const haasModelUrl = 'https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-T
         </p>
         <p>
           対応日本語音声認識モデル
-          <a href={haasModelUrl} target="_blank" rel="noopener noreferrer">Haas-ja-v1.0-Ternary</a>
+          <a href={haasModelUrl} target="_blank" rel="noopener noreferrer">Haas-ja-v1.5-Ternary-4bit</a> /
+          <a href={haasV10ModelUrl} target="_blank" rel="noopener noreferrer">Haas-ja-v1.0-Ternary</a>
           — Developed by <strong>StudioYebisu</strong> · <strong>Apache-2.0 License</strong>
         </p>
       </div>
