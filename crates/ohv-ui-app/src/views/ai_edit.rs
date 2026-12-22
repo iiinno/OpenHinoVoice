@@ -6,57 +6,17 @@ use crate::views::common::{page_title, section_header, setting_toggle_row, statu
 
 const MAX_VISIBLE_MODEL_CHIPS: usize = 20;
 
-fn mask_secret(raw: &str) -> String {
-    let chars: Vec<char> = raw.chars().collect();
-    if chars.is_empty() {
-        return String::new();
-    }
-    if chars.len() <= 6 {
-        return "•".repeat(chars.len());
-    }
-    let tail: String = chars[chars.len() - 4..].iter().collect();
-    format!("••••••••{tail}")
-}
-
-#[allow(clippy::too_many_arguments)]
 fn editable_field_row(
     id_prefix: &'static str,
     label: &'static str,
-    placeholder: &'static str,
     field: FormatTextField,
-    value: &str,
     secret: bool,
-    show_secret: bool,
-    is_active: bool,
+    shell: &DesktopAppShell,
     theme: &M3ETheme,
     cx: &mut Context<DesktopAppShell>,
 ) -> impl IntoElement {
     let c = theme.colors;
-    let display_text = if value.is_empty() {
-        if is_active {
-            "|".to_string()
-        } else {
-            placeholder.to_string()
-        }
-    } else {
-        let shown = if secret && !show_secret {
-            mask_secret(value)
-        } else {
-            value.to_string()
-        };
-        if is_active {
-            format!("{shown}|")
-        } else {
-            shown
-        }
-    };
-
-    let text_color = if value.is_empty() && !is_active {
-        c.on_surface_variant
-    } else {
-        c.on_surface
-    };
-
+    let show_secret = shell.show_api_key;
     let mut actions = div().flex().items_center().gap(px(4.0));
 
     if secret {
@@ -66,6 +26,10 @@ fn editable_field_row(
                 .variant(M3ButtonVariant::Text)
                 .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
                     this.show_api_key = !this.show_api_key;
+                    let masked = !this.show_api_key;
+                    this.api_key_input.update(cx, |input, cx| {
+                        input.set_masked(masked, cx);
+                    });
                     cx.notify();
                 })),
         );
@@ -76,55 +40,16 @@ fn editable_field_row(
             M3Button::new(format!("{id_prefix}-paste"), "貼付")
                 .variant(M3ButtonVariant::Tonal)
                 .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
-                    this.active_format_field = Some(field);
-                    window.focus(&this.focus_handle, cx);
-                    this.paste_into_format_field(field, cx);
+                    this.paste_into_format_field(field, window, cx);
                 })),
         )
         .child(
             M3Button::new(format!("{id_prefix}-clear"), "×")
                 .variant(M3ButtonVariant::Text)
-                .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-                    this.format_field_mut(field).clear();
-                    this.dispatch_desktop(DesktopCommand::UpdateFormat(this.state.format.clone()));
-                    if matches!(field, FormatTextField::BaseUrl | FormatTextField::ApiKey) {
-                        this.request_format_models(cx);
-                    } else {
-                        cx.notify();
-                    }
+                .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
+                    this.clear_format_field(field, window, cx);
                 })),
         );
-
-    let input_box = div()
-        .id(SharedString::from(format!("{id_prefix}-input")))
-        .flex_1()
-        .min_w_0()
-        .overflow_hidden()
-        .truncate()
-        .px(px(12.0))
-        .py(px(9.0))
-        .rounded(px(10.0))
-        .bg(c.surface_container_lowest)
-        .border_color(if is_active {
-            c.primary
-        } else {
-            c.outline_variant
-        })
-        .cursor_pointer()
-        .text_size(theme.typography.body_medium.font_size)
-        .text_color(text_color)
-        .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
-            this.active_format_field = Some(field);
-            window.focus(&this.focus_handle, cx);
-            cx.notify();
-        }))
-        .child(display_text);
-
-    let input_box = if is_active {
-        input_box.border_2()
-    } else {
-        input_box.border_1()
-    };
 
     div()
         .flex()
@@ -141,7 +66,7 @@ fn editable_field_row(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(input_box)
+                .child(shell.format_input(field).clone())
                 .child(actions),
         )
 }
@@ -219,7 +144,6 @@ fn render_model_picker(
                     .variant(M3ButtonVariant::Text)
                     .disabled(loading)
                     .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
-                        this.active_format_field = None;
                         this.request_format_models(cx);
                     })),
                 ),
@@ -239,7 +163,9 @@ fn render_model_picker(
                         .id(SharedString::from(format!("fmt-model-opt-{idx}")))
                         .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
                             this.state.format.model = id_owned.clone();
-                            this.active_format_field = None;
+                            this.model_input.update(cx, |input, cx| {
+                                input.set_text_silent(id_owned.clone(), cx);
+                            });
                             this.dispatch_desktop(DesktopCommand::UpdateFormat(
                                 this.state.format.clone(),
                             ));
@@ -266,9 +192,7 @@ fn render_model_picker(
 fn append_api_provider_form(
     card: M3Card,
     url_id: &'static str,
-    url_placeholder: &'static str,
     key_id: &'static str,
-    key_placeholder: &'static str,
     model_id: &'static str,
     test_id: &'static str,
     shell: &DesktopAppShell,
@@ -276,42 +200,31 @@ fn append_api_provider_form(
     cx: &mut Context<DesktopAppShell>,
 ) -> M3Card {
     let f = &shell.state.format;
-    let active_field = shell.active_format_field;
-    let show_api_key = shell.show_api_key;
 
     card.child(editable_field_row(
         url_id,
         "Base URL",
-        url_placeholder,
         FormatTextField::BaseUrl,
-        &f.base_url,
         false,
-        true,
-        active_field == Some(FormatTextField::BaseUrl),
+        shell,
         theme,
         cx,
     ))
     .child(editable_field_row(
         key_id,
         "API キー",
-        key_placeholder,
         FormatTextField::ApiKey,
-        &f.api_key,
         true,
-        show_api_key,
-        active_field == Some(FormatTextField::ApiKey),
+        shell,
         theme,
         cx,
     ))
     .child(editable_field_row(
         model_id,
         "モデル",
-        "モデル名を入力または下の候補から選択",
         FormatTextField::Model,
-        &f.model,
         false,
-        true,
-        active_field == Some(FormatTextField::Model),
+        shell,
         theme,
         cx,
     ))
@@ -328,7 +241,6 @@ fn append_api_provider_form(
             M3Button::new(test_id, "接続テスト")
                 .variant(M3ButtonVariant::Filled)
                 .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
-                    this.active_format_field = None;
                     this.dispatch_desktop(DesktopCommand::TestFormatConnection(
                         this.state.format.clone(),
                     ));
@@ -345,7 +257,6 @@ pub fn render_ai_edit(
     let theme = M3ETheme::current(cx);
     let c = theme.colors;
     let f = &shell.state.format;
-    let active_field = shell.active_format_field;
     let is_chatgpt = f.provider == "chatgpt";
     let auth = &shell.state.chatgpt_auth;
 
@@ -368,7 +279,7 @@ pub fn render_ai_edit(
                 .id(SharedString::from(format!("fmt-prov-{val}")))
                 .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
                     this.state.format.provider = val.to_string();
-                    this.active_format_field = None;
+                    this.sync_format_inputs(cx);
                     this.dispatch_desktop(DesktopCommand::UpdateFormat(this.state.format.clone()));
                     this.request_format_models(cx);
                 }))
@@ -395,9 +306,7 @@ pub fn render_ai_edit(
             format_card = append_api_provider_form(
                 format_card,
                 "fmt-base-url",
-                "https://api.example.com/v1 / http://127.0.0.1:8080/v1",
                 "fmt-api-key",
-                "ローカル接続で不要な場合は空欄",
                 "fmt-model",
                 "fmt-test-conn",
                 shell,
@@ -409,9 +318,7 @@ pub fn render_ai_edit(
             format_card = append_api_provider_form(
                 format_card,
                 "fmt-anth-url",
-                "https://api.anthropic.com/v1",
                 "fmt-anth-key",
-                "API キーを入力",
                 "fmt-anth-model",
                 "fmt-anth-test",
                 shell,
@@ -443,7 +350,6 @@ pub fn render_ai_edit(
                         M3Button::new("fmt-chatgpt-test", "接続テスト")
                             .variant(M3ButtonVariant::Filled)
                             .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
-                                this.active_format_field = None;
                                 this.dispatch_desktop(DesktopCommand::TestFormatConnection(
                                     this.state.format.clone(),
                                 ));
@@ -516,12 +422,9 @@ pub fn render_ai_edit(
                     .child(editable_field_row(
                         "fmt-chatgpt-model",
                         "モデル",
-                        "下の候補から選択",
                         FormatTextField::Model,
-                        &f.model,
                         false,
-                        true,
-                        active_field == Some(FormatTextField::Model),
+                        shell,
                         &theme,
                         cx,
                     ))
@@ -617,16 +520,3 @@ pub fn render_ai_edit(
         .child(logs_card)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mask_secret_handles_empty_short_and_long_keys() {
-        assert_eq!(mask_secret(""), "");
-        assert_eq!(mask_secret("abc"), "•••");
-        assert_eq!(mask_secret("123456"), "••••••");
-        assert_eq!(mask_secret("sk-1234567890abcd"), "••••••••abcd");
-        assert_eq!(mask_secret("秘密キー12345"), "••••••••2345");
-    }
-}
