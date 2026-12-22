@@ -1,6 +1,6 @@
 [package]
 name = "ohv-mobile-ffi"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 license = "MIT"
 description = "Production C-ABI and Android JNI bridge for OpenHinoVoice (Haas-ja-v1.0-Ternary + ohv-format-fast)"
