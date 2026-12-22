@@ -36,11 +36,11 @@
 - [x] `storage.rs` / `settings.rs` に往復変換・サニタイズの単体テストを追加し、CI で検証する。
 - [x] 完了条件: UI 状態 → `AppConfig` 保存 → `AsrEngineManager` 適用の経路がテスト込みで通り、CI が緑になること（run `51199139801` / `fe11771` で `v1 crates test & clippy` が通過）。
 
-### 第4段階（次期）: GPUI 日本語 IME 対応（`EntityInputHandler` 導入）
+### 第4段階: GPUI 日本語 IME 対応（`EntityInputHandler` 導入）
 
-- [ ] `ohv-ui-app` の擬似テキスト入力（`ai_edit.rs` の末尾 `|` + `on_key_down`）を GPUI 標準の `EntityInputHandler` 実装へ置き換える。
-- [ ] 変換中文字列（preedit / marked text）、カーソル移動、選択削除、クリップボード貼り付けに対応する。
-- [ ] 完了条件: 入力状態遷移の単体テスト通過および Linux / Windows での日本語 IME 変換確認。
+- [x] `ohv-ui-app` の擬似テキスト入力（`ai_edit.rs` の末尾 `|` + `on_key_down`）を GPUI 標準の `EntityInputHandler` 実装（`crates/ohv-ui-app/src/text_input.rs`）へ置き換える。
+- [x] 変換中文字列（preedit / marked text）、UTF-16 ↔ UTF-8 境界安全なカーソル移動・選択削除、クリップボード貼付/コピー/切取と状態遷移の純 Rust 単体テストを追加する。
+- [ ] 完了条件: 入力状態遷移の単体テスト通過（push 後 CI で確認）および Linux / Windows での日本語 IME 変換確認。
 
 ### 第5段階（次期）: `ohv-desktop` 非 Linux スタブ解消と Windows 系統一本化
 
