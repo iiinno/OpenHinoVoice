@@ -345,10 +345,42 @@ impl From<&HistoryItem> for PersistedHistoryItem {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveEntry {
+    pub ts: u64,
+    #[serde(default)]
+    pub time: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DictionaryEntry {
+    pub term: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reading: String,
+    #[serde(default)]
+    pub added_ts: u64,
+}
+
+pub fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 #[derive(Debug, Clone)]
 pub struct AppPaths {
     pub config_file: PathBuf,
     pub history_file: PathBuf,
+    pub archive_file: PathBuf,
+    pub dictionary_file: PathBuf,
     pub models_dir: PathBuf,
 }
 
@@ -369,6 +401,8 @@ impl AppPaths {
         Self {
             config_file: config_base.join("config.toml"),
             history_file: data_base.join("history.json"),
+            archive_file: data_base.join("archive.jsonl"),
+            dictionary_file: data_base.join("dictionary.json"),
             models_dir,
         }
     }
@@ -381,6 +415,8 @@ impl AppPaths {
         Self {
             config_file: root.join("config.toml"),
             history_file: root.join("history.json"),
+            archive_file: root.join("archive.jsonl"),
+            dictionary_file: root.join("dictionary.json"),
             models_dir,
         }
     }
@@ -452,6 +488,96 @@ impl AppPaths {
             .collect();
         let body = serde_json::to_string_pretty(&persisted).map_err(|e| e.to_string())?;
         atomic_write(&self.history_file, body.as_bytes(), false)
+    }
+
+    pub fn append_archive_entry(&self, entry: &ArchiveEntry) -> Result<(), String> {
+        if entry.text.trim().is_empty() {
+            return Ok(());
+        }
+        if let Some(parent) = self.archive_file.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let line = serde_json::to_string(entry).map_err(|e| e.to_string())?;
+        let mut opts = fs::OpenOptions::new();
+        opts.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&self.archive_file).map_err(|e| e.to_string())?;
+        writeln!(file, "{line}").map_err(|e| e.to_string())?;
+        file.flush().map_err(|e| e.to_string())
+    }
+
+    /// Loads dictation entries newest-first from `archive.jsonl`, falling back to
+    /// `history.json` entries not yet recorded in the archive.
+    pub fn load_archive_entries(&self) -> Vec<ArchiveEntry> {
+        let mut entries = Vec::new();
+        if let Ok(raw) = fs::read_to_string(&self.archive_file) {
+            for line in raw.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(entry) = serde_json::from_str::<ArchiveEntry>(trimmed) {
+                    if !entry.text.trim().is_empty() {
+                        entries.push(entry);
+                    }
+                }
+            }
+        }
+        if entries.is_empty() {
+            for item in self.load_history() {
+                if !item.text.trim().is_empty() {
+                    entries.push(ArchiveEntry {
+                        ts: 0,
+                        time: item.timestamp,
+                        text: item.text,
+                        model: item.model_id,
+                        app: String::new(),
+                        title: String::new(),
+                    });
+                }
+            }
+        } else {
+            entries.sort_by(|a, b| b.ts.cmp(&a.ts));
+        }
+        entries
+    }
+
+    pub fn load_dictionary(&self) -> Vec<DictionaryEntry> {
+        fs::read_to_string(&self.dictionary_file)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Vec<DictionaryEntry>>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn upsert_dictionary_term(
+        &self,
+        term: &str,
+        reading: &str,
+    ) -> Result<DictionaryEntry, String> {
+        let clean_term = term.trim();
+        if clean_term.is_empty() {
+            return Err("term must not be empty".to_string());
+        }
+        let clean_reading = reading.trim();
+        let entry = DictionaryEntry {
+            term: clean_term.to_string(),
+            reading: clean_reading.to_string(),
+            added_ts: unix_now_secs(),
+        };
+        let mut list = self.load_dictionary();
+        if let Some(existing) = list.iter_mut().find(|e| e.term == clean_term) {
+            existing.reading = entry.reading.clone();
+            existing.added_ts = entry.added_ts;
+        } else {
+            list.push(entry.clone());
+        }
+        let body = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
+        atomic_write(&self.dictionary_file, body.as_bytes(), true)?;
+        Ok(entry)
     }
 }
 

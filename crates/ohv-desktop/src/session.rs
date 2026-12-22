@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use ohv_format_fast::{FastLexicon, FormatProfile, FormattingPipeline, Tier0Config};
+use ohv_format_fast::{FastLexicon, FormatProfile, FormattingPipeline, LexiconEntry, Tier0Config};
 use ohv_speech_ffi::{HybridVadConfig, HybridVadGate, VadEvent};
 use ohv_ui_app::{
     DisplaySettingsState, FormatSettingsState, HistoryItem, InputSettingsState, ModelCardState,
@@ -18,7 +18,9 @@ use ohv_ui_app::{
 use ohv_win_io::PcmRingBuffer;
 
 use crate::asr_worker::find_catalog_entry;
-use crate::storage::{now_hms, AppConfig, AppPaths, DEFAULT_MIC_LABEL, MAX_HISTORY_ITEMS};
+use crate::storage::{
+    now_hms, unix_now_secs, AppConfig, AppPaths, ArchiveEntry, DEFAULT_MIC_LABEL, MAX_HISTORY_ITEMS,
+};
 
 pub const VAD_FRAME_SAMPLES: usize = 160;
 pub const DEFAULT_RING_CAPACITY: usize = 65_536;
@@ -117,6 +119,16 @@ impl DesktopSession {
         config.sanitize();
         let history = paths.load_history();
         let vad_gate = HybridVadGate::new(build_vad_config(&config.vad_state()), None);
+        let dict_entries: Vec<LexiconEntry> = paths
+            .load_dictionary()
+            .into_iter()
+            .filter(|e| !e.reading.is_empty() && !e.term.is_empty())
+            .map(|e| LexiconEntry {
+                reading: e.reading,
+                surface: e.term,
+            })
+            .collect();
+        let lexicon = FastLexicon::compile(&dict_entries);
         Self {
             paths,
             config,
@@ -124,7 +136,7 @@ impl DesktopSession {
             phase: SessionPhase::Idle,
             ring: Arc::new(PcmRingBuffer::with_capacity_pow2(DEFAULT_RING_CAPACITY)),
             vad_gate,
-            formatter: FormattingPipeline::new(FastLexicon::empty(), Tier0Config::default()),
+            formatter: FormattingPipeline::new(lexicon, Tier0Config::default()),
             recorded_pcm: Vec::with_capacity(16_000 * 10),
             frame_buf: [0.0; VAD_FRAME_SAMPLES],
             vad_elapsed_ms: 0.0,
@@ -370,6 +382,14 @@ impl DesktopSession {
             self.history.truncate(MAX_HISTORY_ITEMS);
         }
         let _ = self.paths.save_history(&self.history);
+        let _ = self.paths.append_archive_entry(&ArchiveEntry {
+            ts: unix_now_secs(),
+            time: item.timestamp.clone(),
+            text: item.text.clone(),
+            model: item.model_id.clone(),
+            app: String::new(),
+            title: String::new(),
+        });
         if self.config.format.save_history {
             if let Some(dir) = self.paths.history_file.parent() {
                 use std::io::Write;

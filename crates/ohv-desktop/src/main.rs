@@ -998,6 +998,15 @@ async fn open_main_window_async(
 }
 
 fn main() {
+    if std::env::args().any(|arg| arg == "--mcp") {
+        let paths = AppPaths::resolve();
+        if let Err(err) = ohv_desktop::mcp::run_stdio_mcp(&paths) {
+            eprintln!("[ohv-mcp] {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         global_hotkey::emergency_unbind_recording_hotkeys();

@@ -154,13 +154,16 @@ pub async fn open_live_overlay(
             }),
             ..Default::default()
         };
-        if let Ok(handle) = cx
+        match cx
             .open_window(layer_opts, move |_window, cx| {
                 cx.new(|cx| LiveOverlayHost::new(hud_style, cx))
             })
             .await
         {
-            return Some(handle);
+            Ok(handle) => return Some(handle),
+            Err(err) => {
+                eprintln!("[ohv-overlay] LayerShell open_window failed: {err:#}; trying PopUp");
+            }
         }
     }
 
@@ -185,9 +188,16 @@ pub async fn open_live_overlay(
         kind: WindowKind::PopUp,
         ..Default::default()
     };
-    cx.open_window(popup_opts, move |_window, cx| {
-        cx.new(|cx| LiveOverlayHost::new(hud_style, cx))
-    })
-    .await
-    .ok()
+    match cx
+        .open_window(popup_opts, move |_window, cx| {
+            cx.new(|cx| LiveOverlayHost::new(hud_style, cx))
+        })
+        .await
+    {
+        Ok(handle) => Some(handle),
+        Err(err) => {
+            eprintln!("[ohv-overlay] PopUp open_window failed: {err:#}");
+            None
+        }
+    }
 }
