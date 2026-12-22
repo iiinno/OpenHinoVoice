@@ -75,6 +75,10 @@ pub struct InputSettingsState {
     pub recovery_history: bool,
     pub auto_copy: bool,
     pub auto_paste: bool,
+    /// `"verbatim"` (逐語) or `"intended"` (整文 / Haas-ja-v1.5)
+    pub transcript_mode: String,
+    /// Enable buffered streaming inference for Haas-ja-v1.5 native engine
+    pub haas_buffered_streaming: bool,
 }
 
 impl Default for InputSettingsState {
@@ -86,6 +90,8 @@ impl Default for InputSettingsState {
             recovery_history: true,
             auto_copy: true,
             auto_paste: true,
+            transcript_mode: "verbatim".to_string(),
+            haas_buffered_streaming: false,
         }
     }
 }

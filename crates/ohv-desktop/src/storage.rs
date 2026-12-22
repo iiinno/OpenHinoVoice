@@ -247,6 +247,8 @@ impl AppConfig {
             recovery_history: self.recovery_history,
             auto_copy: self.auto_copy,
             auto_paste: self.auto_paste,
+            transcript_mode: self.transcript_mode.clone(),
+            haas_buffered_streaming: self.haas_buffered_streaming,
         }
     }
 
@@ -257,6 +259,8 @@ impl AppConfig {
         self.recovery_history = input.recovery_history;
         self.auto_copy = input.auto_copy;
         self.auto_paste = input.auto_paste;
+        self.transcript_mode = input.transcript_mode.clone();
+        self.haas_buffered_streaming = input.haas_buffered_streaming;
         self.sanitize();
     }
 
@@ -749,5 +753,30 @@ mod tests {
         cfg.transcript_mode = "unknown".to_string();
         cfg.sanitize();
         assert_eq!(cfg.transcript_mode, "verbatim");
+    }
+
+    #[test]
+    fn input_state_roundtrips_and_sanitizes_v15_settings() {
+        let mut cfg = AppConfig::default();
+        let mut input = cfg.input_state();
+        assert_eq!(input.transcript_mode, "verbatim");
+        assert!(!input.haas_buffered_streaming);
+
+        input.transcript_mode = " INTENDED ".to_string();
+        input.haas_buffered_streaming = true;
+        cfg.apply_input(&input);
+
+        let roundtrip = cfg.input_state();
+        assert_eq!(roundtrip.transcript_mode, "intended");
+        assert!(roundtrip.haas_buffered_streaming);
+
+        let mut invalid = roundtrip;
+        invalid.transcript_mode = "invalid-mode".to_string();
+        invalid.haas_buffered_streaming = false;
+        cfg.apply_input(&invalid);
+
+        let normalized = cfg.input_state();
+        assert_eq!(normalized.transcript_mode, "verbatim");
+        assert!(!normalized.haas_buffered_streaming);
     }
 }

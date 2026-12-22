@@ -29,12 +29,12 @@
 
 ### 第3段階: `ohv-ui-app` ↔ `ohv-desktop` の v1.5 設定 UI 配線（`transcript_mode` / `haas_buffered_streaming`）
 
-- [ ] `ohv-ui-app` の `InputSettingsState` に `transcript_mode: String`（`"verbatim"` / `"intended"`）と `haas_buffered_streaming: bool` を追加する。
-- [ ] `ohv-ui-app/src/views/settings.rs` に文字起こしモード切替チップ（逐語 `verbatim` / 整文 `intended`）とバッファ付きストリーミング切替スイッチを追加し、`DesktopCommand::UpdateInput` で通知する。
-- [ ] `ohv-desktop/src/storage.rs` の `AppConfig::input_state()` / `apply_input()` で両フィールドを相互反映・サニタイズする。
-- [ ] `ohv-desktop/src/main.rs` の起動時および `DesktopCommand::UpdateInput` 処理で `AsrWorker` へリアルタイム反映する。
-- [ ] `storage.rs` / `settings.rs` に往復変換・サニタイズの単体テストを追加し、CI で検証する。
-- [ ] 完了条件: UI 状態 → `AppConfig` 保存 → `AsrWorker` 適用の経路がテスト込みで通り、CI が緑になること。
+- [x] `ohv-ui-app` の `InputSettingsState` に `transcript_mode: String`（`"verbatim"` / `"intended"`）と `haas_buffered_streaming: bool` を追加する。
+- [x] `ohv-ui-app/src/views/settings.rs` に文字起こしモード切替チップ（逐語 `verbatim` / 整文 `intended`）とバッファ付きストリーミング切替スイッチを追加し、`DesktopCommand::UpdateInput` で通知する。
+- [x] `ohv-desktop/src/storage.rs` の `AppConfig::input_state()` / `apply_input()` で両フィールドを相互反映・サニタイズする。
+- [x] `ohv-desktop/src/main.rs` の起動時および `DesktopCommand::UpdateInput` 処理で `AsrEngineManager` へリアルタイム反映する。
+- [x] `storage.rs` / `settings.rs` に往復変換・サニタイズの単体テストを追加し、CI で検証する。
+- [ ] 完了条件: UI 状態 → `AppConfig` 保存 → `AsrEngineManager` 適用の経路がテスト込みで通り、CI が緑になること（push 後に確認）。
 
 ### 第4段階（次期）: GPUI 日本語 IME 対応（`EntityInputHandler` 導入）
 
