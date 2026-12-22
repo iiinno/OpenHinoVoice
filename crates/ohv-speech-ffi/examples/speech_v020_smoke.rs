@@ -23,12 +23,8 @@ fn read_pcm16_wav(path: &Path) -> Result<(Vec<f32>, u32), String> {
 
     while pos + 8 <= data.len() {
         let chunk_id = &data[pos..pos + 4];
-        let chunk_size = u32::from_le_bytes([
-            data[pos + 4],
-            data[pos + 5],
-            data[pos + 6],
-            data[pos + 7],
-        ]) as usize;
+        let sz_bytes = [data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]];
+        let chunk_size = u32::from_le_bytes(sz_bytes) as usize;
         let start = pos + 8;
         let end = start.saturating_add(chunk_size).min(data.len());
         if chunk_id == b"fmt " && end - start >= 16 {
@@ -70,7 +66,10 @@ fn read_pcm16_wav(path: &Path) -> Result<(Vec<f32>, u32), String> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
     if args.len() != 4 {
-        eprintln!("Usage: {} <libspeech_path> <model_gguf_path> <pcm16_wav_path>", args[0]);
+        eprintln!(
+            "Usage: {} <libspeech_path> <model_gguf_path> <pcm16_wav_path>",
+            args[0]
+        );
         std::process::exit(2);
     }
     let lib_path = Path::new(&args[1]);
@@ -87,7 +86,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         lib.loaded_path().display()
     );
     assert_eq!(major, 4, "expected C API major 4");
-    assert!(minor >= 8, "expected C API minor >= 8 for v0.20.0, got {minor}");
+    assert!(
+        minor >= 8,
+        "expected C API minor >= 8 for v0.20.0, got {minor}"
+    );
 
     let t_load = Instant::now();
     let model = lib.load_model(
@@ -106,14 +108,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         model.info().architecture,
         model.info().sample_rate
     );
-    assert!(caps.supports_transcript_mode, "Haas-ja-v1.5 must declare transcript_mode");
-    assert!(caps.supports_chunk_size_ms, "Haas-ja-v1.5 must declare chunk_size_ms");
-    assert!(caps.supports_right_context_ms, "Haas-ja-v1.5 must declare right_context_ms");
+    assert!(
+        caps.supports_transcript_mode,
+        "Haas-ja-v1.5 must declare transcript_mode"
+    );
+    assert!(
+        caps.supports_chunk_size_ms,
+        "Haas-ja-v1.5 must declare chunk_size_ms"
+    );
+    assert!(
+        caps.supports_right_context_ms,
+        "Haas-ja-v1.5 must declare right_context_ms"
+    );
     assert!(caps.supports_voice, "Haas-ja-v1.5 must declare voice");
 
     let (pcm, sr) = read_pcm16_wav(wav_path)?;
     let audio_sec = pcm.len() as f64 / f64::from(sr);
-    println!("Audio: {} samples @ {} Hz ({audio_sec:.2} s)", pcm.len(), sr);
+    println!(
+        "Audio: {} samples @ {} Hz ({audio_sec:.2} s)",
+        pcm.len(),
+        sr
+    );
 
     let cases: [(&str, TranscribeOptions); 3] = [
         (

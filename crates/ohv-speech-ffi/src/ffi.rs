@@ -355,7 +355,11 @@ impl SpeechApiInner {
         let cname = CString::new(name)?;
         let mut opt: c_int = -1;
         let status = unsafe { (self.speech_option_from_name)(cname.as_ptr(), &mut opt) };
-        Ok(if status == 0 && opt >= 0 { Some(opt) } else { None })
+        Ok(if status == 0 && opt >= 0 {
+            Some(opt)
+        } else {
+            None
+        })
     }
 
     fn resolve_option_with_fallback(
