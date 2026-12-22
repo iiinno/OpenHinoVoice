@@ -274,7 +274,7 @@ struct SpeechApiInner {
     speech_stop_name: unsafe extern "C" fn(c_int) -> *const c_char,
     speech_last_error: unsafe extern "C" fn() -> *const c_char,
     speech_last_error_option: unsafe extern "C" fn() -> *const c_char,
-    speech_load_params_new: unsafe extern "C" fn() -> *mut CSpeechLoadParams,
+    speech_load_params_new: unsafe extern "C" fn(*mut *mut CSpeechLoadParams) -> c_int,
     speech_load_params_free: unsafe extern "C" fn(*mut CSpeechLoadParams),
     speech_load_params_set_device:
         Option<unsafe extern "C" fn(*mut CSpeechLoadParams, *const c_char) -> c_int>,
@@ -288,9 +288,11 @@ struct SpeechApiInner {
         *mut *mut CSpeechModel,
     ) -> c_int,
     speech_model_free: unsafe extern "C" fn(*mut CSpeechModel),
-    speech_model_get_info: unsafe extern "C" fn(*const CSpeechModel) -> *const CSpeechModelInfo,
+    speech_model_get_info:
+        unsafe extern "C" fn(*const CSpeechModel, *mut *mut CSpeechModelInfo) -> c_int,
+    speech_model_info_free: unsafe extern "C" fn(*mut CSpeechModelInfo),
     speech_model_info_json: unsafe extern "C" fn(*const CSpeechModelInfo) -> *const c_char,
-    speech_option_from_name: unsafe extern "C" fn(*const c_char) -> c_int,
+    speech_option_from_name: unsafe extern "C" fn(*const c_char, *mut c_int) -> c_int,
     speech_request_new: unsafe extern "C" fn(*mut CSpeechModel, *mut *mut CSpeechRequest) -> c_int,
     speech_request_free: unsafe extern "C" fn(*mut CSpeechRequest),
     speech_request_set_audio:
@@ -351,8 +353,9 @@ impl SpeechApiInner {
 
     fn resolve_option(&self, name: &str) -> Result<Option<c_int>, FfiError> {
         let cname = CString::new(name)?;
-        let opt = unsafe { (self.speech_option_from_name)(cname.as_ptr()) };
-        Ok(if opt < 0 { None } else { Some(opt) })
+        let mut opt: c_int = -1;
+        let status = unsafe { (self.speech_option_from_name)(cname.as_ptr(), &mut opt) };
+        Ok(if status == 0 && opt >= 0 { Some(opt) } else { None })
     }
 
     fn resolve_option_with_fallback(
@@ -461,7 +464,7 @@ impl SpeechLibrary {
             ),
             speech_load_params_new: req!(
                 speech_load_params_new,
-                unsafe extern "C" fn() -> *mut CSpeechLoadParams
+                unsafe extern "C" fn(*mut *mut CSpeechLoadParams) -> c_int
             ),
             speech_load_params_free: req!(
                 speech_load_params_free,
@@ -490,7 +493,11 @@ impl SpeechLibrary {
             speech_model_free: req!(speech_model_free, unsafe extern "C" fn(*mut CSpeechModel)),
             speech_model_get_info: req!(
                 speech_model_get_info,
-                unsafe extern "C" fn(*const CSpeechModel) -> *const CSpeechModelInfo
+                unsafe extern "C" fn(*const CSpeechModel, *mut *mut CSpeechModelInfo) -> c_int
+            ),
+            speech_model_info_free: req!(
+                speech_model_info_free,
+                unsafe extern "C" fn(*mut CSpeechModelInfo)
             ),
             speech_model_info_json: req!(
                 speech_model_info_json,
@@ -498,7 +505,7 @@ impl SpeechLibrary {
             ),
             speech_option_from_name: req!(
                 speech_option_from_name,
-                unsafe extern "C" fn(*const c_char) -> c_int
+                unsafe extern "C" fn(*const c_char, *mut c_int) -> c_int
             ),
             speech_request_new: req!(
                 speech_request_new,
@@ -627,7 +634,11 @@ impl SpeechLibrary {
         params: &LoadParams,
     ) -> Result<SpeechModel, FfiError> {
         let c_path = CString::new(model_path.to_string_lossy().as_ref())?;
-        let raw_params = unsafe { (self.api.speech_load_params_new)() };
+        let mut raw_params: *mut CSpeechLoadParams = ptr::null_mut();
+        unsafe {
+            self.api
+                .check((self.api.speech_load_params_new)(&mut raw_params))?;
+        }
         let _params_guard = LoadParamsGuard {
             api: &self.api,
             ptr: raw_params,
@@ -636,8 +647,10 @@ impl SpeechLibrary {
             let c_dev = CString::new(params.device.as_str())?;
             unsafe { self.api.check(f(raw_params, c_dev.as_ptr()))? };
         }
-        if let Some(f) = self.api.speech_load_params_set_threads {
-            unsafe { self.api.check(f(raw_params, params.threads))? };
+        if params.threads > 0 {
+            if let Some(f) = self.api.speech_load_params_set_threads {
+                unsafe { self.api.check(f(raw_params, params.threads))? };
+            }
         }
         if let Some(f) = self.api.speech_load_params_set_warmup {
             unsafe { self.api.check(f(raw_params, i32::from(params.warmup)))? };
@@ -660,7 +673,15 @@ impl SpeechLibrary {
             ptr: model_ptr,
         });
 
-        let info_ptr = unsafe { (self.api.speech_model_get_info)(inner.ptr) };
+        let mut info_ptr: *mut CSpeechModelInfo = ptr::null_mut();
+        unsafe {
+            self.api
+                .check((self.api.speech_model_get_info)(inner.ptr, &mut info_ptr))?;
+        }
+        let _info_guard = ModelInfoGuard {
+            api: &self.api,
+            ptr: info_ptr,
+        };
         let info_str = if info_ptr.is_null() {
             String::new()
         } else {
@@ -827,6 +848,7 @@ impl SpeechModel {
             }
         }
 
+        let mut chunk_size_applied = false;
         if let Some(chunk_ms) = opts.chunk_size_ms {
             if should_apply_chunk_size_ms(
                 self.capabilities.supports_chunk_size_ms,
@@ -841,12 +863,13 @@ impl SpeechModel {
                         API_MINOR_CHUNK_SIZE_MS,
                     )? {
                         unsafe { api.check(set_int(req, opt_id, i64::from(chunk_ms)))? };
+                        chunk_size_applied = true;
                     }
                 }
             }
         }
 
-        if let Some(right_ms) = opts.right_context_ms {
+        if let Some(right_ms) = opts.right_context_ms.filter(|_| chunk_size_applied) {
             if should_apply_right_context_ms(
                 self.capabilities.supports_right_context_ms,
                 has_option_manifest,
@@ -952,6 +975,19 @@ impl Drop for LoadParamsGuard<'_> {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
             unsafe { (self.api.speech_load_params_free)(self.ptr) };
+        }
+    }
+}
+
+struct ModelInfoGuard<'a> {
+    api: &'a SpeechApiInner,
+    ptr: *mut CSpeechModelInfo,
+}
+
+impl Drop for ModelInfoGuard<'_> {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe { (self.api.speech_model_info_free)(self.ptr) };
         }
     }
 }
