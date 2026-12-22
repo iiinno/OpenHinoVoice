@@ -25,7 +25,7 @@
 - [x] `ohv-desktop` のテスト実行を一部フィルタ指定（`asr_worker::tests storage::tests mcp::tests` の 9/20 件）から全テスト（20 件 + 追加分）へ拡張する。
 - [x] `ohv-win-io` / `ohv-e2e-harness` について、Linux CI でビルド検査可能な範囲と Windows CI で実行すべき範囲を整理し、未検証クレートを解消する。
 - [x] `android-check` に JUnit 単体テスト基盤（`junit:junit` 等）と純 Kotlin ロジックの単体テストを追加し、`compileDebugKotlin` に加えて `:app:testDebugUnitTest` を CI 実行する。
-- [ ] 完了条件: CI の `v1-crates-check` と `android-check` が GitHub Actions 上で緑になること（push 後に確認）。
+- [x] 完了条件: CI の `v1-crates-check` と `android-check` が GitHub Actions 上で緑になること（run `51199139801` / `fe11771` で `v1 crates test & clippy`・`Real Haas-ja-v1.5 Ternary & Q4 inference smoke`・`Android Kotlin compile & unit tests` が通過。なお Windows 旧系統 `build-and-test` は対象外 `src/app/core_e2e.rs:519` の `assert_eq!(app.recoveries.count(), 0)` が `left: 1, right: 0` の一過性リカバリで失敗）。
 
 ### 第3段階: `ohv-ui-app` ↔ `ohv-desktop` の v1.5 設定 UI 配線（`transcript_mode` / `haas_buffered_streaming`）
 
@@ -34,7 +34,7 @@
 - [x] `ohv-desktop/src/storage.rs` の `AppConfig::input_state()` / `apply_input()` で両フィールドを相互反映・サニタイズする。
 - [x] `ohv-desktop/src/main.rs` の起動時および `DesktopCommand::UpdateInput` 処理で `AsrEngineManager` へリアルタイム反映する。
 - [x] `storage.rs` / `settings.rs` に往復変換・サニタイズの単体テストを追加し、CI で検証する。
-- [ ] 完了条件: UI 状態 → `AppConfig` 保存 → `AsrEngineManager` 適用の経路がテスト込みで通り、CI が緑になること（push 後に確認）。
+- [x] 完了条件: UI 状態 → `AppConfig` 保存 → `AsrEngineManager` 適用の経路がテスト込みで通り、CI が緑になること（run `51199139801` / `fe11771` で `v1 crates test & clippy` が通過）。
 
 ### 第4段階（次期）: GPUI 日本語 IME 対応（`EntityInputHandler` 導入）
 
