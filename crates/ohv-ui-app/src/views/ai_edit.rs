@@ -1,7 +1,5 @@
 use gpui::{div, prelude::*, px, ClickEvent, Context, IntoElement, SharedString};
-use ohv_m3e_theme::{
-    M3Button, M3ButtonVariant, M3Card, M3CardVariant, M3Chip, M3ETheme, M3Switch,
-};
+use ohv_m3e_theme::{M3Button, M3ButtonVariant, M3Card, M3CardVariant, M3Chip, M3ETheme, M3Switch};
 
 use crate::shell::{AvailableModel, DesktopAppShell, DesktopCommand, FormatTextField};
 use crate::views::common::{page_title, section_header, setting_toggle_row, status_pill};
@@ -88,9 +86,7 @@ fn editable_field_row(
                 .variant(M3ButtonVariant::Text)
                 .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
                     this.format_field_mut(field).clear();
-                    this.dispatch_desktop(DesktopCommand::UpdateFormat(
-                        this.state.format.clone(),
-                    ));
+                    this.dispatch_desktop(DesktopCommand::UpdateFormat(this.state.format.clone()));
                     if matches!(field, FormatTextField::BaseUrl | FormatTextField::ApiKey) {
                         this.request_format_models(cx);
                     } else {
@@ -109,7 +105,11 @@ fn editable_field_row(
         .py(px(9.0))
         .rounded(px(10.0))
         .bg(c.surface_container_lowest)
-        .border_color(if is_active { c.primary } else { c.outline_variant })
+        .border_color(if is_active {
+            c.primary
+        } else {
+            c.outline_variant
+        })
         .cursor_pointer()
         .text_size(theme.typography.body_medium.font_size)
         .text_color(text_color)
@@ -227,30 +227,26 @@ fn render_model_picker(
 
     if !filtered.is_empty() {
         let overflow = filtered.len().saturating_sub(MAX_VISIBLE_MODEL_CHIPS);
-        let chips = div()
-            .flex()
-            .flex_wrap()
-            .gap(px(6.0))
-            .children(
-                filtered
-                    .into_iter()
-                    .take(MAX_VISIBLE_MODEL_CHIPS)
-                    .enumerate()
-                    .map(|(idx, model)| {
-                        let is_selected = selected_model.trim() == model.id;
-                        let id_owned = model.id.clone();
-                        M3Chip::new(model.label.clone(), is_selected)
-                            .id(SharedString::from(format!("fmt-model-opt-{idx}")))
-                            .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-                                this.state.format.model = id_owned.clone();
-                                this.active_format_field = None;
-                                this.dispatch_desktop(DesktopCommand::UpdateFormat(
-                                    this.state.format.clone(),
-                                ));
-                                cx.notify();
-                            }))
-                    }),
-            );
+        let chips = div().flex().flex_wrap().gap(px(6.0)).children(
+            filtered
+                .into_iter()
+                .take(MAX_VISIBLE_MODEL_CHIPS)
+                .enumerate()
+                .map(|(idx, model)| {
+                    let is_selected = selected_model.trim() == model.id;
+                    let id_owned = model.id.clone();
+                    M3Chip::new(model.label.clone(), is_selected)
+                        .id(SharedString::from(format!("fmt-model-opt-{idx}")))
+                        .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                            this.state.format.model = id_owned.clone();
+                            this.active_format_field = None;
+                            this.dispatch_desktop(DesktopCommand::UpdateFormat(
+                                this.state.format.clone(),
+                            ));
+                            cx.notify();
+                        }))
+                }),
+        );
         container = container.child(chips);
 
         if overflow > 0 {
@@ -358,32 +354,26 @@ pub fn render_ai_edit(
     let edit_view = cx.entity();
     let usage_view = cx.entity();
 
-    let provider_chips = div()
-        .flex()
-        .flex_wrap()
-        .gap(px(8.0))
-        .children(
-            [
-                ("local-tier0", "ルール整形（LLM なし）"),
-                ("openai-compat", "OpenAI 互換 API"),
-                ("anthropic", "Anthropic 互換 API"),
-                ("chatgpt", "ChatGPT ログイン"),
-            ]
-            .into_iter()
-            .map(|(val, label)| {
-                let selected = f.provider == val;
-                M3Chip::new(label, selected)
-                    .id(SharedString::from(format!("fmt-prov-{val}")))
-                    .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-                        this.state.format.provider = val.to_string();
-                        this.active_format_field = None;
-                        this.dispatch_desktop(DesktopCommand::UpdateFormat(
-                            this.state.format.clone(),
-                        ));
-                        this.request_format_models(cx);
-                    }))
-            }),
-        );
+    let provider_chips = div().flex().flex_wrap().gap(px(8.0)).children(
+        [
+            ("local-tier0", "ルール整形（LLM なし）"),
+            ("openai-compat", "OpenAI 互換 API"),
+            ("anthropic", "Anthropic 互換 API"),
+            ("chatgpt", "ChatGPT ログイン"),
+        ]
+        .into_iter()
+        .map(|(val, label)| {
+            let selected = f.provider == val;
+            M3Chip::new(label, selected)
+                .id(SharedString::from(format!("fmt-prov-{val}")))
+                .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                    this.state.format.provider = val.to_string();
+                    this.active_format_field = None;
+                    this.dispatch_desktop(DesktopCommand::UpdateFormat(this.state.format.clone()));
+                    this.request_format_models(cx);
+                }))
+        }),
+    );
 
     let mut format_card = M3Card::new(M3CardVariant::Elevated)
         .child(section_header("文章整形", &theme))
@@ -431,11 +421,19 @@ pub fn render_ai_edit(
         }
         "chatgpt" => {
             let (badge_text, badge_bg, badge_fg) = if auth.signing_in {
-                ("認証待機中", c.secondary_container, c.on_secondary_container)
+                (
+                    "認証待機中",
+                    c.secondary_container,
+                    c.on_secondary_container,
+                )
             } else if auth.signed_in {
                 ("ログイン済み", c.primary_container, c.on_primary_container)
             } else {
-                ("未ログイン", c.surface_container_highest, c.on_surface_variant)
+                (
+                    "未ログイン",
+                    c.surface_container_highest,
+                    c.on_surface_variant,
+                )
             };
 
             let mut auth_actions = div().flex().items_center().gap(px(8.0));
@@ -552,9 +550,7 @@ pub fn render_ai_edit(
             .on_toggle(move |checked, _w, cx| {
                 fast_view.update(cx, |this, cx| {
                     this.state.format.fast = checked;
-                    this.dispatch_desktop(DesktopCommand::UpdateFormat(
-                        this.state.format.clone(),
-                    ));
+                    this.dispatch_desktop(DesktopCommand::UpdateFormat(this.state.format.clone()));
                     cx.notify();
                 });
             }),
@@ -570,9 +566,7 @@ pub fn render_ai_edit(
             M3Switch::new("edit-mode-switch", f.edit_mode).on_toggle(move |checked, _w, cx| {
                 edit_view.update(cx, |this, cx| {
                     this.state.format.edit_mode = checked;
-                    this.dispatch_desktop(DesktopCommand::UpdateFormat(
-                        this.state.format.clone(),
-                    ));
+                    this.dispatch_desktop(DesktopCommand::UpdateFormat(this.state.format.clone()));
                     cx.notify();
                 });
             }),
@@ -605,9 +599,7 @@ pub fn render_ai_edit(
             M3Switch::new("usage-log-switch", f.usage_log).on_toggle(move |checked, _w, cx| {
                 usage_view.update(cx, |this, cx| {
                     this.state.format.usage_log = checked;
-                    this.dispatch_desktop(DesktopCommand::UpdateFormat(
-                        this.state.format.clone(),
-                    ));
+                    this.dispatch_desktop(DesktopCommand::UpdateFormat(this.state.format.clone()));
                     cx.notify();
                 });
             }),

@@ -132,13 +132,7 @@ impl RenderOnce for M3Icon {
                             div()
                                 .flex()
                                 .justify_center()
-                                .child(
-                                    div()
-                                        .w(px(9.0 * u))
-                                        .h(px(2.2 * u))
-                                        .rounded(px(1.0))
-                                        .bg(c),
-                                ),
+                                .child(div().w(px(9.0 * u)).h(px(2.2 * u)).rounded(px(1.0)).bg(c)),
                         ),
                 )
                 .into_any_element(),
@@ -183,13 +177,7 @@ impl RenderOnce for M3Icon {
                 .gap(px(2.6 * u))
                 .w(px(s))
                 .h(px(s))
-                .child(
-                    div()
-                        .w(px(2.6 * u))
-                        .h(px(8.0 * u))
-                        .rounded(px(999.0))
-                        .bg(c),
-                )
+                .child(div().w(px(2.6 * u)).h(px(8.0 * u)).rounded(px(999.0)).bg(c))
                 .child(
                     div()
                         .w(px(2.6 * u))
@@ -204,13 +192,7 @@ impl RenderOnce for M3Icon {
                         .rounded(px(999.0))
                         .bg(c),
                 )
-                .child(
-                    div()
-                        .w(px(2.6 * u))
-                        .h(px(6.5 * u))
-                        .rounded(px(999.0))
-                        .bg(c),
-                )
+                .child(div().w(px(2.6 * u)).h(px(6.5 * u)).rounded(px(999.0)).bg(c))
                 .into_any_element(),
 
             // Sparkle (AI Formatting): crisp plus-star + accent star
@@ -406,13 +388,7 @@ impl RenderOnce for M3Icon {
                 .justify_center()
                 .w(px(s))
                 .h(px(s))
-                .child(
-                    div()
-                        .w(px(8.0 * u))
-                        .h(px(8.0 * u))
-                        .rounded(px(999.0))
-                        .bg(c),
-                )
+                .child(div().w(px(8.0 * u)).h(px(8.0 * u)).rounded(px(999.0)).bg(c))
                 .into_any_element(),
         };
 

@@ -160,28 +160,29 @@ mod tests {
         tear_pbt::property(
             (input_gen, profile_gen),
             |_cx, (text, profile)| -> Result<(), String> {
-            let cfg = Tier0Config::default();
-            let once = format_tier0(&text, profile, &cfg);
-            let twice = format_tier0(&once, profile, &cfg);
+                let cfg = Tier0Config::default();
+                let once = format_tier0(&text, profile, &cfg);
+                let twice = format_tier0(&once, profile, &cfg);
 
-            // Idempotence invariant
-            prop_assert_eq!(&twice, &once);
-            // No double spaces or fullwidth spaces remaining
-            prop_assert!(!once.contains("  "));
-            prop_assert!(!once.contains('\u{3000}'));
-            // No fullwidth ASCII alnum remaining
-            prop_assert!(!once.chars().any(|c| {
-                let code = c as u32;
-                (0xFF10..=0xFF19).contains(&code)
-                    || (0xFF21..=0xFF3A).contains(&code)
-                    || (0xFF41..=0xFF5A).contains(&code)
-            }));
-            // Chat mode never ends with trailing '。'
-            if profile == FormatProfile::Chat {
-                prop_assert!(!once.ends_with('。'));
-            }
-            Ok(())
-        })
+                // Idempotence invariant
+                prop_assert_eq!(&twice, &once);
+                // No double spaces or fullwidth spaces remaining
+                prop_assert!(!once.contains("  "));
+                prop_assert!(!once.contains('\u{3000}'));
+                // No fullwidth ASCII alnum remaining
+                prop_assert!(!once.chars().any(|c| {
+                    let code = c as u32;
+                    (0xFF10..=0xFF19).contains(&code)
+                        || (0xFF21..=0xFF3A).contains(&code)
+                        || (0xFF41..=0xFF5A).contains(&code)
+                }));
+                // Chat mode never ends with trailing '。'
+                if profile == FormatProfile::Chat {
+                    prop_assert!(!once.ends_with('。'));
+                }
+                Ok(())
+            },
+        )
         .check();
     }
 
@@ -189,7 +190,11 @@ mod tests {
     fn single_pass_aho_corasick_filler_stripping_handles_common_and_nested_cases() {
         let cfg = Tier0Config::default();
         assert_eq!(
-            format_tier0("えーっと、あのー、こんにちは！", FormatProfile::General, &cfg),
+            format_tier0(
+                "えーっと、あのー、こんにちは！",
+                FormatProfile::General,
+                &cfg
+            ),
             "こんにちは！"
         );
         assert_eq!(

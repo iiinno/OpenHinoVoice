@@ -69,9 +69,15 @@ impl VoiceOverlayPill {
             state: OverlayState::Idle,
             waveform: ReactiveWaveform::new(7),
             hud_style: HudStyle::Standard,
-            width_spring: SpringState::new(IDLE_DIAMETER_PX, SpringPreset::ExpressiveDefaultSpatial),
+            width_spring: SpringState::new(
+                IDLE_DIAMETER_PX,
+                SpringPreset::ExpressiveDefaultSpatial,
+            ),
             height_spring: SpringState::new(IDLE_DIAMETER_PX, SpringPreset::ExpressiveFastSpatial),
-            radius_spring: SpringState::new(PILL_FULL_RADIUS_PX, SpringPreset::ExpressiveFastSpatial),
+            radius_spring: SpringState::new(
+                PILL_FULL_RADIUS_PX,
+                SpringPreset::ExpressiveFastSpatial,
+            ),
             last_partial_infer_ms: None,
             last_rms: 0.0,
         }
@@ -239,10 +245,16 @@ impl Render for VoiceOverlayPill {
         let radius = px(self.radius_spring.value.clamp(8.0, PILL_FULL_RADIUS_PX));
 
         let (bg, fg, border_color) = match &self.state {
-            OverlayState::Idle => (c.surface_container_high, c.on_surface_variant, c.outline_variant),
-            OverlayState::Listening { .. } => {
-                (c.primary_container, c.on_primary_container, c.primary.opacity(0.45))
-            }
+            OverlayState::Idle => (
+                c.surface_container_high,
+                c.on_surface_variant,
+                c.outline_variant,
+            ),
+            OverlayState::Listening { .. } => (
+                c.primary_container,
+                c.on_primary_container,
+                c.primary.opacity(0.45),
+            ),
             OverlayState::Transcribing => (
                 c.tertiary_container,
                 c.on_tertiary_container,

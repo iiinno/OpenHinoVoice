@@ -184,15 +184,9 @@ pub enum AppEvent {
         summary: LatencySummary,
     },
     /// Non-fatal user-visible status or fallback notice.
-    Notice {
-        code: NoticeCode,
-        message: String,
-    },
+    Notice { code: NoticeCode, message: String },
     /// Error event emitted by ASR, formatting, or injection stages.
-    Error {
-        recoverable: bool,
-        message: String,
-    },
+    Error { recoverable: bool, message: String },
 }
 
 /// Commands sent from the GPUI UI or global hotkey hook into the voice pipeline.

@@ -11,7 +11,10 @@ use std::io::Read;
 use std::path::Path;
 use std::time::Instant;
 
-use ohv_haas_ternary::{HaasStreamingSession, HaasTernaryEngine};
+use ohv_haas_ternary::{
+    HaasStreamingSession, HaasTernaryEngine, SpeakerVoiceprint, StreamConfig, TranscriptMode,
+    SPEAKER_EMBED_DIM,
+};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -57,12 +60,13 @@ struct CliArgs {
     iters: usize,
     emit_json: bool,
     streaming: bool,
+    v15_smoke: bool,
     golden_text: Option<String>,
 }
 
 fn print_usage() {
     eprintln!(
-        "Usage: haas_bench [--iters N] [--json] [--streaming] [--golden-text <expected>] <model.safetensors> <wav1> [wav2 ...]"
+        "Usage: haas_bench [--iters N] [--json] [--streaming] [--v15-smoke] [--golden-text <expected>] <model.safetensors> <wav1> [wav2 ...]"
     );
 }
 
@@ -71,6 +75,7 @@ fn parse_cli_args() -> Result<CliArgs, String> {
     let mut iters: usize = 5;
     let mut emit_json = false;
     let mut streaming = false;
+    let mut v15_smoke = false;
     let mut golden_text: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 0;
@@ -95,6 +100,11 @@ fn parse_cli_args() -> Result<CliArgs, String> {
             }
             if arg == "--streaming" {
                 streaming = true;
+                i += 1;
+                continue;
+            }
+            if arg == "--v15-smoke" {
+                v15_smoke = true;
                 i += 1;
                 continue;
             }
@@ -153,6 +163,7 @@ fn parse_cli_args() -> Result<CliArgs, String> {
         iters,
         emit_json,
         streaming,
+        v15_smoke,
         golden_text,
     })
 }
@@ -275,17 +286,20 @@ fn main() {
     let mem_before_load = read_proc_mem();
     let model_path = Path::new(&cli.model_path);
     let t_load = Instant::now();
-    let engine = HaasTernaryEngine::load(model_path).expect("failed to load HaasTernaryEngine");
+    let mut engine = HaasTernaryEngine::load(model_path).expect("failed to load HaasTernaryEngine");
     let model_load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
     let mem_after_load = read_proc_mem();
     let threads = rayon::current_num_threads();
 
     println!(
-        "RUST_LOAD_MS={:.2} VOCAB={} MMAP_BYTES={} THREADS={} RSS_BEFORE_LOAD_KIB={} RSS_AFTER_LOAD_KIB={} PEAK_RSS_HWM_KIB={} RSS_ANON_KIB={}",
+        "RUST_LOAD_MS={:.2} VOCAB={} QUANTIZED_TENSORS={} MMAP_BYTES={} THREADS={} SUPPORTS_INTENDED={} SUPPORTS_SPEAKER={} RSS_BEFORE_LOAD_KIB={} RSS_AFTER_LOAD_KIB={} PEAK_RSS_HWM_KIB={} RSS_ANON_KIB={}",
         model_load_ms,
         engine.stats().vocab_size,
+        engine.stats().quantized_tensor_count,
         engine.stats().mmap_bytes,
         threads,
+        engine.supports_intended_mode(),
+        engine.supports_speaker_conditioning(),
         mem_before_load.rss_kib,
         mem_after_load.rss_kib,
         mem_after_load.peak_rss_hwm_kib,
@@ -340,8 +354,7 @@ fn main() {
             0.0
         };
         let x_realtime = if rtf > 0.0 { 1.0 / rtf } else { 0.0 };
-        let rss_delta_iters_kib =
-            mem_after_iters.rss_kib as i64 - mem_before_iters.rss_kib as i64;
+        let rss_delta_iters_kib = mem_after_iters.rss_kib as i64 - mem_before_iters.rss_kib as i64;
 
         let golden_match = cli.golden_text.as_deref().map(|expected| {
             let matched = last_res.text == expected;
@@ -412,6 +425,77 @@ fn main() {
                 committed_ratio,
                 exact_vs_offline,
                 final_res.text,
+            );
+        }
+
+        if cli.v15_smoke {
+            assert!(
+                engine.supports_intended_mode(),
+                "expected v1.5 model to support intended mode"
+            );
+            assert!(
+                engine.supports_speaker_conditioning(),
+                "expected v1.5 model to support speaker conditioning"
+            );
+            assert!(
+                !last_res.text.trim().is_empty(),
+                "verbatim transcript must be non-empty"
+            );
+
+            let intended = engine
+                .transcribe_with_mode(&pcm, TranscriptMode::Intended)
+                .expect("intended transcription failed");
+            assert!(
+                !intended.text.trim().is_empty(),
+                "intended transcript must be non-empty"
+            );
+            println!(
+                "V15_INTENDED WAV={} MS={:.2} RTF={:.4} TOKENS={} TEXT={}",
+                wav_arg,
+                intended.elapsed_ms,
+                intended.rtf,
+                intended.token_ids.len(),
+                intended.text,
+            );
+
+            let streamed = engine
+                .transcribe_buffered_streaming(
+                    &pcm,
+                    StreamConfig::default(),
+                    TranscriptMode::Verbatim,
+                )
+                .expect("buffered streaming transcription failed");
+            assert!(
+                !streamed.text.trim().is_empty(),
+                "buffered streaming transcript must be non-empty"
+            );
+            println!(
+                "V15_BUFFERED_STREAM WAV={} MS={:.2} RTF={:.4} TOKENS={} TEXT={}",
+                wav_arg,
+                streamed.elapsed_ms,
+                streamed.rtf,
+                streamed.token_ids.len(),
+                streamed.text,
+            );
+
+            let vp = SpeakerVoiceprint::from_slice(&[1.0f32; SPEAKER_EMBED_DIM])
+                .expect("valid synthetic voiceprint");
+            engine
+                .set_speaker_voiceprint(Some(vp))
+                .expect("set_speaker_voiceprint failed");
+            let film_res = engine
+                .transcribe_with_mode(&pcm, TranscriptMode::Verbatim)
+                .expect("FiLM-conditioned transcription failed");
+            engine
+                .set_speaker_voiceprint(None)
+                .expect("clear speaker_voiceprint failed");
+            println!(
+                "V15_FILM_SMOKE WAV={} MS={:.2} RTF={:.4} TOKENS={} TEXT={}",
+                wav_arg,
+                film_res.elapsed_ms,
+                film_res.rtf,
+                film_res.token_ids.len(),
+                film_res.text,
             );
         }
 

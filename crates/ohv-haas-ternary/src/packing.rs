@@ -56,6 +56,7 @@ const fn build_split_idx() -> [(u8, u8); 256] {
 pub enum QuantKind {
     Ternary,
     Int8,
+    Q4,
 }
 
 /// Parsed entry from `__metadata__["spec"][key]`: `[kind, width, shape]`.
@@ -160,6 +161,343 @@ pub fn dequantize_int8_to_f32(packed: &[i8], scales: &[f32], width: usize, out: 
     }
 }
 
+/// Packs signed 4-bit integers (`-8..=7`, clamped) two per byte matching
+/// `((c[::2] + 8) | ((c[1::2] + 8) << 4)).byte()`.
+/// Odd lengths pad the trailing high nibble with `0` code (e.g. `&[0]` -> `[8]`).
+pub fn pack_q4(values: &[i8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(values.len().div_ceil(2));
+    for chunk in values.chunks(2) {
+        let lo = (chunk[0].clamp(-8, 7) + 8) as u8;
+        let hi = if chunk.len() > 1 {
+            (chunk[1].clamp(-8, 7) + 8) as u8
+        } else {
+            0u8
+        };
+        out.push(lo | (hi << 4));
+    }
+    out
+}
+
+/// Unpacks signed 4-bit values from offset-binary nibble pairs matching
+/// `((b & 15) as i8) - 8`, `((b >> 4) as i8) - 8`.
+pub fn unpack_q4(packed: &[u8], count: usize) -> Vec<i8> {
+    assert!(
+        packed.len() >= count.div_ceil(2),
+        "unpack_q4: packed length {} too small for {count} elements",
+        packed.len()
+    );
+    let mut out = Vec::with_capacity(count);
+    let full_pairs = count / 2;
+    for &b in &packed[..full_pairs] {
+        out.push(((b & 15) as i8) - 8);
+        out.push(((b >> 4) as i8) - 8);
+    }
+    if count % 2 == 1 {
+        out.push(((packed[full_pairs] & 15) as i8) - 8);
+    }
+    out
+}
+
+/// Dequantizes a signed 4-bit group-quantized tensor into `out`.
+pub fn dequantize_q4_to_f32(packed: &[u8], scales: &[f32], width: usize, out: &mut [f32]) {
+    assert!(
+        width > 0,
+        "dequantize_q4_to_f32: group width must be non-zero"
+    );
+    let numel = out.len();
+    assert!(
+        packed.len() >= numel.div_ceil(2),
+        "dequantize_q4_to_f32: packed length {} too small for {numel} elements",
+        packed.len()
+    );
+    assert!(
+        scales.len() >= numel.div_ceil(width),
+        "dequantize_q4_to_f32: scales length {} too small for {numel} elements with width {width}",
+        scales.len()
+    );
+    for (g, &scale) in scales.iter().enumerate() {
+        let start = g * width;
+        if start >= numel {
+            break;
+        }
+        let end = (start + width).min(numel);
+        let mut idx = start;
+        if idx % 2 == 1 {
+            let b = packed[idx / 2];
+            out[idx] = (((b >> 4) as i8) - 8) as f32 * scale;
+            idx += 1;
+        }
+        while idx + 1 < end {
+            let b = packed[idx / 2];
+            out[idx] = (((b & 15) as i8) - 8) as f32 * scale;
+            out[idx + 1] = (((b >> 4) as i8) - 8) as f32 * scale;
+            idx += 2;
+        }
+        if idx < end {
+            let b = packed[idx / 2];
+            out[idx] = (((b & 15) as i8) - 8) as f32 * scale;
+        }
+    }
+}
+
+/// Computes `out = W * x` directly from signed 4-bit packed nibble pairs.
+pub fn q4_gemv_f32(
+    packed: &[u8],
+    scales: &[f32],
+    width: usize,
+    rows: usize,
+    cols: usize,
+    x: &[f32],
+    out: &mut [f32],
+) {
+    assert!(width > 0, "q4_gemv_f32: group width must be non-zero");
+    assert_eq!(x.len(), cols, "q4_gemv_f32: input length mismatch");
+    assert_eq!(out.len(), rows, "q4_gemv_f32: output length mismatch");
+    if rows == 0 || cols == 0 {
+        out.fill(0.0);
+        return;
+    }
+    let numel = rows
+        .checked_mul(cols)
+        .expect("q4_gemv_f32: dimensions overflow");
+    assert!(
+        packed.len() >= numel.div_ceil(2),
+        "q4_gemv_f32: packed length {} too small for {numel} elements",
+        packed.len()
+    );
+    assert!(
+        scales.len() >= numel.div_ceil(width),
+        "q4_gemv_f32: scales length {} too small for {numel} elements with width {width}",
+        scales.len()
+    );
+
+    if cols % width == 0 && width % 2 == 0 {
+        let groups_per_row = cols / width;
+        let bytes_per_row = cols / 2;
+        let bytes_per_group = width / 2;
+
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        if has_avx2_fma() && width % 8 == 0 {
+            // SAFETY: AVX2 + FMA checked above; cols % width == 0 and width % 8 == 0.
+            unsafe {
+                q4_gemv_aligned_avx2(
+                    packed,
+                    scales,
+                    rows,
+                    bytes_per_row,
+                    groups_per_row,
+                    bytes_per_group,
+                    x,
+                    out,
+                );
+            }
+            return;
+        }
+
+        #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+        if width % 16 == 0 {
+            // SAFETY: NEON is mandatory on aarch64; cols % width == 0 and width % 16 == 0.
+            unsafe {
+                q4_gemv_aligned_neon(
+                    packed,
+                    scales,
+                    rows,
+                    bytes_per_row,
+                    groups_per_row,
+                    bytes_per_group,
+                    x,
+                    out,
+                );
+            }
+            return;
+        }
+
+        for (r, out_val) in out.iter_mut().enumerate() {
+            let row_bytes = &packed[r * bytes_per_row..(r + 1) * bytes_per_row];
+            let row_scales = &scales[r * groups_per_row..(r + 1) * groups_per_row];
+            let mut acc = 0.0f32;
+            for (g, &scale) in row_scales.iter().enumerate() {
+                let b0 = g * bytes_per_group;
+                let x0 = g * width;
+                let mut g_dot = 0.0f32;
+                for k in 0..bytes_per_group {
+                    let b = row_bytes[b0 + k];
+                    let w0 = (((b & 15) as i8) - 8) as f32;
+                    let w1 = (((b >> 4) as i8) - 8) as f32;
+                    g_dot += w0 * x[x0 + 2 * k] + w1 * x[x0 + 2 * k + 1];
+                }
+                acc += g_dot * scale;
+            }
+            *out_val = acc;
+        }
+        return;
+    }
+
+    for (r, out_val) in out.iter_mut().enumerate() {
+        let row_start = r * cols;
+        let mut acc = 0.0f32;
+        let mut c = 0usize;
+        while c < cols {
+            let global = row_start + c;
+            let scale = scales[global / width];
+            let step = (width - (global % width)).min(cols - c);
+            let mut g_dot = 0.0f32;
+            let mut k = 0usize;
+            if (global % 2) == 1 && k < step {
+                let b = packed[global / 2];
+                let w = (((b >> 4) as i8) - 8) as f32;
+                g_dot += w * x[c + k];
+                k += 1;
+            }
+            while k + 1 < step {
+                let gidx = global + k;
+                let b = packed[gidx / 2];
+                let w0 = (((b & 15) as i8) - 8) as f32;
+                let w1 = (((b >> 4) as i8) - 8) as f32;
+                g_dot += w0 * x[c + k] + w1 * x[c + k + 1];
+                k += 2;
+            }
+            if k < step {
+                let gidx = global + k;
+                let b = packed[gidx / 2];
+                let w = if gidx % 2 == 0 {
+                    (((b & 15) as i8) - 8) as f32
+                } else {
+                    (((b >> 4) as i8) - 8) as f32
+                };
+                g_dot += w * x[c + k];
+            }
+            acc += g_dot * scale;
+            c += step;
+        }
+        *out_val = acc;
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2", enable = "fma")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn q4_gemv_aligned_avx2(
+    packed: &[u8],
+    scales: &[f32],
+    rows: usize,
+    bytes_per_row: usize,
+    groups_per_row: usize,
+    bytes_per_group: usize,
+    x: &[f32],
+    out: &mut [f32],
+) {
+    use std::arch::x86_64::*;
+
+    let mask_0f = _mm_set1_epi8(0x0F);
+    let eight_i32 = _mm256_set1_epi32(8);
+    let width = bytes_per_group * 2;
+    let xp_base = x.as_ptr();
+
+    for (r, out_val) in out.iter_mut().enumerate().take(rows) {
+        let row_bytes = packed.as_ptr().add(r * bytes_per_row);
+        let row_scales = scales.as_ptr().add(r * groups_per_row);
+        let mut acc = 0.0f32;
+        for g in 0..groups_per_row {
+            let wp = row_bytes.add(g * bytes_per_group);
+            let xp = xp_base.add(g * width);
+            let mut g_vec = _mm256_setzero_ps();
+            let mut k = 0usize;
+            while k + 4 <= bytes_per_group {
+                let raw4 = std::ptr::read_unaligned(wp.add(k) as *const i32);
+                let raw = _mm_cvtsi32_si128(raw4);
+                let lo = _mm_and_si128(raw, mask_0f);
+                let hi = _mm_and_si128(_mm_srli_epi16(raw, 4), mask_0f);
+                let inter = _mm_unpacklo_epi8(lo, hi);
+                let wf =
+                    _mm256_cvtepi32_ps(_mm256_sub_epi32(_mm256_cvtepu8_epi32(inter), eight_i32));
+                g_vec = _mm256_fmadd_ps(wf, _mm256_loadu_ps(xp.add(2 * k)), g_vec);
+                k += 4;
+            }
+            let hi = _mm256_extractf128_ps(g_vec, 1);
+            let lo = _mm256_castps256_ps128(g_vec);
+            let s4 = _mm_add_ps(lo, hi);
+            let shuf = _mm_movehdup_ps(s4);
+            let s2 = _mm_add_ps(s4, shuf);
+            let shuf2 = _mm_movehl_ps(shuf, s2);
+            let g_dot = _mm_cvtss_f32(_mm_add_ss(s2, shuf2));
+            acc += g_dot * *row_scales.add(g);
+        }
+        *out_val = acc;
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn q4_gemv_aligned_neon(
+    packed: &[u8],
+    scales: &[f32],
+    rows: usize,
+    bytes_per_row: usize,
+    groups_per_row: usize,
+    bytes_per_group: usize,
+    x: &[f32],
+    out: &mut [f32],
+) {
+    use std::arch::aarch64::*;
+
+    let mask_0f = vdup_n_u8(0x0F);
+    let eight_s8 = vdup_n_s8(8);
+    let width = bytes_per_group * 2;
+    let xp_base = x.as_ptr();
+
+    for (r, out_val) in out.iter_mut().enumerate().take(rows) {
+        let row_bytes = packed.as_ptr().add(r * bytes_per_row);
+        let row_scales = scales.as_ptr().add(r * groups_per_row);
+        let mut acc = 0.0f32;
+        for g in 0..groups_per_row {
+            let wp = row_bytes.add(g * bytes_per_group);
+            let xp = xp_base.add(g * width);
+            let mut a0 = vdupq_n_f32(0.0);
+            let mut a1 = vdupq_n_f32(0.0);
+            let mut a2 = vdupq_n_f32(0.0);
+            let mut a3 = vdupq_n_f32(0.0);
+            let mut k = 0usize;
+            while k + 8 <= bytes_per_group {
+                let raw = vld1_u8(wp.add(k));
+                let lo = vand_u8(raw, mask_0f);
+                let hi = vshr_n_u8::<4>(raw);
+                let zipped = vzip_u8(lo, hi);
+                let s0 = vsub_s8(vreinterpret_s8_u8(zipped.0), eight_s8);
+                let s1 = vsub_s8(vreinterpret_s8_u8(zipped.1), eight_s8);
+                let q0 = vmovl_s8(s0);
+                let q1 = vmovl_s8(s1);
+                let x_ptr = xp.add(2 * k);
+                a0 = vfmaq_f32(
+                    a0,
+                    vcvtq_f32_s32(vmovl_s16(vget_low_s16(q0))),
+                    vld1q_f32(x_ptr),
+                );
+                a1 = vfmaq_f32(
+                    a1,
+                    vcvtq_f32_s32(vmovl_s16(vget_high_s16(q0))),
+                    vld1q_f32(x_ptr.add(4)),
+                );
+                a2 = vfmaq_f32(
+                    a2,
+                    vcvtq_f32_s32(vmovl_s16(vget_low_s16(q1))),
+                    vld1q_f32(x_ptr.add(8)),
+                );
+                a3 = vfmaq_f32(
+                    a3,
+                    vcvtq_f32_s32(vmovl_s16(vget_high_s16(q1))),
+                    vld1q_f32(x_ptr.add(12)),
+                );
+                k += 8;
+            }
+            let g_dot = vaddvq_f32(vaddq_f32(vaddq_f32(a0, a1), vaddq_f32(a2, a3)));
+            acc += g_dot * *row_scales.add(g);
+        }
+        *out_val = acc;
+    }
+}
+
 /// Computes `y = W * x` directly from compressed base-3 ternary bytes.
 pub fn ternary_gemv_f32(
     packed: &[u8],
@@ -191,7 +529,8 @@ pub fn ternary_gemv_f32(
             let mut group_dot = 0.0f32;
             for k in 0..step {
                 let gidx = elem_idx + k;
-                let trit = TERNARY_LUT[packed[gidx / TRITS_PER_BYTE] as usize][gidx % TRITS_PER_BYTE];
+                let trit =
+                    TERNARY_LUT[packed[gidx / TRITS_PER_BYTE] as usize][gidx % TRITS_PER_BYTE];
                 match trit {
                     1 => group_dot += x[c + k],
                     -1 => group_dot -= x[c + k],
@@ -508,6 +847,112 @@ mod tests {
         ternary_gemv_f32(&packed, &scales, width, rows, cols, &x, &mut actual);
         for (a, e) in actual.iter().zip(expected.iter()) {
             assert!((a - e).abs() < 1e-4, "mismatch {a} vs {e}");
+        }
+    }
+
+    #[test]
+    fn q4_quant_kind_deserializes_lowercase() {
+        let spec: TensorSpec = serde_json::from_str(r#"["q4",64,[128,64]]"#).unwrap();
+        assert_eq!(spec.kind, QuantKind::Q4);
+        assert_eq!(spec.width, 64);
+        assert_eq!(spec.shape, vec![128, 64]);
+    }
+
+    #[test]
+    fn q4_pack_unpack_roundtrip_and_odd_length() {
+        let all_vals: Vec<i8> = (-8..=7).collect();
+        let packed = pack_q4(&all_vals);
+        assert_eq!(packed.len(), 8);
+        assert_eq!(unpack_q4(&packed, all_vals.len()), all_vals);
+
+        // Odd length pads high nibble with 0 code (`&[0]` -> `[8]`).
+        assert_eq!(pack_q4(&[0]), vec![8]);
+        assert_eq!(unpack_q4(&[8], 1), vec![0]);
+
+        let odd: Vec<i8> = vec![-8, 0, 7, -1, 3];
+        let packed_odd = pack_q4(&odd);
+        assert_eq!(packed_odd.len(), 3);
+        assert_eq!(packed_odd[2], 11);
+        assert_eq!(unpack_q4(&packed_odd, odd.len()), odd);
+
+        // Clamping outside -8..=7.
+        let clamped = pack_q4(&[-12, 20]);
+        assert_eq!(unpack_q4(&clamped, 2), vec![-8, 7]);
+    }
+
+    #[test]
+    fn q4_dequant_and_gemv_match_dense_aligned_and_unaligned() {
+        // Aligned group-64 path (hits AVX2/NEON/aligned scalar).
+        let (rows, cols, width) = (5, 128, 64);
+        let vals: Vec<i8> = (0..rows * cols)
+            .map(|i| (((i * 7 + 3) % 16) as i8) - 8)
+            .collect();
+        let scales: Vec<f32> = (0..(rows * cols) / width)
+            .map(|g| 0.05 + (g as f32) * 0.03)
+            .collect();
+        let packed = pack_q4(&vals);
+        let x: Vec<f32> = (0..cols).map(|i| ((i as f32) * 0.17).sin() * 1.5).collect();
+
+        let mut dense = vec![0.0f32; rows * cols];
+        dequantize_q4_to_f32(&packed, &scales, width, &mut dense);
+        for (i, &d) in dense.iter().enumerate() {
+            let expected = (vals[i] as f32) * scales[i / width];
+            assert!(
+                (d - expected).abs() < 1e-6,
+                "dequant mismatch at {i}: {d} vs {expected}"
+            );
+        }
+
+        let mut actual = vec![0.0f32; rows];
+        q4_gemv_f32(&packed, &scales, width, rows, cols, &x, &mut actual);
+        for r in 0..rows {
+            let expected: f32 = (0..cols).map(|c| dense[r * cols + c] * x[c]).sum();
+            assert!(
+                (actual[r] - expected).abs() < 1e-4,
+                "aligned gemv r={r}: {} vs {expected}",
+                actual[r]
+            );
+        }
+
+        // Unaligned odd cols & odd width path (groups cross rows & byte boundaries).
+        let (u_rows, u_cols, u_width): (usize, usize, usize) = (3, 7, 5);
+        let u_total = u_rows * u_cols;
+        let u_vals: Vec<i8> = (0..u_total)
+            .map(|i| (((i * 5 + 1) % 16) as i8) - 8)
+            .collect();
+        let u_scales: Vec<f32> = (0..u_total.div_ceil(u_width))
+            .map(|g| 0.2 + (g as f32) * 0.15)
+            .collect();
+        let u_packed = pack_q4(&u_vals);
+        let u_x: Vec<f32> = (0..u_cols).map(|i| (i as f32) * 0.4 - 1.2).collect();
+
+        let mut u_dense = vec![0.0f32; u_total];
+        dequantize_q4_to_f32(&u_packed, &u_scales, u_width, &mut u_dense);
+        for (i, &d) in u_dense.iter().enumerate() {
+            let expected = (u_vals[i] as f32) * u_scales[i / u_width];
+            assert!(
+                (d - expected).abs() < 1e-6,
+                "unaligned dequant at {i}: {d} vs {expected}"
+            );
+        }
+
+        let mut u_actual = vec![0.0f32; u_rows];
+        q4_gemv_f32(
+            &u_packed,
+            &u_scales,
+            u_width,
+            u_rows,
+            u_cols,
+            &u_x,
+            &mut u_actual,
+        );
+        for r in 0..u_rows {
+            let expected: f32 = (0..u_cols).map(|c| u_dense[r * u_cols + c] * u_x[c]).sum();
+            assert!(
+                (u_actual[r] - expected).abs() < 1e-4,
+                "unaligned gemv r={r}: {} vs {expected}",
+                u_actual[r]
+            );
         }
     }
 }
