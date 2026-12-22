@@ -345,7 +345,11 @@ impl TextInputState {
         true
     }
 
-    pub fn replace_text_in_range_utf16(&mut self, range_utf16: Option<Range<usize>>, new_text: &str) {
+    pub fn replace_text_in_range_utf16(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+    ) {
         let range = range_utf16
             .as_ref()
             .map(|r| self.range_from_utf16(r))
@@ -444,7 +448,11 @@ impl TextInput {
         self.state.is_composing()
     }
 
-    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
         let next = placeholder.into();
         if self.placeholder != next {
             self.placeholder = next;
@@ -546,7 +554,12 @@ impl TextInput {
         cx.notify();
     }
 
-    fn on_mouse_up(&mut self, _event: &MouseUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+    fn on_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
         self.is_selecting = false;
     }
 
@@ -760,7 +773,8 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.state.replace_text_in_range_utf16(range_utf16, new_text);
+        self.state
+            .replace_text_in_range_utf16(range_utf16, new_text);
         window.notify_text_input_changed(&self.focus_handle);
         cx.emit(TextInputEvent::Changed(self.state.text().to_string()));
         cx.notify();
@@ -810,7 +824,10 @@ impl EntityInputHandler for TextInput {
         let end = content_offset_to_display_offset(self.state.text(), range.end, self.masked);
         Some(Bounds::from_corners(
             point(bounds.left() + last_layout.x_for_index(start), bounds.top()),
-            point(bounds.left() + last_layout.x_for_index(end), bounds.bottom()),
+            point(
+                bounds.left() + last_layout.x_for_index(end),
+                bounds.bottom(),
+            ),
         ))
     }
 
