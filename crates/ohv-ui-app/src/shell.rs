@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use gpui::{
-    div, prelude::*, px, ClickEvent, Context, FocusHandle, IntoElement, KeyDownEvent, Render,
-    Window,
+    div, prelude::*, px, ClickEvent, Context, Entity, FocusHandle, Focusable, IntoElement,
+    KeyDownEvent, Render, Subscription, Window,
 };
 use ohv_core::UiCommand;
 use ohv_m3e_theme::{
@@ -15,6 +15,7 @@ use ohv_m3e_theme::{
 #[path = "hotkey.rs"]
 mod hotkey;
 
+use crate::text_input::{TextInput, TextInputEvent};
 use crate::views::{ai_edit, dashboard, display, history, models, settings};
 use hotkey::{format_hotkey, is_modifier_only_key};
 
@@ -304,7 +305,9 @@ pub struct DesktopAppShell {
     pub history_filter: HistoryFilter,
     pub last_copied_index: Option<usize>,
     pub focus_handle: FocusHandle,
-    pub active_format_field: Option<FormatTextField>,
+    pub base_url_input: Entity<TextInput>,
+    pub api_key_input: Entity<TextInput>,
+    pub model_input: Entity<TextInput>,
     pub recording_hotkey: bool,
     pub show_api_key: bool,
     focused_once: bool,
@@ -313,18 +316,42 @@ pub struct DesktopAppShell {
     route_slide_spring: SpringState,
     route_alpha_spring: SpringState,
     route_animating: bool,
+    _input_subscriptions: Vec<Subscription>,
     on_command: Option<Box<dyn Fn(UiCommand) + 'static>>,
     on_desktop_command: Option<Box<dyn Fn(DesktopCommand) + 'static>>,
 }
 
 impl DesktopAppShell {
     pub fn new(state: DesktopAppState, cx: &mut Context<Self>) -> Self {
+        let (url_ph, key_ph, model_ph) = format_field_placeholders(&state.format.provider);
+        let base_url_input = cx.new(|cx| {
+            TextInput::new(state.format.base_url.clone(), url_ph, false, cx)
+        });
+        let api_key_input = cx.new(|cx| {
+            TextInput::new(state.format.api_key.clone(), key_ph, true, cx)
+        });
+        let model_input = cx.new(|cx| {
+            TextInput::new(state.format.model.clone(), model_ph, false, cx)
+        });
+
+        let sub_url = cx.subscribe(&base_url_input, |this, _input, event: &TextInputEvent, cx| {
+            this.on_format_input_event(FormatTextField::BaseUrl, event, cx);
+        });
+        let sub_key = cx.subscribe(&api_key_input, |this, _input, event: &TextInputEvent, cx| {
+            this.on_format_input_event(FormatTextField::ApiKey, event, cx);
+        });
+        let sub_model = cx.subscribe(&model_input, |this, _input, event: &TextInputEvent, cx| {
+            this.on_format_input_event(FormatTextField::Model, event, cx);
+        });
+
         Self {
             state,
             history_filter: HistoryFilter::All,
             last_copied_index: None,
             focus_handle: cx.focus_handle(),
-            active_format_field: None,
+            base_url_input,
+            api_key_input,
+            model_input,
             recording_hotkey: false,
             show_api_key: false,
             focused_once: false,
@@ -333,6 +360,7 @@ impl DesktopAppShell {
             route_slide_spring: SpringState::new(0.0, SpringPreset::ExpressiveFastSpatial),
             route_alpha_spring: SpringState::new(1.0, SpringPreset::ExpressiveFastEffects),
             route_animating: false,
+            _input_subscriptions: vec![sub_url, sub_key, sub_model],
             on_command: None,
             on_desktop_command: None,
         }
@@ -368,6 +396,80 @@ impl DesktopAppShell {
         }
     }
 
+    pub fn format_input(&self, field: FormatTextField) -> &Entity<TextInput> {
+        match field {
+            FormatTextField::BaseUrl => &self.base_url_input,
+            FormatTextField::Model => &self.model_input,
+            FormatTextField::ApiKey => &self.api_key_input,
+        }
+    }
+
+    pub fn is_format_input_focused(&self, window: &Window, cx: &Context<Self>) -> bool {
+        self.base_url_input.focus_handle(cx).is_focused(window)
+            || self.api_key_input.focus_handle(cx).is_focused(window)
+            || self.model_input.focus_handle(cx).is_focused(window)
+    }
+
+    pub fn sync_format_inputs(&self, cx: &mut Context<Self>) {
+        let (url_ph, key_ph, model_ph) = format_field_placeholders(&self.state.format.provider);
+        let base_url = self.state.format.base_url.clone();
+        let api_key = self.state.format.api_key.clone();
+        let model = self.state.format.model.clone();
+        let masked = !self.show_api_key;
+
+        self.base_url_input.update(cx, |input, cx| {
+            input.set_placeholder(url_ph, cx);
+            if !input.is_composing() {
+                input.set_text_silent(base_url, cx);
+            }
+        });
+        self.api_key_input.update(cx, |input, cx| {
+            input.set_placeholder(key_ph, cx);
+            input.set_masked(masked, cx);
+            if !input.is_composing() {
+                input.set_text_silent(api_key, cx);
+            }
+        });
+        self.model_input.update(cx, |input, cx| {
+            input.set_placeholder(model_ph, cx);
+            if !input.is_composing() {
+                input.set_text_silent(model, cx);
+            }
+        });
+    }
+
+    fn on_format_input_event(
+        &mut self,
+        field: FormatTextField,
+        event: &TextInputEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            TextInputEvent::Changed(value) => {
+                *self.format_field_mut(field) = value.clone();
+                self.dispatch_desktop(DesktopCommand::UpdateFormat(self.state.format.clone()));
+                cx.notify();
+            }
+            TextInputEvent::Submitted(value) => {
+                *self.format_field_mut(field) = value.clone();
+                self.dispatch_desktop(DesktopCommand::UpdateFormat(self.state.format.clone()));
+                if matches!(field, FormatTextField::BaseUrl | FormatTextField::ApiKey) {
+                    self.request_format_models(cx);
+                } else {
+                    cx.notify();
+                }
+            }
+            TextInputEvent::Cancelled => {
+                self.dispatch_desktop(DesktopCommand::UpdateFormat(self.state.format.clone()));
+                if matches!(field, FormatTextField::BaseUrl | FormatTextField::ApiKey) {
+                    self.request_format_models(cx);
+                } else {
+                    cx.notify();
+                }
+            }
+        }
+    }
+
     pub fn request_format_models(&mut self, cx: &mut Context<Self>) {
         if self.state.format.provider == "local-tier0" {
             self.state.format_models.clear();
@@ -398,27 +500,44 @@ impl DesktopAppShell {
         cx.notify();
     }
 
-    pub fn paste_into_format_field(&mut self, field: FormatTextField, cx: &mut Context<Self>) {
-        if let Some(item) = cx.read_from_clipboard() {
-            if let Some(text) = item.text() {
-                let cleaned = text.trim().replace(['\r', '\n'], "");
-                if !cleaned.is_empty() {
-                    *self.format_field_mut(field) = cleaned;
-                    self.dispatch_desktop(DesktopCommand::UpdateFormat(self.state.format.clone()));
-                    if matches!(field, FormatTextField::BaseUrl | FormatTextField::ApiKey) {
-                        self.request_format_models(cx);
-                    } else {
-                        cx.notify();
-                    }
-                }
-            }
+    pub fn paste_into_format_field(
+        &mut self,
+        field: FormatTextField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = self.format_input(field).clone();
+        let focus_handle = input.focus_handle(cx);
+        window.focus(&focus_handle, cx);
+        input.update(cx, |input, cx| {
+            input.paste_from_clipboard(window, cx);
+        });
+        *self.format_field_mut(field) = input.read(cx).text().to_string();
+        if matches!(field, FormatTextField::BaseUrl | FormatTextField::ApiKey) {
+            self.request_format_models(cx);
+        }
+    }
+
+    pub fn clear_format_field(
+        &mut self,
+        field: FormatTextField,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = self.format_input(field).clone();
+        input.update(cx, |input, cx| {
+            input.clear(window, cx);
+        });
+        *self.format_field_mut(field) = input.read(cx).text().to_string();
+        if matches!(field, FormatTextField::BaseUrl | FormatTextField::ApiKey) {
+            self.request_format_models(cx);
         }
     }
 
     pub fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let key = event.keystroke.key.as_str();
@@ -443,80 +562,32 @@ impl DesktopAppShell {
             return;
         }
 
-        if self.active_format_field.is_none() {
-            if (mods.control || mods.platform) && key.eq_ignore_ascii_case("q") {
-                self.dispatch_desktop(DesktopCommand::QuitApp);
+        if self.is_format_input_focused(window, cx) {
+            return;
+        }
+
+        if (mods.control || mods.platform) && key.eq_ignore_ascii_case("q") {
+            self.dispatch_desktop(DesktopCommand::QuitApp);
+            return;
+        }
+        if (mods.control || mods.platform) && !mods.alt && !mods.shift {
+            if let Some(target_route) = route_for_digit(key) {
+                self.navigate_to(target_route, cx);
                 return;
             }
-            if (mods.control || mods.platform) && !mods.alt && !mods.shift {
-                if let Some(target_route) = route_for_digit(key) {
-                    self.navigate_to(target_route, cx);
-                    return;
-                }
-            }
-            if key == "escape" && self.state.is_listening {
-                self.cancel_listening(cx);
-                return;
-            }
-            if key == "enter" && self.state.is_listening {
-                self.confirm_listening(cx);
-                return;
-            }
-            if !is_modifier_only_key(key) {
-                let pressed = format_hotkey(key, mods);
-                if !pressed.is_empty() && pressed.eq_ignore_ascii_case(&self.state.input.hotkey) {
-                    self.toggle_listening(cx);
-                    return;
-                }
-            }
         }
-
-        if self.state.route != AppRoute::AiEdit {
+        if key == "escape" && self.state.is_listening {
+            self.cancel_listening(cx);
             return;
         }
-        let Some(field) = self.active_format_field else {
-            return;
-        };
-
-        if key == "escape" || key == "enter" {
-            self.active_format_field = None;
-            self.dispatch_desktop(DesktopCommand::UpdateFormat(self.state.format.clone()));
-            if matches!(field, FormatTextField::BaseUrl | FormatTextField::ApiKey) {
-                self.request_format_models(cx);
-            } else {
-                cx.notify();
-            }
+        if key == "enter" && self.state.is_listening {
+            self.confirm_listening(cx);
             return;
         }
-
-        if (mods.control || mods.platform) && key.eq_ignore_ascii_case("v") {
-            self.paste_into_format_field(field, cx);
-            return;
-        }
-
-        if (mods.control || mods.platform) && (key == "backspace" || key.eq_ignore_ascii_case("u"))
-        {
-            self.format_field_mut(field).clear();
-            self.dispatch_desktop(DesktopCommand::UpdateFormat(self.state.format.clone()));
-            cx.notify();
-            return;
-        }
-
-        if key == "backspace" {
-            self.format_field_mut(field).pop();
-            self.dispatch_desktop(DesktopCommand::UpdateFormat(self.state.format.clone()));
-            cx.notify();
-            return;
-        }
-
-        if !mods.control && !mods.alt && !mods.platform {
-            if let Some(ref ch) = event.keystroke.key_char {
-                let filtered: String = ch.chars().filter(|c| !c.is_control()).collect();
-                if !filtered.is_empty() {
-                    self.format_field_mut(field).push_str(&filtered);
-                    self.dispatch_desktop(DesktopCommand::UpdateFormat(self.state.format.clone()));
-                    cx.notify();
-                }
+        if !is_modifier_only_key(key) {
+            let pressed = format_hotkey(key, mods);
+            if !pressed.is_empty() && pressed.eq_ignore_ascii_case(&self.state.input.hotkey) {
+                self.toggle_listening(cx);
             }
         }
     }
@@ -526,7 +597,6 @@ impl DesktopAppShell {
             return;
         }
         self.recording_hotkey = false;
-        self.active_format_field = None;
         let cur_idx = route_index(self.state.route) as f32;
         let next_idx = route_index(next_route) as f32;
         let direction = if next_idx >= cur_idx { 1.0 } else { -1.0 };
@@ -626,6 +696,7 @@ impl DesktopAppShell {
             self.notice_seq = self.notice_seq.wrapping_add(1);
             self.last_notice_seen = None;
         }
+        self.sync_format_inputs(cx);
         cx.notify();
     }
 
@@ -902,6 +973,26 @@ fn route_for_digit(key: &str) -> Option<AppRoute> {
         "5" => Some(AppRoute::AiEdit),
         "6" => Some(AppRoute::History),
         _ => None,
+    }
+}
+
+fn format_field_placeholders(provider: &str) -> (&'static str, &'static str, &'static str) {
+    match provider {
+        "anthropic" => (
+            "https://api.anthropic.com/v1",
+            "API キーを入力",
+            "モデル名を入力または下の候補から選択",
+        ),
+        "chatgpt" => (
+            "https://api.example.com/v1 / http://127.0.0.1:8080/v1",
+            "API キーを入力",
+            "下の候補から選択",
+        ),
+        _ => (
+            "https://api.example.com/v1 / http://127.0.0.1:8080/v1",
+            "ローカル接続で不要な場合は空欄",
+            "モデル名を入力または下の候補から選択",
+        ),
     }
 }
 
