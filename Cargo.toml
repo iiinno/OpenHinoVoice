@@ -18,7 +18,7 @@ members = [
 
 [package]
 name = "openhinovoice"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 license = "MIT"
 description = "Cross-platform Japanese voice input with local Haas-ja-v1.0-Ternary speech recognition"
