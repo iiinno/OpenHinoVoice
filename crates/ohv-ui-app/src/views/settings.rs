@@ -8,6 +8,18 @@ use crate::views::common::{page_title, section_header, setting_chip_row, setting
 
 const MAX_MIN_CHOICES: &[u32] = &[1, 3, 5, 10, 30, 60];
 const KEEP_WORKER_CHOICES: &[u32] = &[0, 1, 3, 5, 10];
+const TRANSCRIPT_MODE_CHOICES: &[(&str, &str)] = &[
+    ("verbatim", "逐語（Verbatim）"),
+    ("intended", "整文（Intended）"),
+];
+
+fn normalize_transcript_mode(raw: &str) -> &'static str {
+    if raw.trim().eq_ignore_ascii_case("intended") {
+        "intended"
+    } else {
+        "verbatim"
+    }
+}
 
 const SENSITIVITY_RATIO_MAX: f32 = 4.0;
 const SENSITIVITY_RATIO_MIN: f32 = 1.05;
@@ -111,6 +123,7 @@ pub fn render_settings(
     let rec_view = cx.entity();
     let copy_view = cx.entity();
     let paste_view = cx.entity();
+    let stream_view = cx.entity();
     let preroll_view = cx.entity();
     let silence_view = cx.entity();
     let sens_view = cx.entity();
@@ -251,6 +264,26 @@ pub fn render_settings(
         cx,
     );
 
+    let active_transcript_mode = normalize_transcript_mode(&state.input.transcript_mode);
+    let transcript_mode_row = setting_chip_row(
+        "文字起こしモード（Haas v1.5）",
+        "transcript-mode",
+        TRANSCRIPT_MODE_CHOICES.iter().map(|&(value, label)| {
+            (
+                SharedString::from(label),
+                value,
+                active_transcript_mode == value,
+            )
+        }),
+        |value, this, cx| {
+            this.state.input.transcript_mode = value.to_string();
+            this.dispatch_desktop(DesktopCommand::UpdateInput(this.state.input.clone()));
+            cx.notify();
+        },
+        &theme,
+        cx,
+    );
+
     let mic_chips = div().flex().flex_wrap().gap(px(8.0)).children(
         state.available_devices.iter().enumerate().map(|(i, dev)| {
             let selected = dev == &state.selected_device;
@@ -347,6 +380,30 @@ pub fn render_settings(
                             });
                         },
                     ),
+                    false,
+                    &theme,
+                )),
+        )
+        .child(
+            M3Card::new(M3CardVariant::Outlined)
+                .child(section_header("認識エンジン詳細（Haas v1.5）", &theme))
+                .child(transcript_mode_row)
+                .child(setting_toggle_row(
+                    "バッファ付きストリーミング",
+                    Some("Haas v1.5 推論でチャンク単位の逐次デコードを使用"),
+                    M3Switch::new(
+                        "haas-buffered-streaming-switch",
+                        state.input.haas_buffered_streaming,
+                    )
+                    .on_toggle(move |checked, _w, cx| {
+                        stream_view.update(cx, |this, cx| {
+                            this.state.input.haas_buffered_streaming = checked;
+                            this.dispatch_desktop(DesktopCommand::UpdateInput(
+                                this.state.input.clone(),
+                            ));
+                            cx.notify();
+                        });
+                    }),
                     false,
                     &theme,
                 )),
@@ -551,5 +608,16 @@ mod tests {
 
         let rms = noise_cut_pct_to_rms(60.0);
         assert!((rms_to_noise_cut_pct(rms) - 60.0).abs() <= 1.0);
+    }
+
+    #[test]
+    fn transcript_mode_normalization_and_choices_are_consistent() {
+        assert_eq!(normalize_transcript_mode("verbatim"), "verbatim");
+        assert_eq!(normalize_transcript_mode("intended"), "intended");
+        assert_eq!(normalize_transcript_mode(" INTENDED "), "intended");
+        assert_eq!(normalize_transcript_mode("unknown"), "verbatim");
+        assert_eq!(TRANSCRIPT_MODE_CHOICES.len(), 2);
+        assert_eq!(TRANSCRIPT_MODE_CHOICES[0].0, "verbatim");
+        assert_eq!(TRANSCRIPT_MODE_CHOICES[1].0, "intended");
     }
 }

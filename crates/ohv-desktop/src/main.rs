@@ -380,6 +380,12 @@ fn handle_backend_command(
         DesktopCommand::UpdateInput(input) => {
             let prev_hotkey = session.config().hotkey.clone();
             let _ = session.update_input(&input);
+            asr_mgr.configure_from_app_config(
+                &session.config().transcript_mode,
+                session.config().haas_buffered_streaming,
+                session.config().haas_stream_chunk_frames,
+                session.config().haas_stream_right_frames,
+            );
             let _ = ui_tx.send(BackendUpdate::InputConfigChanged(
                 session.config().input_state(),
             ));
@@ -571,6 +577,12 @@ fn spawn_backend_thread(
         .spawn(move || {
             let mut session = DesktopSession::new(paths.clone());
             let mut asr_mgr = AsrEngineManager::new();
+            asr_mgr.configure_from_app_config(
+                &session.config().transcript_mode,
+                session.config().haas_buffered_streaming,
+                session.config().haas_stream_chunk_frames,
+                session.config().haas_stream_right_frames,
+            );
             let mut active_capture: Option<LiveMicCapture> = None;
             let mut hotkey_mgr = GlobalHotkeyManager::start(&session.config().hotkey, cmd_tx);
             let mut last_toggle_at: Option<Instant> = None;
