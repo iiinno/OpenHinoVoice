@@ -33,6 +33,11 @@ jobs:
         with:
           name: windows-release-${{ github.sha }}
           path: target/verified-release
+      - name: Download the Linux desktop binary verified in this run
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: linux-ohv-desktop-${{ github.sha }}
+          path: target/verified-linux
       - name: Validate the tag and the verified artifact
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -73,9 +78,17 @@ jobs:
           }
           $notes = Join-Path 'docs/releases' "$env:RELEASE_TAG.md"
           if (-not (Test-Path -LiteralPath $notes -PathType Leaf)) { throw 'この版のリリースノートがありません。' }
+          $linuxArtifact = 'target/verified-linux'
+          $linuxSumLine = (Get-Content -LiteralPath "$linuxArtifact/SHA256SUMS.txt" | Select-Object -First 1).Trim()
+          if ($linuxSumLine -cnotmatch '^([0-9a-fA-F]{64})\s+(.+)$') { throw 'Linux成果物のチェックサム形式が不正です。' }
+          $expectedLinuxHash = $Matches[1].ToLowerInvariant()
+          $actualLinuxHash = (Get-FileHash -LiteralPath "$linuxArtifact/ohv-desktop" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualLinuxHash -cne $expectedLinuxHash) { throw 'Linux成果物のハッシュが一致しません。' }
+          $linuxAssetName = "ohv-desktop-$env:RELEASE_TAG-linux-x64"
           New-Item -ItemType Directory -Force -Path target/publish | Out-Null
           Copy-Item -LiteralPath "$artifact/openhinovoice.exe", "$artifact/build.json", "$artifact/verification.json", LICENSE, THIRD_PARTY_LICENSES.txt -Destination target/publish
-          $publishedChecksums = foreach ($name in @('openhinovoice.exe', 'LICENSE', 'THIRD_PARTY_LICENSES.txt', 'build.json', 'verification.json')) {
+          Copy-Item -LiteralPath "$linuxArtifact/ohv-desktop" -Destination (Join-Path target/publish $linuxAssetName)
+          $publishedChecksums = foreach ($name in @('openhinovoice.exe', $linuxAssetName, 'LICENSE', 'THIRD_PARTY_LICENSES.txt', 'build.json', 'verification.json')) {
             $hash = (Get-FileHash -LiteralPath (Join-Path target/publish $name) -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $name"
           }
@@ -97,5 +110,6 @@ jobs:
           }
           if ($object.type -cne 'commit' -or $object.sha -cne $env:GITHUB_SHA) { throw 'タグが検証したコミットから変更されています。' }
           $notes = Join-Path 'docs/releases' "$env:GITHUB_REF_NAME.md"
-          gh release create "$env:GITHUB_REF_NAME" target/publish/openhinovoice.exe target/publish/LICENSE target/publish/THIRD_PARTY_LICENSES.txt target/publish/SHA256SUMS.txt target/publish/build.json target/publish/verification.json --repo "$env:GITHUB_REPOSITORY" --verify-tag --target "$env:GITHUB_SHA" --latest --title "OpenHinoVoice $env:GITHUB_REF_NAME" --notes-file "$notes"
+          $linuxAsset = Join-Path 'target/publish' "ohv-desktop-$env:GITHUB_REF_NAME-linux-x64"
+          gh release create "$env:GITHUB_REF_NAME" target/publish/openhinovoice.exe "$linuxAsset" target/publish/LICENSE target/publish/THIRD_PARTY_LICENSES.txt target/publish/SHA256SUMS.txt target/publish/build.json target/publish/verification.json --repo "$env:GITHUB_REPOSITORY" --verify-tag --target "$env:GITHUB_SHA" --latest --title "OpenHinoVoice $env:GITHUB_REF_NAME" --notes-file "$notes"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
