@@ -6,6 +6,7 @@ pub mod audio_capture;
 pub mod chatgpt_auth;
 pub mod clipboard;
 pub mod global_hotkey;
+pub mod mcp;
 pub mod session;
 pub mod single_instance;
 pub mod sound;
