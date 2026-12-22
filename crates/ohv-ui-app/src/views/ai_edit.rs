@@ -519,4 +519,3 @@ pub fn render_ai_edit(
         .child(voice_edit_card)
         .child(logs_card)
 }
-

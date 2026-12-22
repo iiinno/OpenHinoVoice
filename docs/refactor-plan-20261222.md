@@ -40,7 +40,7 @@
 
 - [x] `ohv-ui-app` の擬似テキスト入力（`ai_edit.rs` の末尾 `|` + `on_key_down`）を GPUI 標準の `EntityInputHandler` 実装（`crates/ohv-ui-app/src/text_input.rs`）へ置き換える。
 - [x] 変換中文字列（preedit / marked text）、UTF-16 ↔ UTF-8 境界安全なカーソル移動・選択削除、クリップボード貼付/コピー/切取と状態遷移の純 Rust 単体テストを追加する。
-- [ ] 完了条件: 入力状態遷移の単体テスト通過（push 後 CI で確認）および Linux / Windows での日本語 IME 変換確認。
+- [ ] 完了条件: 入力状態遷移の単体テスト通過（CI run `51202086817` / `d645e4e` で `v1 crates test & clippy`・`Build Linux ohv-desktop release binary`・`Real Haas-ja-v1.5 Ternary & Q4 inference smoke`・`Android Kotlin compile & unit tests` が通過、`build-and-test` の `rustfmt` 差分 6 箇所を修正済み）および Linux / Windows での実機日本語 IME 変換確認。
 
 ### 第5段階（次期）: `ohv-desktop` 非 Linux スタブ解消と Windows 系統一本化
 
