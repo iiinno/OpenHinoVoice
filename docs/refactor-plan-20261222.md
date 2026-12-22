@@ -13,11 +13,11 @@
 
 ### 第1段階: 配布サイト（`website/src/pages/index.astro`）の v1.1.0 / SHA256SUMS 整合
 
-- [ ] `website/src/pages/index.astro` の参照タグを `v1.0.0` から `v1.1.0` へ更新する。
-- [ ] v1.1.0 実配布資産（`openhinovoice.exe`、`ohv-desktop-v1.1.0-linux-x64`、`SHA256SUMS.txt`）のファイル名・容量・SHA-256 を実際の GitHub Release `v1.1.0` と一致させる。
-- [ ] v1.1.0 リリースに含まれない Android APK について、壊れた v1.0.0/存在しない v1.1.0 直接リンクを排し、実在する `v1.0.0` APK またはリリース一覧への正確な案内へ整える。
-- [ ] モデルクレジット・説明文を v1.1.0（`Haas-ja-v1.5` 対応）に合わせて最小限同期する。
-- [ ] 完了条件: ダウンロード URL・ファイル名・SHA-256 が `gh release view v1.1.0` および `SHA256SUMS.txt` と完全一致すること。
+- [x] `website/src/pages/index.astro` の参照タグを `v1.0.0` から `v1.1.0` へ更新する。
+- [x] v1.1.0 実配布資産（`openhinovoice.exe`、`ohv-desktop-v1.1.0-linux-x64`、`SHA256SUMS.txt`）のファイル名・容量・SHA-256 を実際の GitHub Release `v1.1.0` と一致させる。
+- [x] v1.1.0 リリースに含まれない Android APK について、壊れた v1.0.0/存在しない v1.1.0 直接リンクを排し、実在する `v1.0.0` APK またはリリース一覧への正確な案内へ整える。
+- [x] モデルクレジット・説明文を v1.1.0（`Haas-ja-v1.5` 対応）に合わせて最小限同期する。
+- [x] 完了条件: ダウンロード URL・ファイル名・SHA-256 が `gh release view v1.1.0` および `SHA256SUMS.txt` と完全一致すること。
 
 ### 第2段階: CI（`.github/workflows/ci.yml`）のテスト網羅化と Android テスト拡張
 
