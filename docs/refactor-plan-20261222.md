@@ -1,0 +1,56 @@
+# OpenHinoVoice リファクタリング計画（2026-12-22 現状分析ベース）
+
+基準版: `v1.1.0` (`17319e6`) / 分析元: `reports/architecture-analysis-20261222.html`
+作業ブランチ: `refactor/arch-analysis-20261222`
+
+## 目的と原則
+
+- 新機能追加より先に「壊れたら CI で止まる状態」「配布物と文書の一致」「バックエンド実装済み設定の UI 露出」「全 OS 単一コア化」を段階的に確立する。
+- Rust のビルド・テスト・clippy・release 生成はすべて GitHub Actions CI で実行し、ローカル PC では実行しない（`AGENTS.md` 準拠）。
+- 1 段階 = 1 つの検証可能な変更単位として細かくコミットし、各段階の完了ごとに本ファイルのチェックリストを更新する。
+
+## 段階別計画と進捗チェックリスト
+
+### 第1段階: 配布サイト（`website/src/pages/index.astro`）の v1.1.0 / SHA256SUMS 整合
+
+- [ ] `website/src/pages/index.astro` の参照タグを `v1.0.0` から `v1.1.0` へ更新する。
+- [ ] v1.1.0 実配布資産（`openhinovoice.exe`、`ohv-desktop-v1.1.0-linux-x64`、`SHA256SUMS.txt`）のファイル名・容量・SHA-256 を実際の GitHub Release `v1.1.0` と一致させる。
+- [ ] v1.1.0 リリースに含まれない Android APK について、壊れた v1.0.0/存在しない v1.1.0 直接リンクを排し、実在する `v1.0.0` APK またはリリース一覧への正確な案内へ整える。
+- [ ] モデルクレジット・説明文を v1.1.0（`Haas-ja-v1.5` 対応）に合わせて最小限同期する。
+- [ ] 完了条件: ダウンロード URL・ファイル名・SHA-256 が `gh release view v1.1.0` および `SHA256SUMS.txt` と完全一致すること。
+
+### 第2段階: CI（`.github/workflows/ci.yml`）のテスト網羅化と Android テスト拡張
+
+- [ ] `v1-crates-check`（`ubuntu-latest`）で未検証だったクロスプラットフォーム Rust クレート（`ohv-core`, `ohv-format-fast`, `ohv-m3e-theme`, `ohv-ui-app`, `ohv-ui-overlay`, `ohv-tear-tests`）のテストを追加実行する。
+- [ ] `ohv-desktop` のテスト実行を一部フィルタ指定（`asr_worker::tests storage::tests mcp::tests` の 9/20 件）から全テスト（20 件 + 追加分）へ拡張する。
+- [ ] `ohv-win-io` / `ohv-e2e-harness` について、Linux CI でビルド検査可能な範囲と Windows CI で実行すべき範囲を整理し、未検証クレートを解消する。
+- [ ] `android-check` に JUnit 単体テスト基盤（`junit:junit` 等）と純 Kotlin ロジックの単体テストを追加し、`compileDebugKotlin` に加えて `:app:testDebugUnitTest` を CI 実行する。
+- [ ] 完了条件: CI の `v1-crates-check` と `android-check` が GitHub Actions 上で緑になること。
+
+### 第3段階: `ohv-ui-app` ↔ `ohv-desktop` の v1.5 設定 UI 配線（`transcript_mode` / `haas_buffered_streaming`）
+
+- [ ] `ohv-ui-app` の `InputSettingsState` に `transcript_mode: String`（`"verbatim"` / `"intended"`）と `haas_buffered_streaming: bool` を追加する。
+- [ ] `ohv-ui-app/src/views/settings.rs` に文字起こしモード切替チップ（逐語 `verbatim` / 整文 `intended`）とバッファ付きストリーミング切替スイッチを追加し、`DesktopCommand::UpdateInput` で通知する。
+- [ ] `ohv-desktop/src/storage.rs` の `AppConfig::input_state()` / `apply_input()` で両フィールドを相互反映・サニタイズする。
+- [ ] `ohv-desktop/src/main.rs` の起動時および `DesktopCommand::UpdateInput` 処理で `AsrWorker` へリアルタイム反映する。
+- [ ] `storage.rs` / `settings.rs` に往復変換・サニタイズの単体テストを追加し、CI で検証する。
+- [ ] 完了条件: UI 状態 → `AppConfig` 保存 → `AsrWorker` 適用の経路がテスト込みで通り、CI が緑になること。
+
+### 第4段階（次期）: GPUI 日本語 IME 対応（`EntityInputHandler` 導入）
+
+- [ ] `ohv-ui-app` の擬似テキスト入力（`ai_edit.rs` の末尾 `|` + `on_key_down`）を GPUI 標準の `EntityInputHandler` 実装へ置き換える。
+- [ ] 変換中文字列（preedit / marked text）、カーソル移動、選択削除、クリップボード貼り付けに対応する。
+- [ ] 完了条件: 入力状態遷移の単体テスト通過および Linux / Windows での日本語 IME 変換確認。
+
+### 第5段階（次期）: `ohv-desktop` 非 Linux スタブ解消と Windows 系統一本化
+
+- [ ] `crates/ohv-desktop/src/` の `#[cfg(not(target_os = "linux"))]` スタブ 4 ファイル（`tray.rs`, `global_hotkey.rs`, `single_instance.rs`, `wayland_paste.rs` の Windows 貼付代替）を `ohv-win-io` と接続して実装する。
+- [ ] Windows CI で `ohv-desktop` のビルドと必須コア検証（実 Windows クリップボード契約・実 EDIT 貼付回帰）を通す。
+- [ ] 旧 `src/`（egui 系統）を凍結し、移行完了後に段階的に撤去する。
+- [ ] 完了条件: Windows 配布物が `ohv-desktop` 単一コアへ切り替わり、全必須コア検証を通過すること。
+
+### 第6段階（次期）: 巨大ファイルの責務分割と `.unwrap()` 削減
+
+- [ ] 1,000 行超の主要ファイル（`ohv-haas-ternary/src/weights.rs` 6,165 行、`encoder.rs` 4,606 行、`decoder.rs`、`ohv-mobile-ffi/src/lib.rs` 2,012 行、`ohv-desktop/src/main.rs`）を責務単位のモジュールへ分割する。
+- [ ] リリースパス上の `.unwrap()` を明示的エラー伝播へ置き換え、clippy 警告ゼロを拡大する。
+- [ ] 完了条件: 分割前後で全単体テスト・実モデルスモーク出力が 100% 一致すること。
