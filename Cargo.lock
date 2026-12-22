@@ -4259,14 +4259,14 @@ dependencies = [
 
 [[package]]
 name = "ohv-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "ohv-desktop"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "cpal",
  "dirs",
@@ -4333,7 +4333,7 @@ dependencies = [
 
 [[package]]
 name = "ohv-mobile-ffi"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "jni 0.21.1",
  "ohv-format-fast",
@@ -4447,7 +4447,7 @@ dependencies = [
 
 [[package]]
 name = "openhinovoice"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "cpal",
