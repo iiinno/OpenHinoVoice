@@ -236,8 +236,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - name: Build haas_bench release binary
-        run: cargo build --release -p ohv-haas-ternary --example haas_bench --locked
+      - name: Build haas_bench and speech_v020_smoke release binaries
+        run: |
+          cargo build --release -p ohv-haas-ternary --example haas_bench --locked
+          cargo build --release -p ohv-speech-ffi --example speech_v020_smoke --locked
       - name: Download and verify Haas-ja-v1.5 Ternary & Q4 weights
         run: |
           mkdir -p /tmp/haas-v15
@@ -314,6 +316,21 @@ jobs:
           target/release/examples/haas_bench --iters 2 --v15-smoke /tmp/haas-v15/haas-ja-v1.5-ternary.safetensors /tmp/haas-v15/sample.wav
           echo "=== Haas-ja-v1.5-Q4 ==="
           target/release/examples/haas_bench --iters 2 --v15-smoke /tmp/haas-v15/haas-ja-v1.5-q4.safetensors /tmp/haas-v15/sample.wav
+      - name: Download speech.cpp v0.20.0 & Haas-ja-v1.5 Q4_K GGUF and run C-API smoke
+        run: |
+          mkdir -p /tmp/speech-v020
+          curl -fsSL -o /tmp/speech-v020/speech-0.20.0-linux-x64-cpu.zip \
+            "https://github.com/nyosegawa/speech.cpp/releases/download/v0.20.0/speech-0.20.0-linux-x64-cpu.zip"
+          curl -fsSL -o /tmp/speech-v020/Haas-629M-ja-v1.5-Q4_K.gguf \
+            "https://huggingface.co/sakasegawa/Haas-ja-v1.5-GGUF/resolve/main/Haas-629M-ja-v1.5-Q4_K.gguf"
+          printf '%s  %s\n' \
+            "656efca32843612ef119de566b90fbe0599b9d451b647144cdb102903b2ac7e9" "/tmp/speech-v020/speech-0.20.0-linux-x64-cpu.zip" \
+            "7b3070e07c37450d1d66a9bf90d7edb7d753e653aa2f40038f57bb9fed594daf" "/tmp/speech-v020/Haas-629M-ja-v1.5-Q4_K.gguf" \
+            | sha256sum -c -
+          unzip -q /tmp/speech-v020/speech-0.20.0-linux-x64-cpu.zip -d /tmp/speech-v020/bin
+          LIB_PATH="$(find /tmp/speech-v020/bin -name 'libspeech.so*' | sort | head -n 1)"
+          echo "Found libspeech: $LIB_PATH"
+          LD_LIBRARY_PATH="$(dirname "$LIB_PATH"):${LD_LIBRARY_PATH:-}" target/release/examples/speech_v020_smoke "$LIB_PATH" /tmp/speech-v020/Haas-629M-ja-v1.5-Q4_K.gguf /tmp/haas-v15/sample.wav
 
   linux-desktop-release:
     name: Build Linux ohv-desktop release binary
