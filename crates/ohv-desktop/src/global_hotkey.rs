@@ -433,7 +433,45 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
+mod imp {
+    use std::sync::mpsc::Sender;
+
+    use ohv_ui_app::DesktopCommand;
+    use ohv_win_io::{WinHotkeyEvent, WinHotkeyManager};
+
+    pub struct GlobalHotkeyManager {
+        inner: WinHotkeyManager,
+    }
+
+    impl GlobalHotkeyManager {
+        pub fn start(initial_hotkey: &str, cmd_tx: Sender<DesktopCommand>) -> Self {
+            let inner = WinHotkeyManager::start(initial_hotkey, move |event| {
+                let cmd = match event {
+                    WinHotkeyEvent::ToggleRecording => DesktopCommand::ToggleRecording,
+                    WinHotkeyEvent::StopAndRecognize => DesktopCommand::StopAndRecognize,
+                    WinHotkeyEvent::CancelRecording => DesktopCommand::CancelRecording,
+                };
+                let _ = cmd_tx.send(cmd);
+            });
+            Self { inner }
+        }
+
+        pub fn update_hotkey(&mut self, hotkey: &str) -> Result<(), String> {
+            self.inner.update_hotkey(hotkey)
+        }
+
+        pub fn set_recording_hotkeys_active(&mut self, active: bool) {
+            self.inner.set_recording_hotkeys_active(active);
+        }
+    }
+
+    pub fn emergency_unbind_recording_hotkeys() {
+        ohv_win_io::emergency_unbind_recording_hotkeys();
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 mod imp {
     use std::sync::mpsc::Sender;
 
