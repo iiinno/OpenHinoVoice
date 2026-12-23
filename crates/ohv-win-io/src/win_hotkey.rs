@@ -173,8 +173,7 @@ mod imp {
         RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetMessageW, PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE, WM_APP, WM_HOTKEY,
-        WM_QUIT,
+        GetMessageW, PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE, WM_APP, WM_HOTKEY, WM_QUIT,
     };
 
     use super::{

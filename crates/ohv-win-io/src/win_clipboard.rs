@@ -39,7 +39,11 @@ impl ClipboardWriteReceipt {
     /// Returns `true` only if the clipboard still reflects our write and has not been modified
     /// by another application.
     pub fn can_restore(&self, current_sequence: u32) -> bool {
-        should_restore_clipboard(self.before_sequence, self.written_sequence, current_sequence)
+        should_restore_clipboard(
+            self.before_sequence,
+            self.written_sequence,
+            current_sequence,
+        )
     }
 }
 
@@ -363,7 +367,12 @@ mod tests {
 
     #[test]
     fn utf16_nul_round_trip_handles_japanese_emoji_and_empty() {
-        for sample in ["", "hello", "日本語の音声入力テスト", "改行\r\nと絵文字🎙️✨"] {
+        for sample in [
+            "",
+            "hello",
+            "日本語の音声入力テスト",
+            "改行\r\nと絵文字🎙️✨",
+        ] {
             let encoded = encode_utf16_nul(sample);
             assert_eq!(encoded.last().copied(), Some(0));
             assert_eq!(decode_utf16_nul(&encoded), sample);
