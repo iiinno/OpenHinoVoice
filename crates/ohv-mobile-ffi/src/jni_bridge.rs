@@ -12,6 +12,10 @@ use jni::objects::{JClass, JShortArray, JString};
 use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
+use crate::types::{
+    serialize_json_or_fallback, FALLBACK_FINISH_SESSION_ERR_JSON, FALLBACK_MODEL_LOAD_ERR_JSON,
+    FALLBACK_PUSH_AUDIO_ERR_JSON,
+};
 use crate::{
     EngineState, FinishSessionResult, HandleRegistry, MobileConfig, MobileVoiceEngine,
     ModelLoadResult, PushAudioResult, M3E_TOKENS_JSON, MAX_UTTERANCE_SAMPLES,
@@ -161,24 +165,31 @@ pub extern "system" fn Java_dev_openhinovoice_ffi_NativeVoiceBridge_nativeLoadMo
 ) -> jstring {
     let json = catch_unwind(AssertUnwindSafe(|| {
         let Some(id) = jlong_to_handle(handle) else {
-            return serde_json::to_string(&ModelLoadResult::err("invalid engine handle"))
-                .unwrap_or_default();
+            return serialize_json_or_fallback(
+                &ModelLoadResult::err("invalid engine handle"),
+                FALLBACK_MODEL_LOAD_ERR_JSON,
+            );
         };
         let engine = match HandleRegistry::global().get(id) {
             Ok(e) => e,
             Err(err) => {
-                return serde_json::to_string(&ModelLoadResult::err(err.to_string()))
-                    .unwrap_or_default()
+                return serialize_json_or_fallback(
+                    &ModelLoadResult::err(err.to_string()),
+                    FALLBACK_MODEL_LOAD_ERR_JSON,
+                );
             }
         };
         let path = match jstring_to_rust(&mut env, model_path) {
             Ok(p) => p,
             Err(err) => {
-                return serde_json::to_string(&ModelLoadResult::err(err)).unwrap_or_default()
+                return serialize_json_or_fallback(
+                    &ModelLoadResult::err(err),
+                    FALLBACK_MODEL_LOAD_ERR_JSON,
+                );
             }
         };
         let res = engine.load_model(path);
-        serde_json::to_string(&res).unwrap_or_default()
+        serialize_json_or_fallback(&res, FALLBACK_MODEL_LOAD_ERR_JSON)
     }))
     .unwrap_or_else(|_| r#"{"ok":false,"error":"internal panic in nativeLoadModel"}"#.to_owned());
 
@@ -235,20 +246,18 @@ pub extern "system" fn Java_dev_openhinovoice_ffi_NativeVoiceBridge_nativePushPc
 ) -> jstring {
     let json = catch_unwind(AssertUnwindSafe(|| {
         let Some(id) = jlong_to_handle(handle) else {
-            return serde_json::to_string(&PushAudioResult::error(
-                EngineState::Error,
-                "invalid engine handle",
-            ))
-            .unwrap_or_default();
+            return serialize_json_or_fallback(
+                &PushAudioResult::error(EngineState::Error, "invalid engine handle"),
+                FALLBACK_PUSH_AUDIO_ERR_JSON,
+            );
         };
         let engine = match HandleRegistry::global().get(id) {
             Ok(e) => e,
             Err(err) => {
-                return serde_json::to_string(&PushAudioResult::error(
-                    EngineState::Error,
-                    err.to_string(),
-                ))
-                .unwrap_or_default()
+                return serialize_json_or_fallback(
+                    &PushAudioResult::error(EngineState::Error, err.to_string()),
+                    FALLBACK_PUSH_AUDIO_ERR_JSON,
+                );
             }
         };
         let res = match with_jshort_array_slice(&mut env, samples, |pcm16| engine.push_pcm16(pcm16)) {
@@ -256,7 +265,7 @@ pub extern "system" fn Java_dev_openhinovoice_ffi_NativeVoiceBridge_nativePushPc
             Ok(Err(err)) => PushAudioResult::error(EngineState::Error, err.to_string()),
             Err(err) => PushAudioResult::error(EngineState::Error, err),
         };
-        serde_json::to_string(&res).unwrap_or_default()
+        serialize_json_or_fallback(&res, FALLBACK_PUSH_AUDIO_ERR_JSON)
     }))
     .unwrap_or_else(|_| {
         r#"{"state":"error","rms":0.0,"speechActive":false,"vadCommitted":false,"partialText":"","committedText":"","rawText":"","error":"internal panic in nativePushPcm16"}"#
@@ -277,18 +286,22 @@ pub extern "system" fn Java_dev_openhinovoice_ffi_NativeVoiceBridge_nativeFinish
 ) -> jstring {
     let json = catch_unwind(AssertUnwindSafe(|| {
         let Some(id) = jlong_to_handle(handle) else {
-            return serde_json::to_string(&FinishSessionResult::err("invalid engine handle", 0.0))
-                .unwrap_or_default();
+            return serialize_json_or_fallback(
+                &FinishSessionResult::err("invalid engine handle", 0.0),
+                FALLBACK_FINISH_SESSION_ERR_JSON,
+            );
         };
         let engine = match HandleRegistry::global().get(id) {
             Ok(e) => e,
             Err(err) => {
-                return serde_json::to_string(&FinishSessionResult::err(err.to_string(), 0.0))
-                    .unwrap_or_default()
+                return serialize_json_or_fallback(
+                    &FinishSessionResult::err(err.to_string(), 0.0),
+                    FALLBACK_FINISH_SESSION_ERR_JSON,
+                );
             }
         };
         let res = engine.finish_session_structured();
-        serde_json::to_string(&res).unwrap_or_default()
+        serialize_json_or_fallback(&res, FALLBACK_FINISH_SESSION_ERR_JSON)
     }))
     .unwrap_or_else(|_| {
         r#"{"committedText":"","rawText":"","elapsedMs":0.0,"error":"internal panic in nativeFinishSession"}"#
