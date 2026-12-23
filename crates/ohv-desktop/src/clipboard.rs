@@ -254,8 +254,21 @@ pub fn deliver_text(
         let mut pasted = false;
         if auto_paste {
             let injector = ohv_win_io::FastInjector::default();
-            let _report = injector.inject(text);
-            pasted = true;
+            match injector.choose_strategy(text) {
+                ohv_win_io::InjectStrategy::SendInputUnicode => {
+                    let _report = injector.inject(text);
+                    pasted = true;
+                }
+                ohv_win_io::InjectStrategy::ClipboardCtrlV => {
+                    if !copied {
+                        copy_to_clipboard(text)?;
+                        copied = true;
+                    }
+                    std::thread::sleep(Duration::from_millis(40));
+                    crate::wayland_paste::paste_ctrl_v()?;
+                    pasted = true;
+                }
+            }
         }
         return Ok(DeliveryOutcome {
             latency_ms: t0.elapsed().as_secs_f32() * 1000.0,

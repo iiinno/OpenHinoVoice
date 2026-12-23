@@ -6,4 +6,4 @@ pub mod fast_paste;
 
 pub use audio_ring::{PcmRingBuffer, StreamingDownsampler16k};
 pub use context_cache::{ActiveAppContext, AppProfile, ForegroundContextCache};
-pub use fast_paste::{FastInjector, InjectStrategy, InjectionReport};
+pub use fast_paste::{send_ctrl_v, FastInjector, InjectStrategy, InjectionReport};

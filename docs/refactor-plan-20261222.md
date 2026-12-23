@@ -42,10 +42,14 @@
 - [x] 変換中文字列（preedit / marked text）、UTF-16 ↔ UTF-8 境界安全なカーソル移動・選択削除、クリップボード貼付/コピー/切取と状態遷移の純 Rust 単体テストを追加する。
 - [ ] 完了条件: 入力状態遷移の単体テスト通過（CI run `51202086817` / `d645e4e` で `v1 crates test & clippy`・`Build Linux ohv-desktop release binary`・`Real Haas-ja-v1.5 Ternary & Q4 inference smoke`・`Android Kotlin compile & unit tests` が通過、`build-and-test` の `rustfmt` 差分 6 箇所を修正済み）および Linux / Windows での実機日本語 IME 変換確認。
 
-### 第5段階（次期）: `ohv-desktop` 非 Linux スタブ解消と Windows 系統一本化
+### 第5段階: `ohv-desktop` 非 Linux スタブ解消と Windows 系統一本化
 
-- [ ] `crates/ohv-desktop/src/` の `#[cfg(not(target_os = "linux"))]` スタブ 4 ファイル（`tray.rs`, `global_hotkey.rs`, `single_instance.rs`, `wayland_paste.rs` の Windows 貼付代替）を `ohv-win-io` と接続して実装する。
-- [ ] Windows CI で `ohv-desktop` のビルドと必須コア検証（実 Windows クリップボード契約・実 EDIT 貼付回帰）を通す。
+- [x] **第5段階a**: `ohv-win-io` に `send_ctrl_v()`（Win32 `SendInput` による `Ctrl+V` 送出・部分送出時の修飾キー解放・送出件数検証）を追加し、`crates/ohv-desktop/src/wayland_paste.rs` と `clipboard.rs` の Windows 経路を接続した。
+- [x] **第5段階a**: `crates/ohv-desktop/src/single_instance.rs` に Windows 向け単一インスタンス制御（トークン認証付きループバック TCP + `%LOCALAPPDATA%\openhinovoice\instance-v1.port` による `SHOW` / `TOGGLE` / `QUIT` 転送）とプロトコル単体テストを実装した。
+- [x] **第5段階a**: `.github/workflows/ci.yml` に独立ジョブ `windows-v1-check`（`ohv-win-io` テスト + `ohv-desktop` Windows ビルド検査）を追加した。
+- [ ] **第5段階b**: `crates/ohv-desktop/src/tray.rs`（Windows 実装設計: `ohv-win-io` 側へ `Win32_UI_Shell` / `Win32_Graphics_Gdi` を追加し、非表示メッセージウィンドウ + `Shell_NotifyIconW` + 右クリックメニュー `TrackPopupMenu` で `ToggleRecording` / `ShowMainWindow` / `QuitApp` を `DesktopCommand` へ送出、ツールチップ更新と終了時の `NIM_DELETE` を実装）。
+- [ ] **第5段階b**: `crates/ohv-desktop/src/global_hotkey.rs`（Windows 実装設計: `src/hook.rs` の知見を引き継ぎ、`ohv-win-io` 側で `WH_KEYBOARD_LL` または `RegisterHotKey` + メッセージスレッドを実装し、通常ホットキー登録・録音中のみの `Enter` / `Escape` 動的捕捉・`emergency_unbind_recording_hotkeys` の解除経路を提供）。
+- [ ] **第5段階c**: Windows クリップボード書込（`clipboard.rs` の PowerShell 起動）を Win32 ネイティブ（`OpenClipboard` / `SetClipboardData` + 復元契約）へ置き換え、Windows CI で `ohv-desktop` の必須コア検証（実 Windows クリップボード契約・実 EDIT 貼付回帰）を通す。
 - [ ] 旧 `src/`（egui 系統）を凍結し、移行完了後に段階的に撤去する。
 - [ ] 完了条件: Windows 配布物が `ohv-desktop` 単一コアへ切り替わり、全必須コア検証を通過すること。
 

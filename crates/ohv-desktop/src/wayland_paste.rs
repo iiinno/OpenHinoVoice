@@ -427,7 +427,15 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
+mod imp {
+    /// Sends `Ctrl+V` to the currently focused Windows window via `ohv-win-io`.
+    pub fn paste_ctrl_v() -> Result<(), String> {
+        ohv_win_io::send_ctrl_v()
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 mod imp {
     pub fn paste_ctrl_v() -> Result<(), String> {
         Err("not supported on this platform".to_string())
