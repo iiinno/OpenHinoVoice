@@ -61,7 +61,9 @@ fn validate_injected_count(expected: usize, inserted: u32) -> Result<(), String>
     if inserted as usize == expected {
         Ok(())
     } else {
-        Err(format!("Windows SendInput Ctrl+V 失敗 ({inserted}/{expected} イベント)"))
+        Err(format!(
+            "Windows SendInput Ctrl+V 失敗 ({inserted}/{expected} イベント)"
+        ))
     }
 }
 

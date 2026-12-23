@@ -46,7 +46,7 @@
 
 - [x] **第5段階a**: `ohv-win-io` に `send_ctrl_v()`（Win32 `SendInput` による `Ctrl+V` 送出・部分送出時の修飾キー解放・送出件数検証）を追加し、`crates/ohv-desktop/src/wayland_paste.rs` と `clipboard.rs` の Windows 経路を接続した。
 - [x] **第5段階a**: `crates/ohv-desktop/src/single_instance.rs` に Windows 向け単一インスタンス制御（トークン認証付きループバック TCP + `%LOCALAPPDATA%\openhinovoice\instance-v1.port` による `SHOW` / `TOGGLE` / `QUIT` 転送）とプロトコル単体テストを実装した。
-- [x] **第5段階a**: `.github/workflows/ci.yml` に独立ジョブ `windows-v1-check`（`ohv-win-io` テスト + `ohv-desktop` Windows ビルド検査）を追加した。
+- [x] **第5段階a**: `.github/workflows/ci.yml` に独立ジョブ `windows-v1-check`（`ohv-win-io` テスト + `ohv-desktop` Windows ビルド検査）を追加した（CI run `51204179592` / `cedcd36` で `Windows v1 crates check`・`v1 crates test & clippy`・`Build Linux ohv-desktop release binary`・`Real Haas-ja-v1.5 Ternary & Q4 inference smoke`・`Android Kotlin compile & unit tests` が初回通過、`build-and-test` の `rustfmt` 差分 2 箇所を修正済み）。
 - [ ] **第5段階b**: `crates/ohv-desktop/src/tray.rs`（Windows 実装設計: `ohv-win-io` 側へ `Win32_UI_Shell` / `Win32_Graphics_Gdi` を追加し、非表示メッセージウィンドウ + `Shell_NotifyIconW` + 右クリックメニュー `TrackPopupMenu` で `ToggleRecording` / `ShowMainWindow` / `QuitApp` を `DesktopCommand` へ送出、ツールチップ更新と終了時の `NIM_DELETE` を実装）。
 - [ ] **第5段階b**: `crates/ohv-desktop/src/global_hotkey.rs`（Windows 実装設計: `src/hook.rs` の知見を引き継ぎ、`ohv-win-io` 側で `WH_KEYBOARD_LL` または `RegisterHotKey` + メッセージスレッドを実装し、通常ホットキー登録・録音中のみの `Enter` / `Escape` 動的捕捉・`emergency_unbind_recording_hotkeys` の解除経路を提供）。
 - [ ] **第5段階c**: Windows クリップボード書込（`clipboard.rs` の PowerShell 起動）を Win32 ネイティブ（`OpenClipboard` / `SetClipboardData` + 復元契約）へ置き換え、Windows CI で `ohv-desktop` の必須コア検証（実 Windows クリップボード契約・実 EDIT 貼付回帰）を通す。

@@ -324,22 +324,25 @@ pub struct DesktopAppShell {
 impl DesktopAppShell {
     pub fn new(state: DesktopAppState, cx: &mut Context<Self>) -> Self {
         let (url_ph, key_ph, model_ph) = format_field_placeholders(&state.format.provider);
-        let base_url_input = cx.new(|cx| {
-            TextInput::new(state.format.base_url.clone(), url_ph, false, cx)
-        });
-        let api_key_input = cx.new(|cx| {
-            TextInput::new(state.format.api_key.clone(), key_ph, true, cx)
-        });
-        let model_input = cx.new(|cx| {
-            TextInput::new(state.format.model.clone(), model_ph, false, cx)
-        });
+        let base_url_input =
+            cx.new(|cx| TextInput::new(state.format.base_url.clone(), url_ph, false, cx));
+        let api_key_input =
+            cx.new(|cx| TextInput::new(state.format.api_key.clone(), key_ph, true, cx));
+        let model_input =
+            cx.new(|cx| TextInput::new(state.format.model.clone(), model_ph, false, cx));
 
-        let sub_url = cx.subscribe(&base_url_input, |this, _input, event: &TextInputEvent, cx| {
-            this.on_format_input_event(FormatTextField::BaseUrl, event, cx);
-        });
-        let sub_key = cx.subscribe(&api_key_input, |this, _input, event: &TextInputEvent, cx| {
-            this.on_format_input_event(FormatTextField::ApiKey, event, cx);
-        });
+        let sub_url = cx.subscribe(
+            &base_url_input,
+            |this, _input, event: &TextInputEvent, cx| {
+                this.on_format_input_event(FormatTextField::BaseUrl, event, cx);
+            },
+        );
+        let sub_key = cx.subscribe(
+            &api_key_input,
+            |this, _input, event: &TextInputEvent, cx| {
+                this.on_format_input_event(FormatTextField::ApiKey, event, cx);
+            },
+        );
         let sub_model = cx.subscribe(&model_input, |this, _input, event: &TextInputEvent, cx| {
             this.on_format_input_event(FormatTextField::Model, event, cx);
         });
