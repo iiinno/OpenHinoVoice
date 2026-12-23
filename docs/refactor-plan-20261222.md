@@ -60,8 +60,8 @@
 
 ### 第6段階（進行中）: 巨大ファイルの責務分割と `.unwrap()` 削減
 
-- [x] **第6段階a (`ohv-desktop`)**: `crates/ohv-desktop/src/main.rs`（1,449 行）を薄いエントリーポイント（206 行）と `src/app/` 配下 3 モジュール（`state.rs`: 状態遷移・初期状態構築、`backend.rs`: バックエンドワーカー・録音/ASR/貼付オーケストレーション、`runtime.rs`: GPUI イベントループ・ウィンドウ/オーバーレイ制御）へ責務分割し、リリース経路の `.expect()` 2 箇所（Windows プラットフォーム初期化・バックエンドスレッド起動）を明示的 `Result` エラー伝播へ置換、純粋ロジック単体テスト 7 件を追加した。
+- [x] **第6段階a (`ohv-desktop`)**: `crates/ohv-desktop/src/main.rs`（1,449 行）を薄いエントリーポイント（206 行）と `src/app/` 配下 3 モジュール（`state.rs`: 状態遷移・初期状態構築、`backend.rs`: バックエンドワーカー・録音/ASR/貼付オーケストレーション、`runtime.rs`: GPUI イベントループ・ウィンドウ/オーバーレイ制御）へ責務分割し、リリース経路の `.expect()` 2 箇所（Windows プラットフォーム初期化・バックエンドスレッド起動）を明示的 `Result` エラー伝播へ置換、純粋ロジック単体テスト 7 件を追加した（CI run `51227570997` / `1308ede` で `Windows v1 crates check`・`v1 crates test & clippy`・`Build Linux ohv-desktop release binary`・`Real Haas-ja-v1.5 Ternary & Q4 inference smoke`・`Android Kotlin compile & unit tests` が通過、`10b9c9c` で `build-and-test` の `rustfmt` 差分 7 箇所を修正済み）。
 - [ ] **第6段階b (`ohv-haas-ternary`)**: `weights.rs`（6,165 行）・`encoder.rs`（4,606 行）・`decoder.rs` をテンソル読込・量子化デコード・層演算・推論パイプラインの責務単位へ分割する。
-- [ ] **第6段階c (`ohv-mobile-ffi`)**: `lib.rs`（2,012 行）を JNI/C-ABI 境界・セッション管理・音声前処理・推論呼び出しへ分割する。
+- [x] **第6段階c (`ohv-mobile-ffi`)**: `crates/ohv-mobile-ffi/src/lib.rs`（2,012 行）を薄いファサード・再エクスポート + テスト（392 行、非テスト部 47 行）と 4 モジュール（`types.rs`: 407 行、`audio.rs`: 239 行、`engine.rs`: 869 行、`c_abi.rs`: 292 行）へ責務分割した。公開 C-ABI 11 シンボル・JNI 12 シンボルと振る舞いを維持しつつ、C-ABI / JNI 境界の JSON シリアライズ失敗時 `.unwrap_or_default()` 計 20 箇所をフォールバックエラー JSON 返却（`serialize_json_or_fallback`）へ置換し、境界値・異常入力の純粋ロジック単体テスト 5 件を追加した（非テスト部の `.unwrap()` / `.expect()` は 0 件を維持）。
 - [ ] **第6段階d (エラー処理・品質)**: 残存クレートのリリースパス上の `.unwrap()` を明示的エラー伝播へ置き換え、clippy 警告ゼロを拡大する。
 - [ ] 完了条件: 分割前後で全単体テスト・実モデルスモーク出力が 100% 一致すること。
