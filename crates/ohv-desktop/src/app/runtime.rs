@@ -356,8 +356,17 @@ mod tests {
 
     #[test]
     fn poll_interval_switches_between_active_and_idle() {
-        assert_eq!(poll_interval_for_state(false, false), Duration::from_millis(50));
-        assert_eq!(poll_interval_for_state(true, false), Duration::from_millis(16));
-        assert_eq!(poll_interval_for_state(false, true), Duration::from_millis(16));
+        assert_eq!(
+            poll_interval_for_state(false, false),
+            Duration::from_millis(50)
+        );
+        assert_eq!(
+            poll_interval_for_state(true, false),
+            Duration::from_millis(16)
+        );
+        assert_eq!(
+            poll_interval_for_state(false, true),
+            Duration::from_millis(16)
+        );
     }
 }

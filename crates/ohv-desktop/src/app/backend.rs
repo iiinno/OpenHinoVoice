@@ -282,7 +282,9 @@ impl BackendWorker {
             let snap = self.session.recorded_pcm_snapshot(16_000 * 60);
             let model_id = self.session.config().active_model_id.clone();
             let models_dir = self.session.paths().models_dir.clone();
-            let res = self.asr_mgr.transcribe_partial_streaming(&model_id, &models_dir, &snap);
+            let res = self
+                .asr_mgr
+                .transcribe_partial_streaming(&model_id, &models_dir, &snap);
             if let Ok(partial) = res {
                 self.last_asr_used = Some(Instant::now());
                 let txt = partial.raw_text.trim().to_string();
@@ -367,7 +369,9 @@ impl BackendWorker {
             }
             DesktopCommand::SelectInputDevice(dev) => {
                 let _ = self.session.select_input_device(&dev);
-                let _ = self.ui_tx.send(BackendUpdate::SelectedDeviceChanged(dev.clone()));
+                let _ = self
+                    .ui_tx
+                    .send(BackendUpdate::SelectedDeviceChanged(dev.clone()));
                 let _ = self.ui_tx.send(BackendUpdate::Notice {
                     message: format!("入力デバイスを「{dev}」に変更しました"),
                     is_error: false,
@@ -379,7 +383,9 @@ impl BackendWorker {
             }
             DesktopCommand::SelectModel(model_id) => match self.session.select_model(&model_id) {
                 Ok(valid_id) => {
-                    let _ = self.ui_tx.send(BackendUpdate::ActiveModelChanged(valid_id.clone()));
+                    let _ = self
+                        .ui_tx
+                        .send(BackendUpdate::ActiveModelChanged(valid_id.clone()));
                     let _ = self.ui_tx.send(BackendUpdate::Notice {
                         message: format!("アクティブモデルを {valid_id} に切り替えました"),
                         is_error: false,
@@ -544,7 +550,10 @@ impl BackendWorker {
             return;
         };
         let already_running = {
-            let mut guard = self.in_flight_downloads.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self
+                .in_flight_downloads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             !guard.insert(model_id.clone())
         };
         if already_running {
@@ -574,9 +583,7 @@ impl BackendWorker {
                 let mut guard = tracker.lock().unwrap_or_else(|e| e.into_inner());
                 guard.remove(&id_owned);
             }
-            let _ = dl_tx.send(BackendUpdate::DownloadFinished {
-                model_id: id_owned,
-            });
+            let _ = dl_tx.send(BackendUpdate::DownloadFinished { model_id: id_owned });
             let cards = scan_model_cards(&dl_paths.models_dir);
             let _ = dl_tx.send(BackendUpdate::ModelsRefreshed(cards));
             match res {
@@ -719,7 +726,15 @@ mod tests {
     fn toggle_debounce_respects_window() {
         let t0 = Instant::now();
         assert!(!is_within_debounce(None, t0, 300));
-        assert!(is_within_debounce(Some(t0), t0 + Duration::from_millis(150), 300));
-        assert!(!is_within_debounce(Some(t0), t0 + Duration::from_millis(300), 300));
+        assert!(is_within_debounce(
+            Some(t0),
+            t0 + Duration::from_millis(150),
+            300
+        ));
+        assert!(!is_within_debounce(
+            Some(t0),
+            t0 + Duration::from_millis(300),
+            300
+        ));
     }
 }
