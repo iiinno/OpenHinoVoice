@@ -54,14 +54,14 @@
 - [x] **第5段階b**: `crates/ohv-win-io/src/win_tray.rs` と `crates/ohv-desktop/src/tray.rs` に Windows システムトレイ実装（非表示メッセージウィンドウ + `Shell_NotifyIconW` + 右クリック `TrackPopupMenu`、`TaskbarCreated` 再登録、ツールチップ更新、終了時 `NIM_DELETE`、`ToggleRecording` / `ShowMainWindow` / `QuitApp` 送出、UTF-16・メニュー・マウス判定の単体テスト）を追加した。
 - [x] **第5段階b**: `crates/ohv-win-io/src/win_hotkey.rs` と `crates/ohv-desktop/src/global_hotkey.rs` に Windows グローバルホットキー実装（`RegisterHotKey` + 専用メッセージスレッド、通常ホットキー登録・更新、録音中のみの `Enter` / `Escape` 動的捕捉、`emergency_unbind_recording_hotkeys`、キー文字列パーサ・デバウンサの単体テスト）を追加した（CI run `51206321227` の `Win32_Graphics_Gdi` feature 欠落・`unused_assignments` 警告・`rustfmt` 差分 5 箇所を修正済み）。
 - [x] **第5段階c（クリップボードネイティブ化）**: `crates/ohv-win-io/src/win_clipboard.rs` を追加し、`OpenClipboard` / `EmptyClipboard` / `SetClipboardData` / `GetClipboardData` / `GetClipboardSequenceNumber` による Win32 ネイティブ読み書きとシーケンス番号ベースの復元契約・UTF-16 変換単体テスト・Windows 実クリップボード契約テストを実装。`crates/ohv-desktop/src/clipboard.rs` の Windows PowerShell 起動を置換し、`auto_paste` 単独時はスナップショット取得→貼付→未変更時復元を行うよう接続した（CI run `51209200282` / `a8695c9` で全 6 ジョブ green を確認）。
-- [x] **第5段階d（原理的 Windows 実 EDIT 貼付回帰・CI 検証強化）**: `crates/ohv-win-io/src/win_edit_e2e.rs`（専用 UI スレッド上のトップレベル + `EDIT` コントロール、`AttachThreadInput` 併用フォーカス取得、`write_clipboard_text_with_snapshot` → `send_ctrl_v()` → 固定 `sleep` なし期限付き `WM_GETTEXT` ポーリング → `restore_clipboard_if_unchanged` / 外部変更時 `SkippedChanged` 検証、テスト間クリップボード直列化ガード）を追加し、`.github/workflows/ci.yml` の `windows-v1-check` に 0 件実行防止・EDIT E2E 通過確認・`ohv-desktop --lib` テスト・`--all-targets` コンパイル検査を追加した（GitHub Actions CI 実行待ち）。
+- [x] **第5段階d（原理的 Windows 実 EDIT 貼付回帰・CI 検証強化）**: `crates/ohv-win-io/src/win_edit_e2e.rs`（専用 UI スレッド上のトップレベル + `EDIT` コントロール、`AttachThreadInput` 併用フォーカス取得、`write_clipboard_text_with_snapshot` → `send_ctrl_v()` → 固定 `sleep` なし期限付き `WM_GETTEXT` ポーリング → `restore_clipboard_if_unchanged` / 外部変更時 `SkippedChanged` 検証、テスト間クリップボード直列化ガード）を追加し、`.github/workflows/ci.yml` の `windows-v1-check` に 0 件実行防止・EDIT E2E 通過確認・`ohv-desktop --lib` テスト・`--all-targets` コンパイル検査を追加した（CI run `51216520295` / `2c08909` で `Windows v1 crates check`・`v1 crates test & clippy`・`Real Haas-ja-v1.5`・`Android` 通過、`bd2bc3b` で `win_edit_e2e.rs` の `rustfmt` 差分 2 箇所を修正し CI run `51217252478` で全 6 ジョブ green）。
 - [ ] 旧 `src/`（egui 系統）を凍結し、移行完了後に段階的に撤去する。
 - [ ] 完了条件: Windows 配布物が `ohv-desktop` 単一コアへ切り替わり、全必須コア検証を通過すること。
 
-### 第6段階（次期）: 巨大ファイルの責務分割計画と `.unwrap()` 削減
+### 第6段階（進行中）: 巨大ファイルの責務分割と `.unwrap()` 削減
 
-- [ ] **6a (`ohv-haas-ternary`)**: `weights.rs`（6,165 行）・`encoder.rs`（4,606 行）・`decoder.rs` をテンソル読込・量子化デコード・層演算・推論パイプラインの責務単位へ分割する。
-- [ ] **6b (`ohv-mobile-ffi`)**: `lib.rs`（2,012 行）を JNI/C-ABI 境界・セッション管理・音声前処理・推論呼び出しへ分割する。
-- [ ] **6c (`ohv-desktop`)**: `main.rs` を状態管理・イベント配線・UI アクションハンドラへ分割する。
-- [ ] **6d (エラー処理・品質)**: リリースパス上の `.unwrap()` を明示的エラー伝播へ置き換え、clippy 警告ゼロを拡大する。
+- [x] **第6段階a (`ohv-desktop`)**: `crates/ohv-desktop/src/main.rs`（1,449 行）を薄いエントリーポイント（206 行）と `src/app/` 配下 3 モジュール（`state.rs`: 状態遷移・初期状態構築、`backend.rs`: バックエンドワーカー・録音/ASR/貼付オーケストレーション、`runtime.rs`: GPUI イベントループ・ウィンドウ/オーバーレイ制御）へ責務分割し、リリース経路の `.expect()` 2 箇所（Windows プラットフォーム初期化・バックエンドスレッド起動）を明示的 `Result` エラー伝播へ置換、純粋ロジック単体テスト 7 件を追加した。
+- [ ] **第6段階b (`ohv-haas-ternary`)**: `weights.rs`（6,165 行）・`encoder.rs`（4,606 行）・`decoder.rs` をテンソル読込・量子化デコード・層演算・推論パイプラインの責務単位へ分割する。
+- [ ] **第6段階c (`ohv-mobile-ffi`)**: `lib.rs`（2,012 行）を JNI/C-ABI 境界・セッション管理・音声前処理・推論呼び出しへ分割する。
+- [ ] **第6段階d (エラー処理・品質)**: 残存クレートのリリースパス上の `.unwrap()` を明示的エラー伝播へ置き換え、clippy 警告ゼロを拡大する。
 - [ ] 完了条件: 分割前後で全単体テスト・実モデルスモーク出力が 100% 一致すること。
