@@ -338,7 +338,47 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
+mod imp {
+    use std::sync::mpsc::Sender;
+
+    use ohv_ui_app::DesktopCommand;
+    use ohv_win_io::{WinTrayEvent, WinTrayHandle};
+
+    pub struct TrayHandle {
+        inner: WinTrayHandle,
+    }
+
+    impl TrayHandle {
+        pub fn start(cmd_tx: Sender<DesktopCommand>, initial_hotkey: &str) -> Self {
+            let inner = WinTrayHandle::start(
+                move |event| {
+                    let cmd = match event {
+                        WinTrayEvent::ToggleRecording => DesktopCommand::ToggleRecording,
+                        WinTrayEvent::ShowMainWindow => DesktopCommand::ShowMainWindow,
+                        WinTrayEvent::QuitApp => DesktopCommand::QuitApp,
+                    };
+                    let _ = cmd_tx.send(cmd);
+                },
+                initial_hotkey,
+            );
+            if inner.is_active() {
+                eprintln!("[ohv-tray] Windows Shell_NotifyIconW registered");
+            }
+            Self { inner }
+        }
+
+        pub fn is_active(&self) -> bool {
+            self.inner.is_active()
+        }
+
+        pub fn set_status(&self, tooltip: &str, is_recording: bool) {
+            self.inner.set_status(tooltip, is_recording);
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 mod imp {
     use ohv_ui_app::DesktopCommand;
     use std::sync::mpsc::Sender;

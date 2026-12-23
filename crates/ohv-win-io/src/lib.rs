@@ -3,7 +3,22 @@
 pub mod audio_ring;
 pub mod context_cache;
 pub mod fast_paste;
+pub mod win_hotkey;
+pub mod win_tray;
 
 pub use audio_ring::{PcmRingBuffer, StreamingDownsampler16k};
 pub use context_cache::{ActiveAppContext, AppProfile, ForegroundContextCache};
 pub use fast_paste::{send_ctrl_v, FastInjector, InjectStrategy, InjectionReport};
+pub use win_hotkey::{
+    parse_hotkey_to_win_key, WinHotkey, WinHotkeyDebouncer, WinHotkeyEvent, HOTKEY_ID_CANCEL,
+    HOTKEY_ID_FINISH, HOTKEY_ID_TOGGLE, WIN_MOD_ALT, WIN_MOD_CONTROL, WIN_MOD_NOREPEAT,
+    WIN_MOD_SHIFT, WIN_MOD_WIN,
+};
+#[cfg(target_os = "windows")]
+pub use win_hotkey::{emergency_unbind_recording_hotkeys, WinHotkeyManager};
+#[cfg(target_os = "windows")]
+pub use win_tray::WinTrayHandle;
+pub use win_tray::{
+    encode_tooltip_utf16, menu_command_to_event, toggle_menu_label, tray_mouse_event_action,
+    TrayMouseAction, WinTrayEvent,
+};
