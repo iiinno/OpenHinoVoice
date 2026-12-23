@@ -361,6 +361,14 @@ pub fn restore_clipboard_if_unchanged(
     Err("Windows ネイティブクリップボードは Windows 専用です".to_string())
 }
 
+#[cfg(all(test, target_os = "windows"))]
+pub(crate) fn clipboard_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,6 +414,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn win32_clipboard_write_read_and_restore_contract() {
+        let _lock = clipboard_test_guard();
         let original = "ohv-win-io-original-元のテキスト";
         let replacement = "ohv-win-io-replacement-貼り付けテキスト";
         let external = "ohv-win-io-external-外部更新";
