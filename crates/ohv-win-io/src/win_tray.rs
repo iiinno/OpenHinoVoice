@@ -182,7 +182,15 @@ mod imp {
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let _ = SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, None);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            None,
+        );
         let _ = DestroyMenu(menu);
         menu_command_to_event(cmd.0 as usize)
     }
@@ -438,14 +446,29 @@ mod tests {
     fn menu_and_mouse_mappings_match_expected_events() {
         assert_eq!(toggle_menu_label(false), "音声入力を開始");
         assert_eq!(toggle_menu_label(true), "録音を確定して文字起こし");
-        assert_eq!(menu_command_to_event(CMD_TOGGLE), Some(WinTrayEvent::ToggleRecording));
-        assert_eq!(menu_command_to_event(CMD_SHOW), Some(WinTrayEvent::ShowMainWindow));
+        assert_eq!(
+            menu_command_to_event(CMD_TOGGLE),
+            Some(WinTrayEvent::ToggleRecording)
+        );
+        assert_eq!(
+            menu_command_to_event(CMD_SHOW),
+            Some(WinTrayEvent::ShowMainWindow)
+        );
         assert_eq!(menu_command_to_event(CMD_QUIT), Some(WinTrayEvent::QuitApp));
         assert_eq!(menu_command_to_event(9999), None);
 
-        assert_eq!(tray_mouse_event_action(WM_LBUTTONUP_RAW), TrayMouseAction::ShowMainWindow);
-        assert_eq!(tray_mouse_event_action(WM_MBUTTONUP_RAW), TrayMouseAction::ToggleRecording);
-        assert_eq!(tray_mouse_event_action(WM_RBUTTONUP_RAW), TrayMouseAction::ShowContextMenu);
+        assert_eq!(
+            tray_mouse_event_action(WM_LBUTTONUP_RAW),
+            TrayMouseAction::ShowMainWindow
+        );
+        assert_eq!(
+            tray_mouse_event_action(WM_MBUTTONUP_RAW),
+            TrayMouseAction::ToggleRecording
+        );
+        assert_eq!(
+            tray_mouse_event_action(WM_RBUTTONUP_RAW),
+            TrayMouseAction::ShowContextMenu
+        );
         assert_eq!(tray_mouse_event_action(0), TrayMouseAction::Ignore);
     }
 }
