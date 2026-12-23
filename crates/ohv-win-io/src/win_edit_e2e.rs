@@ -79,7 +79,12 @@ fn focus_window_with_retry(
                 }
             }
             let _ = SetFocus(edit);
-            SendMessageW(edit, EM_SETSEL, WPARAM(caret_utf16), LPARAM(caret_utf16 as isize));
+            SendMessageW(
+                edit,
+                EM_SETSEL,
+                WPARAM(caret_utf16),
+                LPARAM(caret_utf16 as isize),
+            );
             if GetForegroundWindow() == top {
                 return Ok(());
             }
@@ -267,7 +272,10 @@ fn win32_edit_ctrl_v_paste_japanese_and_restore_clipboard() {
 
     write_clipboard_text(original).expect("seed original clipboard");
     let window = TestEditWindow::spawn("前置き:").expect("spawn isolated EDIT target");
-    assert_eq!(window.read_text().expect("read initial EDIT text"), "前置き:");
+    assert_eq!(
+        window.read_text().expect("read initial EDIT text"),
+        "前置き:"
+    );
 
     let (snapshot, receipt) =
         write_clipboard_text_with_snapshot(pasted).expect("write pasted text with snapshot");
