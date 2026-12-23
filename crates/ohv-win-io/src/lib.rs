@@ -16,13 +16,13 @@ pub use win_clipboard::{
     write_clipboard_text_with_snapshot, ClipboardTextSnapshot, ClipboardWriteReceipt,
     RestoreOutcome, CF_UNICODETEXT_FORMAT, CLIPBOARD_PASTE_SETTLE_MS, CLIPBOARD_RESTORE_DELAY_MS,
 };
+#[cfg(target_os = "windows")]
+pub use win_hotkey::{emergency_unbind_recording_hotkeys, WinHotkeyManager};
 pub use win_hotkey::{
     parse_hotkey_to_win_key, WinHotkey, WinHotkeyDebouncer, WinHotkeyEvent, HOTKEY_ID_CANCEL,
     HOTKEY_ID_FINISH, HOTKEY_ID_TOGGLE, WIN_MOD_ALT, WIN_MOD_CONTROL, WIN_MOD_NOREPEAT,
     WIN_MOD_SHIFT, WIN_MOD_WIN,
 };
-#[cfg(target_os = "windows")]
-pub use win_hotkey::{emergency_unbind_recording_hotkeys, WinHotkeyManager};
 #[cfg(target_os = "windows")]
 pub use win_tray::WinTrayHandle;
 pub use win_tray::{
