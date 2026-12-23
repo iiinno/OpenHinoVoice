@@ -212,6 +212,9 @@ jobs:
     name: Windows v1 crates check (ohv-win-io & ohv-desktop)
     runs-on: windows-latest
     timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v4
         with:
@@ -220,10 +223,36 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - name: Run ohv-win-io tests on Windows
-        run: cargo test -p ohv-win-io --locked --lib
-      - name: Check ohv-desktop compilation on Windows
-        run: cargo check -p ohv-desktop --locked
+      - name: Run ohv-win-io tests and verify EDIT paste E2E on Windows
+        run: |
+          New-Item -ItemType Directory -Force -Path target/qa/windows-v1 | Out-Null
+          cargo test -p ohv-win-io --locked --lib -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath target/qa/windows-v1/ohv-win-io.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $log = Get-Content target/qa/windows-v1/ohv-win-io.log -Raw
+          if ($log -notmatch 'test result: ok\. ([1-9]\d*) passed; 0 failed') {
+            throw 'ohv-win-io tests did not execute at least 1 passing test (0 passed is rejected).'
+          }
+          foreach ($required in @(
+            'win_edit_e2e::win32_edit_ctrl_v_paste_japanese_and_restore_clipboard ... ok',
+            'win_edit_e2e::win32_edit_paste_skips_restore_when_clipboard_changed_externally ... ok'
+          )) {
+            if (-not $log.Contains($required)) {
+              throw "Required Windows EDIT E2E regression did not pass: $required"
+            }
+          }
+      - name: Run ohv-desktop library unit tests on Windows
+        run: |
+          New-Item -ItemType Directory -Force -Path target/qa/windows-v1 | Out-Null
+          cargo test -p ohv-desktop --locked --lib --no-fail-fast -- --nocapture 2>&1 | Tee-Object -FilePath target/qa/windows-v1/ohv-desktop-lib.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $log = Get-Content target/qa/windows-v1/ohv-desktop-lib.log -Raw
+          if ($log -notmatch 'test result: ok\. ([1-9]\d*) passed; 0 failed') {
+            throw 'ohv-desktop --lib tests did not execute at least 1 passing test (0 passed is rejected).'
+          }
+      - name: Check ohv-desktop all targets compilation on Windows
+        run: |
+          cargo check -p ohv-desktop --all-targets --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   android-check:
     name: Android Kotlin compile & unit tests
