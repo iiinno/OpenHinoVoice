@@ -8,6 +8,10 @@
 - 新機能追加より先に「壊れたら CI で止まる状態」「配布物と文書の一致」「バックエンド実装済み設定の UI 露出」「全 OS 単一コア化」を段階的に確立する。
 - Rust のビルド・テスト・clippy・release 生成はすべて GitHub Actions CI で実行し、ローカル PC では実行しない（`AGENTS.md` 準拠）。
 - 1 段階 = 1 つの検証可能な変更単位として細かくコミットし、各段階の完了ごとに本ファイルのチェックリストを更新する。
+- **原理的テスト運用方針（第5段階d 以降必須）**:
+  - **境界分離**: テスト単位で状態・一時領域・ウィンドウを分離し、他テストや利用者環境へ依存しない。
+  - **期限付き観測待ち**: 固定 `sleep` での完了推定を排し、EDIT 本文・クリップボードシーケンス番号・完了通知などの実際の観測結果を期限付きで待つ。
+  - **0 件実行防止**: テスト 0 件実行や黙殺スキップを許さず、CI ログで 1 件以上の実行・通過を明示検証する。
 
 ## 段階別計画と進捗チェックリスト
 
@@ -49,13 +53,15 @@
 - [x] **第5段階a**: `.github/workflows/ci.yml` に独立ジョブ `windows-v1-check`（`ohv-win-io` テスト + `ohv-desktop` Windows ビルド検査）を追加した（CI run `51204179592` / `cedcd36` で `Windows v1 crates check`・`v1 crates test & clippy`・`Build Linux ohv-desktop release binary`・`Real Haas-ja-v1.5 Ternary & Q4 inference smoke`・`Android Kotlin compile & unit tests` が初回通過、`build-and-test` の `rustfmt` 差分 2 箇所を修正済み）。
 - [x] **第5段階b**: `crates/ohv-win-io/src/win_tray.rs` と `crates/ohv-desktop/src/tray.rs` に Windows システムトレイ実装（非表示メッセージウィンドウ + `Shell_NotifyIconW` + 右クリック `TrackPopupMenu`、`TaskbarCreated` 再登録、ツールチップ更新、終了時 `NIM_DELETE`、`ToggleRecording` / `ShowMainWindow` / `QuitApp` 送出、UTF-16・メニュー・マウス判定の単体テスト）を追加した。
 - [x] **第5段階b**: `crates/ohv-win-io/src/win_hotkey.rs` と `crates/ohv-desktop/src/global_hotkey.rs` に Windows グローバルホットキー実装（`RegisterHotKey` + 専用メッセージスレッド、通常ホットキー登録・更新、録音中のみの `Enter` / `Escape` 動的捕捉、`emergency_unbind_recording_hotkeys`、キー文字列パーサ・デバウンサの単体テスト）を追加した（CI run `51206321227` の `Win32_Graphics_Gdi` feature 欠落・`unused_assignments` 警告・`rustfmt` 差分 5 箇所を修正済み）。
-- [x] **第5段階c（クリップボードネイティブ化）**: `crates/ohv-win-io/src/win_clipboard.rs` を追加し、`OpenClipboard` / `EmptyClipboard` / `SetClipboardData` / `GetClipboardData` / `GetClipboardSequenceNumber` による Win32 ネイティブ読み書きとシーケンス番号ベースの復元契約・UTF-16 変換単体テスト・Windows 実クリップボード契約テストを実装。`crates/ohv-desktop/src/clipboard.rs` の Windows PowerShell 起動を置換し、`auto_paste` 単独時はスナップショット取得→貼付→未変更時復元を行うよう接続した。
-- [ ] **第5段階c（残）**: Windows CI で `ohv-desktop` の必須コア検証（実 EDIT 貼付回帰）を通す。
+- [x] **第5段階c（クリップボードネイティブ化）**: `crates/ohv-win-io/src/win_clipboard.rs` を追加し、`OpenClipboard` / `EmptyClipboard` / `SetClipboardData` / `GetClipboardData` / `GetClipboardSequenceNumber` による Win32 ネイティブ読み書きとシーケンス番号ベースの復元契約・UTF-16 変換単体テスト・Windows 実クリップボード契約テストを実装。`crates/ohv-desktop/src/clipboard.rs` の Windows PowerShell 起動を置換し、`auto_paste` 単独時はスナップショット取得→貼付→未変更時復元を行うよう接続した（CI run `51209200282` / `a8695c9` で全 6 ジョブ green を確認）。
+- [ ] **第5段階d（原理的 Windows 実 EDIT 貼付回帰・CI 検証強化）**: `ohv-win-io` に専用トップレベル + `EDIT` コントロールを用いた決定論的な Windows 実 EDIT 貼付回帰テスト（`write_clipboard_text_with_snapshot` → `send_ctrl_v()` → 固定 `sleep` なし期限付き `WM_GETTEXT` ポーリング → `restore_clipboard_if_unchanged` / 外部変更時 `SkippedChanged` 検証）を追加し、`.github/workflows/ci.yml` の `windows-v1-check` で 0 件実行防止（1 件以上の通過検証）と `ohv-desktop` の Windows テスト・全ターゲットコンパイル検証を強化する。
 - [ ] 旧 `src/`（egui 系統）を凍結し、移行完了後に段階的に撤去する。
 - [ ] 完了条件: Windows 配布物が `ohv-desktop` 単一コアへ切り替わり、全必須コア検証を通過すること。
 
-### 第6段階（次期）: 巨大ファイルの責務分割と `.unwrap()` 削減
+### 第6段階（次期）: 巨大ファイルの責務分割計画と `.unwrap()` 削減
 
-- [ ] 1,000 行超の主要ファイル（`ohv-haas-ternary/src/weights.rs` 6,165 行、`encoder.rs` 4,606 行、`decoder.rs`、`ohv-mobile-ffi/src/lib.rs` 2,012 行、`ohv-desktop/src/main.rs`）を責務単位のモジュールへ分割する。
-- [ ] リリースパス上の `.unwrap()` を明示的エラー伝播へ置き換え、clippy 警告ゼロを拡大する。
+- [ ] **6a (`ohv-haas-ternary`)**: `weights.rs`（6,165 行）・`encoder.rs`（4,606 行）・`decoder.rs` をテンソル読込・量子化デコード・層演算・推論パイプラインの責務単位へ分割する。
+- [ ] **6b (`ohv-mobile-ffi`)**: `lib.rs`（2,012 行）を JNI/C-ABI 境界・セッション管理・音声前処理・推論呼び出しへ分割する。
+- [ ] **6c (`ohv-desktop`)**: `main.rs` を状態管理・イベント配線・UI アクションハンドラへ分割する。
+- [ ] **6d (エラー処理・品質)**: リリースパス上の `.unwrap()` を明示的エラー伝播へ置き換え、clippy 警告ゼロを拡大する。
 - [ ] 完了条件: 分割前後で全単体テスト・実モデルスモーク出力が 100% 一致すること。
