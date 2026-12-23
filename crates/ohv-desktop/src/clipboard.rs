@@ -9,7 +9,7 @@ pub struct DeliveryOutcome {
     pub pasted: bool,
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(target_os = "linux")]
 fn wait_with_timeout(
     child: &mut std::process::Child,
     timeout: Duration,
@@ -196,37 +196,8 @@ pub fn save_recovery_text(text: &str) {
 
 #[cfg(target_os = "windows")]
 pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    // Pure clipboard write (UTF-8) — never injects Ctrl+V into the focused window.
-    let mut child = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; [Console]::In.ReadToEnd() | Set-Clipboard",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Windows クリップボード起動に失敗: {e}"))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(text.as_bytes())
-            .map_err(|e| format!("Windows クリップボード書込に失敗: {e}"))?;
-    }
-    let status = wait_with_timeout(&mut child, Duration::from_secs(3))
-        .map_err(|e| format!("Windows クリップボード設定に失敗: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("Windows クリップボード設定に失敗 (exit={status})"))
-    }
+    // Pure Win32 CF_UNICODETEXT write — never spawns PowerShell or injects Ctrl+V.
+    ohv_win_io::write_clipboard_text(text).map(|_| ())
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
@@ -260,13 +231,26 @@ pub fn deliver_text(
                     pasted = true;
                 }
                 ohv_win_io::InjectStrategy::ClipboardCtrlV => {
-                    if !copied {
-                        copy_to_clipboard(text)?;
-                        copied = true;
+                    if copied {
+                        std::thread::sleep(Duration::from_millis(
+                            ohv_win_io::CLIPBOARD_PASTE_SETTLE_MS,
+                        ));
+                        crate::wayland_paste::paste_ctrl_v()?;
+                        pasted = true;
+                    } else {
+                        let (snapshot, receipt) =
+                            ohv_win_io::write_clipboard_text_with_snapshot(text)?;
+                        std::thread::sleep(Duration::from_millis(
+                            ohv_win_io::CLIPBOARD_PASTE_SETTLE_MS,
+                        ));
+                        let paste_res = crate::wayland_paste::paste_ctrl_v();
+                        std::thread::sleep(Duration::from_millis(
+                            ohv_win_io::CLIPBOARD_RESTORE_DELAY_MS,
+                        ));
+                        let _ = ohv_win_io::restore_clipboard_if_unchanged(&snapshot, &receipt);
+                        paste_res?;
+                        pasted = true;
                     }
-                    std::thread::sleep(Duration::from_millis(40));
-                    crate::wayland_paste::paste_ctrl_v()?;
-                    pasted = true;
                 }
             }
         }
