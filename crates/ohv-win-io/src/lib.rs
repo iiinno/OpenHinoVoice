@@ -4,6 +4,8 @@ pub mod audio_ring;
 pub mod context_cache;
 pub mod fast_paste;
 pub mod win_clipboard;
+#[cfg(all(test, target_os = "windows"))]
+mod win_edit_e2e;
 pub mod win_hotkey;
 pub mod win_tray;
 
