@@ -260,7 +260,6 @@ mod imp {
                                         ControlMsg::UpdateToggle { hotkey, reply } => {
                                             if toggle_registered {
                                                 let _ = UnregisterHotKey(None, HOTKEY_ID_TOGGLE);
-                                                toggle_registered = false;
                                             }
                                             let mods = HOT_KEY_MODIFIERS(
                                                 hotkey.modifiers | WIN_MOD_NOREPEAT,
@@ -368,12 +367,8 @@ mod imp {
             };
             if tx.send(ControlMsg::SetRecordingActive(active)).is_ok() {
                 unsafe {
-                    let _ = PostThreadMessageW(
-                        self.thread_id,
-                        WM_HOTKEY_CONTROL,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
+                    let _ =
+                        PostThreadMessageW(self.thread_id, WM_HOTKEY_CONTROL, WPARAM(0), LPARAM(0));
                 }
                 self.recording_hotkeys_active = active;
             }
@@ -468,10 +463,25 @@ mod tests {
         let mut d = WinHotkeyDebouncer::default();
         let t0 = Instant::now();
         assert!(d.should_accept(WinHotkeyEvent::ToggleRecording, t0));
-        assert!(!d.should_accept(WinHotkeyEvent::ToggleRecording, t0 + Duration::from_millis(50)));
-        assert!(d.should_accept(WinHotkeyEvent::CancelRecording, t0 + Duration::from_millis(20)));
-        assert!(d.should_accept(WinHotkeyEvent::StopAndRecognize, t0 + Duration::from_millis(30)));
-        assert!(!d.should_accept(WinHotkeyEvent::CancelRecording, t0 + Duration::from_millis(80)));
-        assert!(d.should_accept(WinHotkeyEvent::ToggleRecording, t0 + Duration::from_millis(150)));
+        assert!(!d.should_accept(
+            WinHotkeyEvent::ToggleRecording,
+            t0 + Duration::from_millis(50)
+        ));
+        assert!(d.should_accept(
+            WinHotkeyEvent::CancelRecording,
+            t0 + Duration::from_millis(20)
+        ));
+        assert!(d.should_accept(
+            WinHotkeyEvent::StopAndRecognize,
+            t0 + Duration::from_millis(30)
+        ));
+        assert!(!d.should_accept(
+            WinHotkeyEvent::CancelRecording,
+            t0 + Duration::from_millis(80)
+        ));
+        assert!(d.should_accept(
+            WinHotkeyEvent::ToggleRecording,
+            t0 + Duration::from_millis(150)
+        ));
     }
 }
