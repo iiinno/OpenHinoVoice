@@ -1,0 +1,76 @@
+---
+import Link from './Link.astro';
+
+interface Props {
+  label: string;
+}
+
+const { label } = Astro.props;
+const nodes = [
+  ['音声波形'],
+  ['3値量子化モデル', '（166.5 MB）'],
+  ['LUT演算', '（AVX2 / NEON）'],
+  ['整形', '（0.1 ms 未満）'],
+  ['アプリへ入力'],
+];
+
+const wave = [20, 44, 28, 60, 36, 52, 24];
+// 重みの3値 (-1 / 0 / +1) を3色の点で表す
+const weights = [1, 0, -1, 1, 0, -1, 1, 0, 1, 0, 0, -1, -1, 1, 0, 1];
+const weightFill: Record<number, string> = { [-1]: '#2B1B1C', 0: '#FFFFFF', 1: '#BC002D' };
+const petals = (count: number, radius: number, depth: number) =>
+  `M${Array.from({ length: 120 }, (_, k) => {
+    const a = (k * Math.PI) / 60;
+    const r = radius + depth * Math.cos(count * a);
+    return `${(r * Math.cos(a)).toFixed(1)} ${(r * Math.sin(a)).toFixed(1)}`;
+  }).join('L')}z`;
+---
+
+<div class="pipeline" role="img" aria-label={label}>
+  {nodes.map((lines, i) => (
+    <div class="node" style={`--i:${i}`}>
+      <svg class="icon" viewBox="-62 -62 124 124" aria-hidden="true">
+        {i === 0 && (
+          <>
+            <circle r="60" fill="#BC002D" />
+            {wave.map((h, k) => <rect x={k * 11 - 36.5} y={-h / 2} width="7" height={h} rx="3.500" fill="#FFFFFF" />)}
+          </>
+        )}
+        {i === 1 && (
+          <>
+            <path d={petals(8, 57, 3)} fill="#FFD9D9" />
+            {weights.map((w, k) => <circle cx={(k % 4) * 19 - 28.5} cy={Math.floor(k / 4) * 19 - 28.5} r="7" fill={weightFill[w]} />)}
+          </>
+        )}
+        {i === 2 && (
+          <>
+            <rect x="-58" y="-58" width="116" height="116" rx="36" fill="#FFD9D9" />
+            {[0, 1, 2].map((r) => [0, 1, 2].map((c) => (
+              <rect x={c * 25 - 36} y={r * 25 - 36} width="22" height="22" rx="7" fill={r === 1 && c === 2 ? '#BC002D' : r === 1 || c === 2 ? '#FFB3B5' : '#FFFFFF'} />
+            )))}
+          </>
+        )}
+        {i === 3 && (
+          <>
+            <path d={petals(4, 56, 5)} fill="#FFD9D9" />
+            <rect x="-35" y="-27" width="28" height="16" rx="8" fill="none" stroke="#A8686D" stroke-width="2.500" stroke-dasharray="4 4" />
+            <rect x="1" y="-27" width="34" height="16" rx="8" fill="#FFFFFF" />
+            <rect x="-36" y="4" width="54" height="16" rx="8" fill="#2B1B1C" />
+            <circle cx="30" cy="15" r="5" fill="none" stroke="#BC002D" stroke-width="3.500" />
+          </>
+        )}
+        {i === 4 && (
+          <>
+            <rect x="-60" y="-50" width="120" height="100" rx="24" fill="#2B1B1C" />
+            <path d="M-52-22h104v48a16 16 0 0 1-16 16h-72a16 16 0 0 1-16-16z" fill="#FFFFFF" />
+            <circle cx="-38" cy="-36" r="4" fill="#FFB3B5" /><circle cx="-25" cy="-36" r="4" fill="#FFFFFF" />
+            <rect x="-36" y="-8" width="66" height="10" rx="5" fill="#2B1B1C" /><rect x="-36" y="14" width="38" height="10" rx="5" fill="#2B1B1C" />
+            <rect x="9" y="8" width="4" height="22" rx="2" fill="#BC002D" />
+          </>
+        )}
+      </svg>
+      <span class="name">{lines.map((line) => <span>{line}</span>)}</span>
+      {i < 4 && <Link />}
+    </div>
+  ))}
+</div>

@@ -1,0 +1,75 @@
+---
+// nodes は [左端, 中心の高さ, 幅]、heads は矢じりの [先端x, 先端y, 向き]。
+// 経路は枠の中心まで伸ばし、上に重なる枠で両端を隠す
+const layouts = [
+  {
+    name: 'wide', box: '0 0 1136 272', font: 18, h: 64, device: [2, 2, 822, 268, 32], glyph: 'translate(32 24)',
+    nodes: { talk: [24, 124, 146], text: [236, 124, 256], put: [558, 124, 236], llm: [384, 220, 290], cloud: [896, 124, 236] },
+    routes: [
+      { name: 'voice', d: 'M97 124H364', heads: [[230, 124, 0]], rest: '40%', time: '2.4s' },
+      { name: 'local', d: 'M364 124H676', heads: [[552, 124, 0]], rest: '51%', time: '2.4s' },
+      { name: 'llm', d: 'M340 124V220H728V124', heads: [[378, 220, 0], [728, 162, -90]], rest: '10%', time: '3.4s' },
+      { name: 'cloud', d: 'M420 124V40H1014V124H676', heads: [[1014, 86, 90], [800, 124, 180]], rest: '54%', time: '4.8s' },
+    ],
+  },
+  {
+    name: 'tall', box: '0 0 326 352', font: 15, h: 44, device: [2, 2, 322, 274, 26], glyph: 'translate(222 16)',
+    nodes: { talk: [18, 36, 122], text: [18, 104, 201], put: [18, 240, 186], llm: [64, 172, 231], cloud: [40, 328, 184] },
+    routes: [
+      { name: 'voice', d: 'M79 36V104', heads: [[79, 78, 90]], rest: '50%', time: '2.4s' },
+      { name: 'local', d: 'M44 104V240', heads: [[44, 214, 90]], rest: '50%', time: '2.4s' },
+      { name: 'llm', d: 'M170 104V240', heads: [[170, 146, 90], [170, 214, 90]], rest: '26%', time: '2.4s' },
+      { name: 'cloud', d: 'M118 104H309V328H118V240', heads: [[228, 328, 180], [118, 266, -90]], rest: '62%', time: '4.8s' },
+    ],
+  },
+];
+const names = { talk: '1. 話す', text: '2. 端末内で文字化', put: '3. そのまま入力', llm: 'この PC のローカル LLM', cloud: 'クラウド（任意）' };
+type Id = keyof typeof names;
+const ids = Object.keys(names) as Id[];
+---
+
+<div class="routes" aria-hidden="true">
+  {layouts.map(({ name, box, font, h, device: [x, y, w, tall, r], glyph, nodes, routes }) => (
+    <svg class={name} viewBox={box}>
+      <rect x={x} y={y} width={w} height={tall} rx={r} fill="#FFF1F0" stroke="#BC002D" stroke-width="4" />
+      <g transform={glyph} fill="none" stroke="#BC002D" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2" y="2" width="42" height="28" rx="6" /><path d="M16 38h14" />
+        <rect x="54" y="6" width="20" height="32" rx="6" /><path d="M62 32h4" />
+      </g>
+      {routes.map((route) => (
+        <g class={`route ${route.name}`} fill="none" stroke="currentColor" stroke-width={h / 16} stroke-linecap="round" stroke-linejoin="round">
+          <path d={route.d} />
+          {route.heads.map(([hx, hy, turn]) => <path d="m-9-8 8 8-8 8" transform={`translate(${hx} ${hy}) rotate(${turn}) scale(${h / 64})`} stroke-width="5" />)}
+        </g>
+      ))}
+      {routes.map((route) => (
+        <g class:list={['token', route.name, { text: route.name !== 'voice' }]} style={`offset-path:path("${route.d}");--rest:${route.rest};--time:${route.time}`}>
+          <g transform={`scale(${h / 64})`}>
+            <rect x="-18" y="-14" width="36" height="28" rx="10" fill="#FFFFFF" stroke={route.name === 'voice' ? '#BC002D' : '#2B1B1C'} stroke-width="3" />
+            {route.name === 'voice'
+              ? <path d="M-8-3v6M0-6v12M8-3v6" stroke="#BC002D" stroke-width="4" stroke-linecap="round" />
+              : <path d="M-8-4H8M-8 4h9" stroke="#2B1B1C" stroke-width="4" stroke-linecap="round" />}
+          </g>
+        </g>
+      ))}
+      {ids.map((id) => {
+        const [nx, cy, nw] = nodes[id];
+        const end = id === 'llm' || id === 'cloud';
+        return (
+          <g class:list={[end && `end ${id}`]}>
+            <rect x={nx} y={cy - h / 2} width={nw} height={h} rx={h / 2} fill="#FFFFFF" stroke="#FFB3B5" stroke-width="2" />
+            <g transform={`translate(${nx + 6} ${cy - h / 2 + 6}) scale(${(h - 12) / 72})`}>
+              <circle cx="36" cy="36" r="36" fill={end ? '#2B1B1C' : '#BC002D'} />
+              {id === 'talk' && <><rect x="30" y="17" width="12" height="23" rx="6" fill="#FFFFFF" /><path d="M23 34a13 13 0 0 0 26 0M36 47v8" fill="none" stroke="#FFFFFF" stroke-width="3.500" stroke-linecap="round" /></>}
+              {id === 'text' && <><rect x="19" y="20" width="34" height="32" rx="8" fill="#FFFFFF" /><path d="M26 32v8m5-12v16" stroke="#BC002D" stroke-width="3" stroke-linecap="round" /><path d="M38 31h9m-9 5h9m-9 5h5" stroke="#2B1B1C" stroke-width="2.500" stroke-linecap="round" /></>}
+              {id === 'put' && <><rect x="16" y="25" width="40" height="22" rx="8" fill="#FFFFFF" /><path d="M23 36h14" stroke="#2B1B1C" stroke-width="3.500" stroke-linecap="round" /><path d="M43 30v12" stroke="#BC002D" stroke-width="3" stroke-linecap="round" /></>}
+              {id === 'llm' && <><path d="M28 16v40M36 16v40M44 16v40M16 28h40M16 36h40M16 44h40" stroke="#FFB3B5" stroke-width="3" stroke-linecap="round" /><path d="M27 21h18a6 6 0 0 1 6 6v18a6 6 0 0 1-6 6H27a6 6 0 0 1-6-6V27a6 6 0 0 1 6-6z" fill="#FFFFFF" /><circle cx="36" cy="36" r="6" fill="#BC002D" /></>}
+              {id === 'cloud' && <path d="M25 50a10 10 0 0 1-1-20 13 13 0 0 1 25 3 8.500 8.500 0 0 1-1 17z" fill="#FFFFFF" />}
+            </g>
+            <text x={nx + h + 4} y={cy + font * 0.36} font-size={font} fill="#2B1B1C">{names[id]}</text>
+          </g>
+        );
+      })}
+    </svg>
+  ))}
+</div>

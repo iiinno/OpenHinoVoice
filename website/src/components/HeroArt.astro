@@ -1,0 +1,77 @@
+---
+interface Props {
+  label: string;
+}
+
+const { label } = Astro.props;
+const bars = [10, 18, 28, 16, 24, 32, 20, 26, 12];
+const columns = [448, 483, 518, 553, 588];
+const rows = [412, 450, 488];
+---
+
+<svg class="hero-art" viewBox="0 0 648 580" role="img" aria-label={label}>
+  <circle class="sun" cx="330" cy="290" r="272" fill="#BC002D" />
+
+  <g class="pc">
+    <path d="M0 402h472v6a20 20 0 0 1-20 20H20a20 20 0 0 1-20-20z" fill="#E3D3D3" />
+    <path d="M188 402h96v2a8 8 0 0 1-8 8h-80a8 8 0 0 1-8-8z" fill="#C9B5B6" />
+    <rect x="16" y="84" width="440" height="318" rx="28" fill="#2B1B1C" />
+    <rect x="28" y="96" width="416" height="294" rx="18" fill="#FFD9D9" />
+
+    <rect x="48" y="118" width="364" height="188" rx="20" fill="#E9C9C9" opacity=".6" />
+    <rect x="48" y="114" width="364" height="188" rx="20" fill="#FFFFFF" />
+    <path d="M48 134a20 20 0 0 1 20-20h324a20 20 0 0 1 20 20v18H48z" fill="#F5ECEC" />
+    <rect x="66" y="128" width="72" height="10" rx="5" fill="#D3BFC0" />
+    <g fill="none" stroke="#806A6B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M336 133h10" />
+      <rect x="361" y="128" width="10" height="10" rx="2" />
+      <path d="m386 128 10 10m0-10-10 10" />
+    </g>
+    <text x="70" y="205" font-size="24" fill="#2B1B1C"><tspan>明日の会議は午後3時からに</tspan><tspan x="70" dy="40">変更になりました。</tspan></text>
+    <rect class="caret" x="288" y="223" width="3" height="28" rx="1.5" fill="#BC002D" />
+
+    <rect x="132" y="323" width="208" height="56" rx="28" fill="#D9A9AB" opacity=".55" />
+    <rect x="132" y="318" width="208" height="56" rx="28" fill="#FFFFFF" />
+    <circle cx="160" cy="346" r="16" fill="#BC002D" />
+    <g fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round">
+      <rect x="157" y="337" width="6" height="11" rx="3" fill="#FFFFFF" stroke="none" />
+      <path d="M153.500 345.500a6.500 6.500 0 0 0 13 0M160 352v3" />
+    </g>
+    <text x="186" y="352.500" font-size="19" fill="#2B1B1C">録音中</text>
+    <g fill="#BC002D">
+      {bars.map((h, i) => (
+        <rect class="bar" style={`--i:${i}`} x={254 + i * 7.5} y={346 - h / 2} width="4" height={h} rx="2" />
+      ))}
+    </g>
+  </g>
+
+  <g class="phone">
+    <rect x="428" y="148" width="208" height="416" rx="38" fill="#2B1B1C" />
+    <rect x="436" y="156" width="192" height="400" rx="30" fill="#FFFFFF" />
+    <circle cx="532" cy="172" r="5" fill="#2B1B1C" />
+    <text x="450" y="222" font-size="20.500" fill="#2B1B1C"><tspan>資料は</tspan><tspan x="450" dy="33">共有フォルダに</tspan><tspan x="450" dy="33">置いてあります。</tspan></text>
+    <rect class="caret" x="604" y="270" width="3" height="24" rx="1.5" fill="#BC002D" />
+
+    <path d="M436 326a20 20 0 0 1 20-20h152a20 20 0 0 1 20 20v200a30 30 0 0 1-30 30H466a30 30 0 0 1-30-30z" fill="#F5ECEC" />
+    <rect x="448" y="322" width="168" height="70" rx="35" fill="#BC002D" />
+    <g fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round">
+      <rect x="474" y="342" width="10" height="18" rx="5" fill="#FFFFFF" stroke="none" />
+      <path d="M469 355a10 10 0 0 0 20 0M479 365v6" />
+    </g>
+    <text x="502" y="364" font-size="21" fill="#FFFFFF">音声入力</text>
+    {rows.map((y, r) =>
+      columns.map((x, c) => (
+        <rect x={x} y={y} width="28" height="30" rx="10" fill={c === 4 && r === 2 ? '#BC002D' : c === 0 || c === 4 ? '#FFD9D9' : '#FFFFFF'} />
+      ))
+    )}
+    <g fill="none" stroke="#8C0020" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M598 422h11v10h-11l-5-5zm3 3 4 4m0-4-4 4" />
+      <path d="M456 465h12m-4-4 4 4-4 4" />
+      <path d="M596 465h12" />
+      <circle cx="462" cy="427" r="5" />
+      <path d="M457 503h10m-10 0 3-3m-3 3 3 3" />
+    </g>
+    <path d="M607 498v5h-10m3-3-3 3 3 3" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    <rect x="500" y="538" width="64" height="4" rx="2" fill="#2B1B1C" />
+  </g>
+</svg>

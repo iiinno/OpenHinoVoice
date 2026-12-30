@@ -1,15 +1,16 @@
 ---
+import '../styles/global.css';
+import icon from '../../public/favicon.svg?raw';
+import maru from '../assets/zen-maru-bold.woff2?url';
+
 interface Props {
-  title?: string;
-  description?: string;
+  title: string;
+  description: string;
 }
 
-const {
-  title = 'OpenHinoVoice — 端末内で完結する日本語音声入力',
-  description = '独自の純 Rust 推論エンジン（ohv-haas-ternary）とオフライン高速整形を備えた、Linux・Windows・Android 向けのローカル日本語音声入力アプリ。',
-} = Astro.props;
-
+const { title, description } = Astro.props;
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const canonical = new URL(`${base}/`, Astro.site);
 ---
 
 <!doctype html>
@@ -19,19 +20,28 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
     <meta name="description" content={description} />
-    <meta name="theme-color" content="#FAF6F2" />
+    <link rel="canonical" href={canonical} />
+    <meta name="theme-color" content="#FFFBFB" />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:type" content="website" />
+    <meta property="og:url" content={canonical} />
     <link rel="icon" type="image/svg+xml" href={`${base}/favicon.svg`} />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+JP:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
-    />
+    <link rel="preload" href={maru} as="font" type="font/woff2" crossorigin />
+    <script is:inline>
+      // 起動画面はこのクラスが付いたときだけ出る。スクリプトが動かなければ何も隠れない
+      try {
+        if (!sessionStorage.getItem('ohv-launched') && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          sessionStorage.setItem('ohv-launched', '1');
+          document.documentElement.classList.add('launch');
+        }
+      } catch {}
+    </script>
   </head>
   <body>
+    <div class="splash" aria-hidden="true">
+      <img src={`data:image/svg+xml,${encodeURIComponent(icon)}`} width="112" height="112" alt="" />
+    </div>
     <slot />
   </body>
 </html>
