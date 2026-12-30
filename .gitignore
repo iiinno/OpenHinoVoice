@@ -15,3 +15,6 @@ HANDOFF.md
 # corpus の生成物(WAV と正解は gen_corpus で作る)
 tests/corpus/*.wav
 tests/corpus/*.ref.txt
+
+# QA reports (may contain local paths)
+reports/
