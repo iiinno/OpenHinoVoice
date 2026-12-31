@@ -210,7 +210,8 @@ run_local_android_build() {
   mkdir -p "${out_dir}"
   local apk_dst="${out_dir}/OpenHinoVoice-beta-debug.apk"
   cp -f "${apk_src}" "${apk_dst}"
-  sha256sum "${apk_dst}" > "${out_dir}/SHA256SUMS.txt"
+  # Run in the output directory so the checksum file holds no local path
+  (cd "${out_dir}" && sha256sum OpenHinoVoice-beta-debug.apk > SHA256SUMS.txt)
   echo "[ohv-android-build] Staged APK: ${apk_dst} ($(du -h "${apk_dst}" | awk '{print $1}'))"
 }
 
@@ -338,5 +339,5 @@ colab_cmd download -s "$SESSION_NAME" \
   /content/ohv-android-src/dist-colab/android/OpenHinoVoice-beta-debug.apk \
   "${OUT_DIR}/OpenHinoVoice-beta-debug.apk"
 
-sha256sum "${OUT_DIR}/OpenHinoVoice-beta-debug.apk" > "${OUT_DIR}/SHA256SUMS.txt"
+(cd "$OUT_DIR" && sha256sum OpenHinoVoice-beta-debug.apk > SHA256SUMS.txt)
 echo "[colab_android_build] Done: ${OUT_DIR}/OpenHinoVoice-beta-debug.apk"
